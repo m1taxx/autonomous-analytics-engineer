@@ -271,3 +271,15 @@ def test_sanitizer_caps_text_and_list_lengths() -> None:
     )
     assert len(ab["flags"]) == 50
     assert len(ab["flags"][0]) == 256
+
+
+def test_sanitizer_redacts_forward_slash_windows_path_and_omits_empty_suffix() -> None:
+    raw = _sample_report_with_secrets()
+    raw["columns"][0]["name"] = "C:/Users/alice/Downloads/secret.csv"
+
+    sanitized = sanitize_report_payload(raw)
+    assert sanitized["columns"][0]["name"] == "[redacted-path]"
+
+    result = LLMGateway(DisabledProvider()).generate_summary(raw)
+    assert "- [warning] outliers_detected [spend]" in result.summary
+    assert "[spend]:" not in result.summary

@@ -40,7 +40,7 @@ _MAX_TEXT_LENGTH = 256
 _MAX_LIST_ITEMS = 50
 _EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d(). -]{7,}\d(?!\w)")
-_PATH_RE = re.compile(r"(?i)(?:[a-z]:\\[^\s]+|/(?:[^\s/]+/)+[^\s]*)")
+_PATH_RE = re.compile(r"(?i)(?:[a-z]:[\\/][^\s]+|/(?:[^\s/]+/)+[^\s]*)")
 
 
 def _safe_text(value: str, *, source_name: bool = False) -> str:
@@ -201,7 +201,8 @@ def build_deterministic_summary(sanitized_report: Mapping[str, Any]) -> str:
             column = issue.get("column")
             message = issue.get("message", "")
             target = f" [{column}]" if column else ""
-            lines.append(f"- [{severity}] {code}{target}: {message}")
+            suffix = f": {message}" if message else ""
+            lines.append(f"- [{severity}] {code}{target}{suffix}")
 
     return "\n".join(lines)
 
