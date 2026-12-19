@@ -153,7 +153,8 @@ def create_app(
             ) from exc
         except sqlite3.Error as exc:
             raise HTTPException(
-                status_code=400, detail="SQLite query failed. Check the query and schema."
+                status_code=400,
+                detail="SQLite query failed. Check the query and schema."
             ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
