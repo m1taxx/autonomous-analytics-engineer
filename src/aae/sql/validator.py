@@ -22,11 +22,15 @@ FORBIDDEN_KEYWORDS: frozenset[str] = frozenset(
 FORBIDDEN_FUNCTIONS: frozenset[str] = frozenset(
     {
         "LOAD_EXTENSION",
+        "READFILE",
         "WRITEFILE",
         "PG_READ_FILE",
         "PG_READ_BINARY_FILE",
         "PG_LS_DIR",
         "PG_LS_LOGDIR",
+        "PG_STAT_FILE",
+        "PG_SLEEP_FOR",
+        "PG_SLEEP_UNTIL",
         "LO_IMPORT",
         "LO_EXPORT",
         "SET_CONFIG",
@@ -68,6 +72,11 @@ def _consume_quoted(
             return i + 1
         i += 1
     raise SQLValidationError("Unterminated quoted token in SQL query.")
+
+
+def _is_forbidden_function(name: str) -> bool:
+    """Match explicitly denied functions and the dblink function family."""
+    return name in FORBIDDEN_FUNCTIONS or name.startswith("DBLINK_")
 
 
 def _is_function_call(sql: str, end: int) -> bool:
@@ -148,7 +157,7 @@ def _strip_comments_and_strings(sql: str) -> str:
         if ch in '"`':
             end = _consume_quoted(sql, i, ch)
             identifier = sql[i + 1 : end - 1].replace(ch * 2, ch).upper()
-            if identifier in FORBIDDEN_FUNCTIONS and _is_function_call(sql, end):
+            if _is_forbidden_function(identifier) and _is_function_call(sql, end):
                 raise SQLValidationError(
                     f"Forbidden function '{identifier.lower()}' in read-only SQL query."
                 )
@@ -171,7 +180,7 @@ def _strip_comments_and_strings(sql: str) -> str:
                 )
             identifier = sql[i + 1 : close].replace("]]", "]").upper()
             if (
-                identifier in FORBIDDEN_FUNCTIONS
+                _is_forbidden_function(identifier)
                 and _is_function_call(sql, close + 1)
             ):
                 raise SQLValidationError(
@@ -226,7 +235,7 @@ def validate_read_only_sql(sql: str) -> str:
     for match in _WORD_RE.finditer(scrubbed):
         function_name = match.group(1).upper()
         if (
-            function_name in FORBIDDEN_FUNCTIONS
+            _is_forbidden_function(function_name)
             and scrubbed[match.end() :].lstrip().startswith("(")
         ):
             raise SQLValidationError(
