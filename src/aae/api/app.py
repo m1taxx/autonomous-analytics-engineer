@@ -1,7 +1,9 @@
 """FastAPI REST layer exposing AAE's deterministic analytics core."""
 
 import json
+import math
 import os
+import sqlite3
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -143,9 +145,34 @@ def create_app(
                 result = engine.execute(body.query, max_rows=body.max_rows)
             finally:
                 engine.close()
-        except (FileNotFoundError, PermissionError, ValueError) as exc:
+        except TimeoutError as exc:
+            raise HTTPException(status_code=408, detail="SQL query timed out.") from exc
+        except (FileNotFoundError, PermissionError) as exc:
+            raise HTTPException(
+                status_code=400, detail="Allowlisted database is unavailable."
+            ) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=400, detail="SQLite query failed. Check the query and schema."
+            ) from exc
+        except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return query_result_to_dict(result)
+
+        payload = query_result_to_dict(result)
+        # SQLite supports BLOBs and non-finite REAL values, neither of which
+        # can be emitted directly as strict JSON.
+        payload["rows"] = [
+            [
+                "0x" + cell.hex()
+                if isinstance(cell, bytes)
+                else None
+                if isinstance(cell, float) and not math.isfinite(cell)
+                else cell
+                for cell in row
+            ]
+            for row in payload["rows"]
+        ]
+        return payload
 
     @application.post("/api/v1/profile")
     async def api_profile(
