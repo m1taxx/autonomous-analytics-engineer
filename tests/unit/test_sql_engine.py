@@ -163,3 +163,32 @@ def test_postgres_url_checks_sql_and_missing_driver() -> None:
             "postgresql://user:pass@host/db",
             "SELECT 1",
         )
+
+
+@pytest.mark.parametrize("max_rows, timeout_s", [
+    (True, 1.0),
+    (0, 1.0),
+    (10, float("nan")),
+    (10, float("inf")),
+    (10, 0.0),
+])
+def test_sql_engine_rejects_invalid_execution_limits(
+    max_rows: int, timeout_s: float
+) -> None:
+    conn = _seed_memory_db()
+    engine = SQLiteReadOnlyEngine.from_connection(conn)
+    try:
+        with pytest.raises(ValueError):
+            engine.execute("SELECT 1", max_rows=max_rows, timeout_s=timeout_s)
+    finally:
+        engine.close()
+
+
+def test_from_connection_enforces_read_only_mode() -> None:
+    conn = _seed_memory_db()
+    engine = SQLiteReadOnlyEngine.from_connection(conn)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("DELETE FROM users WHERE id = 1")
+    finally:
+        engine.close()
