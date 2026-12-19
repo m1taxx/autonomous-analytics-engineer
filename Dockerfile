@@ -1,4 +1,5 @@
-FROM node:22-alpine AS frontend-builder
+# Vite emits architecture-independent static assets; build them natively.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder
 
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./

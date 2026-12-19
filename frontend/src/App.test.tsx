@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { SummaryPanel } from "./components/SummaryPanel";
 import {
   abToMarkdown,
   formatPct,
@@ -13,11 +14,20 @@ afterEach(() => {
 });
 
 describe("AAE Web Dashboard", () => {
-  it("renders sidebar navigation, toggles theme, and switches views", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue({
-      ok: true,
-      json: async () => ({ status: "ok", version: "0.1.0" }),
-    } as Response);
+  it("renders sidebar navigation, switches views including SQL Editor, and toggles theme", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/sql/databases")) {
+        return {
+          ok: true,
+          json: async () => ({ databases: [] }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        json: async () => ({ status: "ok", version: "0.1.0" }),
+      } as Response;
+    });
 
     render(<App />);
 
@@ -34,12 +44,44 @@ describe("AAE Web Dashboard", () => {
       screen.getByRole("heading", { name: "Retention Analysis" }),
     ).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "SQL Editor" }));
+    expect(
+      screen.getByRole("heading", { name: "Read-Only SQL Editor" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("No allowlisted databases configured"),
+    ).toBeInTheDocument();
+
     const themeButton = screen.getByRole("button", { name: "Light theme" });
     const hadDark = document.documentElement.classList.contains("dark");
     fireEvent.click(themeButton);
     await waitFor(() => {
       expect(document.documentElement.classList.contains("dark")).toBe(!hadDark);
     });
+  });
+
+  it("renders SummaryPanel with deterministic fallback badge", () => {
+    render(
+      <SummaryPanel
+        summary={{
+          text: "Deterministic summary text.",
+          used_fallback: true,
+          fallback_reason: "LLM provider disabled",
+          usage: {
+            provider: "disabled",
+            model: "none",
+            latency_ms: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            estimated_cost_usd: 0,
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("AI Insights")).toBeInTheDocument();
+    expect(screen.getByText("Deterministic fallback")).toBeInTheDocument();
+    expect(screen.getByText("Deterministic summary text.")).toBeInTheDocument();
   });
 
   it("formats values and builds Markdown exports from API responses", () => {

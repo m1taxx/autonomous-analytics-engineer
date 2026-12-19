@@ -1,7 +1,8 @@
-"""Shared upload safety, parsing, and optional summary helpers for AAE API."""
+"""Shared upload safety, parsing, allowlist, and LLM helpers for AAE API."""
 
+import os
 import tempfile
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -9,10 +10,13 @@ from typing import Any
 from fastapi import HTTPException, UploadFile
 
 from aae.cli_helpers import summary_to_dict
-from aae.llm import DisabledProvider, LLMGateway, LLMProvider
+from aae.llm import DisabledProvider, LLMGateway, LLMProvider, OllamaProvider
+from aae.llm.ollama import DEFAULT_OLLAMA_MODEL
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".csv", ".xlsx"})
+DB_EXTENSIONS: frozenset[str] = frozenset({".db", ".sqlite", ".sqlite3"})
 DEFAULT_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+DEFAULT_MAX_SQL_ROWS = 500
 _READ_CHUNK_BYTES = 1024 * 1024
 
 
@@ -28,6 +32,53 @@ def validate_upload_extension(filename: str | None) -> str:
             detail=f"Unsupported file extension '{suffix}'. Allowed: {allowed}.",
         )
     return suffix
+
+
+def normalize_allowed_dbs(
+    allowed_dbs: Mapping[str, str | Path] | None,
+) -> dict[str, Path]:
+    """Validate and canonicalize an alias -> SQLite path allowlist mapping."""
+    if not allowed_dbs:
+        return {}
+    result: dict[str, Path] = {}
+    for raw_alias, raw_path in allowed_dbs.items():
+        alias = str(raw_alias).strip()
+        if not alias:
+            continue
+        candidate = Path(raw_path).resolve(strict=False)
+        if (
+            candidate.exists()
+            and candidate.is_file()
+            and candidate.suffix.lower() in DB_EXTENSIONS
+        ):
+            result[alias] = candidate.resolve(strict=True)
+    return result
+
+
+def parse_allowed_dbs(raw_value: str | None) -> dict[str, Path]:
+    """Parse AAE_ALLOWED_DBS ('alias=path,alias2=path2') into a safe allowlist."""
+    if not raw_value or not raw_value.strip():
+        return {}
+    parsed: dict[str, str] = {}
+    for entry in raw_value.split(","):
+        item = entry.strip()
+        if not item or "=" not in item:
+            continue
+        alias, raw_path = item.split("=", 1)
+        alias = alias.strip()
+        raw_path = raw_path.strip()
+        if alias and raw_path:
+            parsed[alias] = raw_path
+    return normalize_allowed_dbs(parsed)
+
+
+def build_server_llm_provider_factory() -> Callable[[], LLMProvider]:
+    """Build an LLM provider factory strictly from server environment variables."""
+    ollama_url = os.environ.get("AAE_OLLAMA_URL", "").strip()
+    if not ollama_url:
+        return DisabledProvider
+    model = os.environ.get("AAE_OLLAMA_MODEL", "").strip() or DEFAULT_OLLAMA_MODEL
+    return lambda: OllamaProvider(base_url=ollama_url, model=model)
 
 
 @asynccontextmanager
