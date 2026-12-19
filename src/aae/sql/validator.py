@@ -1,4 +1,8 @@
-"""Strict single-statement read-only SQL validation."""
+"""Lexical validation for single-statement read-only SQL queries.
+
+This is a defense-in-depth guard, not a substitute for database permissions,
+read-only transactions, or a dialect-aware SQL parser.
+"""
 
 import re
 
@@ -6,34 +10,69 @@ from aae.sql.models import SQLValidationError
 
 FORBIDDEN_KEYWORDS: frozenset[str] = frozenset(
     {
-        "INSERT",
-        "UPDATE",
-        "DELETE",
-        "DROP",
-        "ALTER",
-        "ATTACH",
-        "DETACH",
-        "CREATE",
-        "REPLACE",
-        "PRAGMA",
-        "VACUUM",
-        "COPY",
-        "GRANT",
-        "REVOKE",
-        "TRUNCATE",
-        "MERGE",
-        "EXEC",
-        "EXECUTE",
+        "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "ATTACH", "DETACH",
+        "CREATE", "REPLACE", "PRAGMA", "VACUUM", "COPY", "GRANT", "REVOKE",
+        "TRUNCATE", "MERGE", "EXEC", "EXECUTE",
+    }
+)
+
+# Functions with side effects, filesystem access, connection changes, or
+# deliberately expensive behavior. This is intentionally a denylist layered
+# on top of database-level read-only permissions.
+FORBIDDEN_FUNCTIONS: frozenset[str] = frozenset(
+    {
+        "LOAD_EXTENSION",
+        "WRITEFILE",
+        "PG_READ_FILE",
+        "PG_READ_BINARY_FILE",
+        "PG_LS_DIR",
+        "PG_LS_LOGDIR",
+        "LO_IMPORT",
+        "LO_EXPORT",
+        "SET_CONFIG",
+        "DBLINK",
+        "DBLINK_CONNECT",
+        "PG_SLEEP",
     }
 )
 
 _ALLOWED_START_KEYWORDS: frozenset[str] = frozenset({"SELECT", "WITH"})
-_WORD_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+_WORD_RE = re.compile(r"\\b([A-Za-z_][A-Za-z0-9_]*)\\b")
+_DOLLAR_QUOTE_RE = re.compile(r"\\$(?:[A-Za-z_][A-Za-z0-9_]*)?\\$")
+
+
+def _blank(chars: list[str], start: int, end: int) -> None:
+    """Replace a source range with spaces while preserving newlines."""
+    for index in range(start, end):
+        if chars[index] not in "\\r\\n":
+            chars[index] = " "
+
+
+def _consume_quoted(
+    sql: str,
+    start: int,
+    quote: str,
+    *,
+    backslash_escapes: bool = False,
+) -> int:
+    """Return the index after a quoted token or raise on an unterminated token."""
+    i = start + 1
+    while i < len(sql):
+        if backslash_escapes and sql[i] == "\\\\":
+            i += 2
+            continue
+        if sql[i] == quote:
+            if i + 1 < len(sql) and sql[i + 1] == quote:
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    raise SQLValidationError("Unterminated quoted token in SQL query.")
 
 
 def _strip_comments_and_strings(sql: str) -> str:
-    """Scrub SQL comments and single-quoted string literals while keeping structure."""
-    chars: list[str] = []
+    """Mask comments, literals, and quoted identifiers without shifting offsets."""
+    chars = list(sql)
     i = 0
     length = len(sql)
 
@@ -41,49 +80,92 @@ def _strip_comments_and_strings(sql: str) -> str:
         ch = sql[i]
         nxt = sql[i + 1] if i + 1 < length else ""
 
-        # Line comment: -- ... \n
         if ch == "-" and nxt == "-":
-            chars.append(" ")
-            i += 2
-            while i < length and sql[i] != "\n":
-                i += 1
+            end = sql.find("\\n", i + 2)
+            end = length if end == -1 else end
+            _blank(chars, i, end)
+            i = end
             continue
 
-        # Block comment: /* ... */
         if ch == "/" and nxt == "*":
-            chars.append(" ")
+            start = i
             i += 2
-            while i + 1 < length and not (sql[i] == "*" and sql[i + 1] == "/"):
-                i += 1
-            if i + 1 >= length:
-                raise SQLValidationError("Unterminated block comment in SQL query.")
-            i += 2
-            continue
-
-        # Single-quoted string literal: '...' (with '' escape)
-        if ch == "'":
-            chars.append(" ")
-            i += 1
-            while i < length:
-                if sql[i] == "'":
-                    if i + 1 < length and sql[i + 1] == "'":
-                        i += 2
-                        continue
+            depth = 1
+            while i < length and depth:
+                if sql.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif sql.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
                     i += 1
-                    break
-                i += 1
-            else:
-                raise SQLValidationError("Unterminated string literal in SQL query.")
+            if depth:
+                raise SQLValidationError("Unterminated block comment in SQL query.")
+            _blank(chars, start, i)
             continue
 
-        chars.append(ch)
+        # PostgreSQL escape strings: E'...' and e'...'.
+        if (
+            ch in "eE"
+            and nxt == "'"
+            and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] == "_"))
+        ):
+            end = _consume_quoted(sql, i + 1, "'", backslash_escapes=True)
+            _blank(chars, i, end)
+            i = end
+            continue
+
+        if ch == "'":
+            end = _consume_quoted(sql, i, "'")
+            _blank(chars, i, end)
+            i = end
+            continue
+
+        # PostgreSQL dollar-quoted strings.
+        if ch == "$":
+            match = _DOLLAR_QUOTE_RE.match(sql, i)
+            if match:
+                delimiter = match.group(0)
+                close = sql.find(delimiter, match.end())
+                if close == -1:
+                    raise SQLValidationError(
+                        "Unterminated dollar-quoted string in SQL query."
+                    )
+                end = close + len(delimiter)
+                _blank(chars, i, end)
+                i = end
+                continue
+
+        # Quoted identifiers in PostgreSQL, MySQL, and SQLite.
+        if ch in '"`':
+            end = _consume_quoted(sql, i, ch)
+            _blank(chars, i, end)
+            i = end
+            continue
+
+        if ch == "[":
+            close = i + 1
+            while close < length:
+                if sql[close] == "]":
+                    if close + 1 < length and sql[close + 1] == "]":
+                        close += 2
+                        continue
+                    break
+                close += 1
+            if close >= length:
+                raise SQLValidationError("Unterminated quoted identifier in SQL query.")
+            _blank(chars, i, close + 1)
+            i = close + 1
+            continue
+
         i += 1
 
     return "".join(chars)
 
 
 def validate_read_only_sql(sql: str) -> str:
-    """Validate that SQL is a single read-only SELECT or WITH statement."""
+    """Validate a single SELECT/WITH query using conservative lexical checks."""
     if not isinstance(sql, str):
         raise SQLValidationError("SQL query must be a string.")
 
@@ -95,11 +177,8 @@ def validate_read_only_sql(sql: str) -> str:
     if not scrubbed:
         raise SQLValidationError("SQL query contains no executable statement.")
 
-    # Allow at most one trailing semicolon on the statement itself.
     if scrubbed.endswith(";"):
         scrubbed = scrubbed[:-1].strip()
-        if cleaned.endswith(";"):
-            cleaned = cleaned[:-1].strip()
 
     if not scrubbed:
         raise SQLValidationError("SQL query contains no executable statement.")
@@ -120,6 +199,16 @@ def validate_read_only_sql(sql: str) -> str:
         if word in FORBIDDEN_KEYWORDS:
             raise SQLValidationError(
                 f"Forbidden keyword '{word}' detected in read-only SQL query."
+            )
+
+    for match in _WORD_RE.finditer(scrubbed):
+        function_name = match.group(1).upper()
+        if (
+            function_name in FORBIDDEN_FUNCTIONS
+            and scrubbed[match.end() :].lstrip().startswith("(")
+        ):
+            raise SQLValidationError(
+                f"Forbidden function '{function_name.lower()}' in read-only SQL query."
             )
 
     return cleaned
