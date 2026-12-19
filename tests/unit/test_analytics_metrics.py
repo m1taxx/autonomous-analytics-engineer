@@ -231,7 +231,9 @@ def test_srm_rejects_invalid_observed_counts(counts: dict[str, object]) -> None:
         check_srm(counts)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("ratio", [(float("nan"), 1.0), (float("inf"), 1.0), (0.0, 1.0)])
+@pytest.mark.parametrize(
+    "ratio", [(float("nan"), 1.0), (float("inf"), 1.0), (0.0, 1.0)]
+)
 def test_srm_rejects_invalid_expected_ratios(ratio: tuple[float, float]) -> None:
     with pytest.raises(ValueError):
         check_srm({"control": 10, "treatment": 10}, expected_ratio=ratio)
