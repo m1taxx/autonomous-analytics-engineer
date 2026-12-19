@@ -9,7 +9,7 @@ from typing import Any
 _INFO_KEYS = ("rows", "columns", "source_name")
 _COLUMN_KEYS = ("name", "dtype", "missing_count", "missing_ratio", "unique_count")
 _NUMERIC_STATS_KEYS = ("min", "max", "mean", "median", "std")
-_ISSUE_KEYS = ("code", "severity", "message", "column")
+_ISSUE_KEYS = ("code", "severity", "column")
 
 _AB_TOP_KEYS = (
     "source_name", "group_column", "control_group", "treatment_group",
@@ -34,7 +34,7 @@ _MW_TEST_KEYS = (
 )
 _RETENTION_TOP_KEYS = ("source_name", "total_users")
 _RETENTION_WINDOW_KEYS = ("label", "cohort_size", "retained_count", "rate")
-_COHORT_KEYS = ("cohort_key", "cohort_size", "is_empty")
+_COHORT_KEYS = ("cohort_size", "is_empty")
 
 _MAX_TEXT_LENGTH = 256
 _MAX_LIST_ITEMS = 50
@@ -45,7 +45,7 @@ _PATH_RE = re.compile(r"(?i)(?:[a-z]:\\[^\s]+|/(?:[^\s/]+/)+[^\s]*)")
 
 def _safe_text(value: str, *, source_name: bool = False) -> str:
     """Normalize untrusted text, redact obvious identifiers, and cap its size."""
-    text = "".join(" " if ord(char) < 32 or ord(char) == 127 else char for char in value)
+    text = "".join(\n        " " if ord(char) < 32 or ord(char) == 127 else char\n        for char in value\n    )
     text = " ".join(text.split())
     if source_name:
         # PureWindowsPath handles Windows paths even when running on POSIX.
