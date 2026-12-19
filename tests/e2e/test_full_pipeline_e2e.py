@@ -245,6 +245,46 @@ def test_cross_interface_e2e_and_determinism(
     assert code == 0
     _assert_ground_truth_retention(cli_ret)
 
+    # Verify Markdown contracts and validate exit codes through the CLI.
+    markdown_cases = [
+        (["profile", str(csv_path)], 0, "# Data Profile:"),
+        (
+            ["validate", str(csv_path), "--schema", str(schema_path)],
+            0,
+            "# Schema Validation Report:",
+        ),
+        (
+            ["validate", str(csv_path), "--schema", str(bad_schema_path)],
+            1,
+            "# Schema Validation Report:",
+        ),
+        (
+            ["sql", "--db", str(db_path), "--query", "SELECT COUNT(*) FROM players"],
+            0,
+            "# SQL Query Result",
+        ),
+        (
+            [
+                "ab", str(csv_path), "--group-col", "version",
+                "--control", "control", "--treatment", "treatment",
+                "--prop-metrics", "retention_1,retention_7",
+            ],
+            0,
+            "# A/B Experiment Report:",
+        ),
+        (
+            [
+                "retention", str(csv_path),
+                "--flag-cols", "D1=retention_1,D7=retention_7",
+            ],
+            0,
+            "# Retention Report:",
+        ),
+    ]
+    for args, expected_code, heading in markdown_cases:
+        assert cli_main([*args, "--format", "md"]) == expected_code
+        assert heading in capsys.readouterr().out
+
     # 2. FastAPI + Plotly (strict JSON + offline HTML)
     client = TestClient(create_app())
     assert client.get("/health").json()["status"] == "ok"
@@ -260,6 +300,17 @@ def test_cross_interface_e2e_and_determinism(
     json.dumps(api_profile_json, allow_nan=False)
     _assert_ground_truth_profile(api_profile_json)
     assert "missingness" in api_profile_json["charts"]
+
+    for schema, expected_valid in [(VALID_SCHEMA, True), (INVALID_SCHEMA, False)]:
+        api_validation = client.post(
+            "/api/v1/validate",
+            files={"file": ("synthetic.csv", raw_csv, "text/csv")},
+            data={"schema_json": json.dumps(schema)},
+        )
+        assert api_validation.status_code == 200
+        validation_payload = api_validation.json()
+        json.dumps(validation_payload, allow_nan=False)
+        assert validation_payload["is_valid"] is expected_valid
 
     offline_html = render_figure_html(build_missingness_chart(api_profile_json))
     assert 'src="https://cdn.plot.ly' not in offline_html.lower()
@@ -314,6 +365,7 @@ def test_cross_interface_e2e_and_determinism(
     _assert_ground_truth_ab(ab_state["ab_report"])
     assert ab_state["validation_report"]["is_valid"] is True
     assert ab_state["summary"] is not None
+    assert ab_state["summary"]["used_fallback"] is True
 
     ret_state = run_analytics_workflow(
         csv_path,
