@@ -154,7 +154,7 @@ def _strip_comments_and_strings(sql: str) -> str:
                     break
                 close += 1
             if close >= length:
-                raise SQLValidationError("Unterminated quoted identifier in SQL query.")
+                raise SQLValidationError(\n                    "Unterminated quoted identifier in SQL query."\n                )
             _blank(chars, i, close + 1)
             i = close + 1
             continue
