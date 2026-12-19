@@ -1,10 +1,14 @@
 """FastAPI REST layer exposing AAE's deterministic analytics core."""
 
 import json
+import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from aae import __version__
 from aae.analytics import (
@@ -60,10 +64,20 @@ def _load_viz_module() -> Any:
     return viz
 
 
+def _resolve_default_frontend_dist() -> Path | None:
+    env_dir = os.environ.get("AAE_FRONTEND_DIST")
+    if env_dir:
+        candidate = Path(env_dir)
+        return candidate if (candidate / "index.html").is_file() else None
+    repo_dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+    return repo_dist if (repo_dist / "index.html").is_file() else None
+
+
 def create_app(
     *,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
+    frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
     """Build a FastAPI application backed by AAE's deterministic modules."""
     if (
@@ -239,6 +253,40 @@ def create_app(
                 "retention": viz.build_retention_chart(payload),
             }
         return result
+
+    dist_dir = (
+        Path(frontend_dist_dir).resolve()
+        if frontend_dist_dir is not None
+        else _resolve_default_frontend_dist()
+    )
+    if dist_dir is not None and (dist_dir / "index.html").is_file():
+        resolved_dist = dist_dir.resolve()
+        index_file = resolved_dist / "index.html"
+        assets_dir = resolved_dist / "assets"
+        if assets_dir.is_dir():
+            application.mount(
+                "/assets",
+                StaticFiles(directory=str(assets_dir)),
+                name="frontend-assets",
+            )
+
+        @application.get("/", include_in_schema=False)
+        def serve_spa_root() -> FileResponse:
+            return FileResponse(index_file)
+
+        @application.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa_fallback(full_path: str) -> FileResponse:
+            if full_path.startswith("api/") or full_path in {
+                "health",
+                "docs",
+                "redoc",
+                "openapi.json",
+            }:
+                raise HTTPException(status_code=404, detail="Not Found")
+            candidate = (resolved_dist / full_path).resolve()
+            if candidate.is_relative_to(resolved_dist) and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(index_file)
 
     return application
 

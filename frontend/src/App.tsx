@@ -1,0 +1,373 @@
+import { useEffect, useState } from "react";
+import {
+  Activity,
+  BarChart3,
+  BookOpen,
+  FlaskConical,
+  LineChart,
+  Menu,
+  Moon,
+  ShieldCheck,
+  Sun,
+  X,
+} from "lucide-react";
+import {
+  fetchHealth,
+  runABTest,
+  runProfile,
+  runRetention,
+  runValidate,
+} from "./api/client";
+import { FileDropzone } from "./components/FileDropzone";
+import type {
+  ABResponse,
+  HealthResponse,
+  ProfileResponse,
+  RetentionResponse,
+  ValidationResponse,
+} from "./types/api";
+import { ABTestView, type ABFormState } from "./views/ABTestView";
+import { ProfileView } from "./views/ProfileView";
+import { RetentionView } from "./views/RetentionView";
+import { DEFAULT_SCHEMA_JSON, ValidateView } from "./views/ValidateView";
+
+type TabId = "profile" | "validate" | "ab" | "retention";
+
+const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
+  { id: "profile", label: "Dataset Profile", icon: BarChart3 },
+  { id: "validate", label: "Schema Validation", icon: ShieldCheck },
+  { id: "ab", label: "A/B Experiment", icon: FlaskConical },
+  { id: "retention", label: "Retention", icon: LineChart },
+];
+
+function getInitialDark(): boolean {
+  try {
+    const stored = window.localStorage.getItem("aae-theme");
+    if (stored === "dark") return true;
+    if (stored === "light") return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export default function App() {
+  const [dark, setDark] = useState<boolean>(getInitialDark);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<TabId>("profile");
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+
+  const [file, setFile] = useState<File | null>(null);
+  const [sheet, setSheet] = useState("");
+
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileReport, setProfileReport] = useState<ProfileResponse | null>(null);
+
+  const [schemaJson, setSchemaJson] = useState(DEFAULT_SCHEMA_JSON);
+  const [validateLoading, setValidateLoading] = useState(false);
+  const [validateError, setValidateError] = useState<string | null>(null);
+  const [validateReport, setValidateReport] = useState<ValidationResponse | null>(null);
+
+  const [abForm, setAbForm] = useState<ABFormState>({
+    groupCol: "version",
+    control: "control",
+    treatment: "treatment",
+    propMetrics: "retention_1,retention_7",
+    contMetrics: "",
+    alpha: "0.05",
+    correction: "holm",
+  });
+  const [abLoading, setAbLoading] = useState(false);
+  const [abError, setAbError] = useState<string | null>(null);
+  const [abReport, setAbReport] = useState<ABResponse | null>(null);
+
+  const [flagCols, setFlagCols] = useState("D1=retention_1,D7=retention_7");
+  const [cohortCol, setCohortCol] = useState("version");
+  const [retLoading, setRetLoading] = useState(false);
+  const [retError, setRetError] = useState<string | null>(null);
+  const [retReport, setRetReport] = useState<RetentionResponse | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    try {
+      window.localStorage.setItem("aae-theme", dark ? "dark" : "light");
+    } catch {
+      // ignore storage errors
+    }
+  }, [dark]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchHealth()
+      .then((res) => {
+        if (active) setHealth(res);
+      })
+      .catch(() => {
+        if (active) setHealth(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleFileChange = (next: File | null) => {
+    setFile(next);
+    setProfileReport(null);
+    setProfileError(null);
+    setValidateReport(null);
+    setValidateError(null);
+    setAbReport(null);
+    setAbError(null);
+    setRetReport(null);
+    setRetError(null);
+  };
+
+  const handleRunProfile = async () => {
+    if (!file) return;
+    setProfileLoading(true);
+    setProfileError(null);
+    try {
+      setProfileReport(await runProfile(file, sheet));
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProfileLoading(false);
+    }
+  };
+
+  const handleRunValidate = async () => {
+    if (!file) return;
+    setValidateLoading(true);
+    setValidateError(null);
+    try {
+      setValidateReport(await runValidate(file, schemaJson, sheet));
+    } catch (err) {
+      setValidateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setValidateLoading(false);
+    }
+  };
+
+  const handleRunAB = async () => {
+    if (!file) return;
+    setAbLoading(true);
+    setAbError(null);
+    try {
+      setAbReport(await runABTest({ file, sheet, ...abForm }));
+    } catch (err) {
+      setAbError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAbLoading(false);
+    }
+  };
+
+  const handleRunRetention = async () => {
+    if (!file) return;
+    setRetLoading(true);
+    setRetError(null);
+    try {
+      setRetReport(await runRetention({ file, flagCols, cohortCol, sheet }));
+    } catch (err) {
+      setRetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetLoading(false);
+    }
+  };
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col justify-between p-4">
+      <div>
+        <div className="mb-6 flex items-center gap-2.5 px-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--aae-accent)] font-mono text-xs font-bold text-white dark:text-slate-950">
+            AAE
+          </div>
+          <div className="leading-tight">
+            <p className="text-sm font-semibold">Analytics Engine</p>
+            <p className="text-[11px] text-[var(--aae-text-muted)]">
+              Deterministic Workbench
+            </p>
+          </div>
+        </div>
+
+        <nav aria-label="Primary navigation" className="space-y-1">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+                  active
+                    ? "bg-[var(--aae-accent)]/15 text-[var(--aae-accent)]"
+                    : "text-[var(--aae-text-muted)] hover:bg-[var(--aae-surface-muted)] hover:text-[var(--aae-text)]"
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {label}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="space-y-2 border-t border-[var(--aae-border)] pt-3">
+        <div className="flex items-center justify-between px-2 text-xs text-[var(--aae-text-muted)]">
+          <span className="inline-flex items-center gap-1.5">
+            <Activity
+              className={`h-3.5 w-3.5 ${
+                health?.status === "ok" ? "text-emerald-500" : "text-amber-500"
+              }`}
+            />
+            {health?.status === "ok" ? `API v${health.version}` : "API offline"}
+          </span>
+          <a
+            href="/docs"
+            className="inline-flex items-center gap-1 hover:text-[var(--aae-accent)]"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            Swagger
+          </a>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setDark((prev) => !prev)}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-bg)] px-3 py-2 text-xs font-medium hover:border-[var(--aae-accent)]"
+        >
+          {dark ? (
+            <>
+              <Sun className="h-3.5 w-3.5 text-amber-400" />
+              Light theme
+            </>
+          ) : (
+            <>
+              <Moon className="h-3.5 w-3.5 text-slate-600" />
+              Dark theme
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-[var(--aae-bg)] text-[var(--aae-text)]">
+      {/* Desktop sidebar */}
+      <aside className="hidden w-64 shrink-0 border-r border-[var(--aae-border)] bg-[var(--aae-surface)] md:block">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile drawer */}
+      {mobileMenuOpen ? (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div className="w-64 bg-[var(--aae-surface)] shadow-xl">
+            <div className="flex justify-end px-3 pt-3">
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => setMobileMenuOpen(false)}
+                className="rounded-md p-1 hover:bg-[var(--aae-surface-muted)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            {sidebarContent}
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss navigation"
+            className="flex-1 bg-black/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+        </div>
+      ) : null}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between border-b border-[var(--aae-border)] bg-[var(--aae-surface)] px-4 py-3 md:hidden">
+          <button
+            type="button"
+            aria-label="Open menu"
+            onClick={() => setMobileMenuOpen(true)}
+            className="rounded-md p-1 hover:bg-[var(--aae-surface-muted)]"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <span className="text-sm font-semibold">AAE Dashboard</span>
+          <button
+            type="button"
+            aria-label="Toggle theme"
+            onClick={() => setDark((prev) => !prev)}
+            className="rounded-md p-1 hover:bg-[var(--aae-surface-muted)]"
+          >
+            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-4 md:p-6">
+          <FileDropzone
+            file={file}
+            sheet={sheet}
+            onFileChange={handleFileChange}
+            onSheetChange={setSheet}
+          />
+
+          {activeTab === "profile" ? (
+            <ProfileView
+              file={file}
+              dark={dark}
+              loading={profileLoading}
+              error={profileError}
+              report={profileReport}
+              onRun={() => void handleRunProfile()}
+            />
+          ) : null}
+
+          {activeTab === "validate" ? (
+            <ValidateView
+              file={file}
+              schemaJson={schemaJson}
+              onSchemaChange={setSchemaJson}
+              loading={validateLoading}
+              error={validateError}
+              report={validateReport}
+              onRun={() => void handleRunValidate()}
+            />
+          ) : null}
+
+          {activeTab === "ab" ? (
+            <ABTestView
+              file={file}
+              dark={dark}
+              form={abForm}
+              onFormChange={setAbForm}
+              loading={abLoading}
+              error={abError}
+              report={abReport}
+              onRun={() => void handleRunAB()}
+            />
+          ) : null}
+
+          {activeTab === "retention" ? (
+            <RetentionView
+              file={file}
+              dark={dark}
+              flagCols={flagCols}
+              cohortCol={cohortCol}
+              onFlagColsChange={setFlagCols}
+              onCohortColChange={setCohortCol}
+              loading={retLoading}
+              error={retError}
+              report={retReport}
+              onRun={() => void handleRunRetention()}
+            />
+          ) : null}
+        </main>
+      </div>
+    </div>
+  );
+}

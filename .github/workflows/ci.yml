@@ -45,6 +45,39 @@ jobs:
       - name: Pytest
         run: python -m pytest -q
 
+  frontend:
+    name: Frontend / Node 22
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npm run typecheck
+
+      - name: Vitest unit tests
+        run: npm test
+
+      - name: Vite production build
+        run: npm run build
+
   docker:
     name: Docker (linux/amd64) smoke test
     runs-on: ubuntu-latest
@@ -59,7 +92,7 @@ jobs:
       - name: Build image
         run: docker build -t aae:ci .
 
-      - name: Run hardened container and smoke test API
+      - name: Run hardened container and smoke test API + Dashboard
         run: |
           docker run -d --name aae-smoke \
             --read-only \
@@ -95,6 +128,17 @@ jobs:
                       conn.close()
           else:
               raise SystemExit("Container did not become healthy in time.")
+
+          conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=5)
+          try:
+              conn.request("GET", "/")
+              resp = conn.getresponse()
+              html_body = resp.read().decode("utf-8")
+              assert resp.status == 200, f"Dashboard status: {resp.status}"
+              assert 'id="root"' in html_body, "Dashboard root element missing"
+              print("DASHBOARD OK")
+          finally:
+              conn.close()
 
           boundary = "----AAEBoundarySmokeTest"
           csv_bytes = b"id,value\n1,10\n2,20\n3,30\n"
