@@ -7,10 +7,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from aae.analytics import (
+    AnalyticsTable,
     compute_cohort_retention,
     compute_retention_from_flags,
     evaluate_ab_experiment,
     load_analytics_table,
+    table_from_query_result,
 )
 from aae.data import profile_csv, profile_excel
 from aae.llm import (
@@ -27,9 +29,17 @@ from aae.reporting import (
     render_ab_markdown,
     render_json,
     render_markdown,
+    render_query_json,
+    render_query_markdown,
     render_retention_json,
     render_retention_markdown,
     retention_to_dict,
+)
+from aae.sql import (
+    DEFAULT_MAX_ROWS,
+    DEFAULT_TIMEOUT_S,
+    SQLValidationError,
+    execute_readonly_url,
 )
 
 
@@ -91,6 +101,34 @@ def _parse_sheet_arg(raw_sheet: str | None) -> str | int | None:
     return raw_sheet
 
 
+def _normalize_db_url(raw_db: str) -> str:
+    if "://" in raw_db:
+        return raw_db
+    return f"sqlite:///{raw_db}"
+
+
+def _load_analytics_input(args: argparse.Namespace) -> AnalyticsTable:
+    has_path = args.path is not None
+    has_db = args.db is not None
+    has_sql = args.sql is not None
+
+    if has_path and (has_db or has_sql):
+        raise ValueError("Provide either a file path or --db/--sql, not both.")
+    if has_db != has_sql:
+        raise ValueError("Both --db and --sql are required for SQL input mode.")
+    if has_path:
+        return load_analytics_table(args.path, sheet_name=_parse_sheet_arg(args.sheet))
+    if has_db and has_sql:
+        result = execute_readonly_url(
+            _normalize_db_url(args.db),
+            args.sql,
+            max_rows=args.max_rows,
+            timeout_s=args.timeout,
+        )
+        return table_from_query_result(result, source_name=f"sql:{result.dialect}")
+    raise ValueError("Provide either an input file path or --db and --sql.")
+
+
 def _write_output(output: str, out_path: str | None) -> None:
     if out_path is not None:
         target = Path(out_path)
@@ -115,6 +153,31 @@ def _add_summarize_args(subparser: argparse.ArgumentParser) -> None:
         "--model",
         default=DEFAULT_OLLAMA_MODEL,
         help=f"Ollama model name (default: {DEFAULT_OLLAMA_MODEL}).",
+    )
+
+
+def _add_sql_source_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--db",
+        default=None,
+        help="SQLite file path or read-only DATABASE_URL (sqlite:/// / postgresql://).",
+    )
+    subparser.add_argument(
+        "--sql",
+        default=None,
+        help="Read-only SELECT query to load analytics input rows.",
+    )
+    subparser.add_argument(
+        "--max-rows",
+        type=int,
+        default=DEFAULT_MAX_ROWS,
+        help=f"Maximum rows fetched from SQL (default: {DEFAULT_MAX_ROWS}).",
+    )
+    subparser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_S,
+        help=f"SQL query timeout in seconds (default: {DEFAULT_TIMEOUT_S}).",
     )
 
 
@@ -155,9 +218,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     ab_parser = subparsers.add_parser(
         "ab",
-        help="Evaluate an A/B experiment from a CSV or XLSX file.",
+        help="Evaluate an A/B experiment from a CSV/XLSX file or read-only SQL query.",
     )
-    ab_parser.add_argument("path", help="Path to the input CSV or XLSX file.")
+    ab_parser.add_argument(
+        "path",
+        nargs="?",
+        default=None,
+        help="Optional path to the input CSV or XLSX file.",
+    )
+    _add_sql_source_args(ab_parser)
     ab_parser.add_argument(
         "--group-col",
         required=True,
@@ -213,9 +282,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     ret_parser = subparsers.add_parser(
         "retention",
-        help="Compute retention or cohort report from a CSV or XLSX file.",
+        help="Compute retention or cohort report from CSV/XLSX or read-only SQL query.",
     )
-    ret_parser.add_argument("path", help="Path to the input CSV or XLSX file.")
+    ret_parser.add_argument(
+        "path",
+        nargs="?",
+        default=None,
+        help="Optional path to the input CSV or XLSX file.",
+    )
+    _add_sql_source_args(ret_parser)
     ret_parser.add_argument(
         "--flag-cols",
         default=None,
@@ -265,6 +340,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_summarize_args(ret_parser)
     ret_parser.add_argument(
+        "--out",
+        default=None,
+        help="Optional output file path. Writes to stdout when omitted.",
+    )
+
+    sql_parser = subparsers.add_parser(
+        "sql",
+        help="Execute a validated read-only SELECT query against SQLite or PostgreSQL.",
+    )
+    sql_parser.add_argument(
+        "--db",
+        required=True,
+        help="SQLite file path or read-only DATABASE_URL (sqlite:/// / postgresql://).",
+    )
+    sql_parser.add_argument(
+        "--query",
+        required=True,
+        help="Read-only SELECT query to execute.",
+    )
+    sql_parser.add_argument(
+        "--max-rows",
+        type=int,
+        default=DEFAULT_MAX_ROWS,
+        help=f"Maximum rows returned (default: {DEFAULT_MAX_ROWS}).",
+    )
+    sql_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_S,
+        help=f"Query timeout in seconds (default: {DEFAULT_TIMEOUT_S}).",
+    )
+    sql_parser.add_argument(
+        "--format",
+        choices=("md", "json"),
+        default="md",
+        dest="output_format",
+        help="Report format (default: md).",
+    )
+    sql_parser.add_argument(
         "--out",
         default=None,
         help="Optional output file path. Writes to stdout when omitted.",
@@ -337,7 +451,7 @@ def _run_profile(args: argparse.Namespace) -> int:
 
 def _run_ab(args: argparse.Namespace) -> int:
     try:
-        table = load_analytics_table(args.path, sheet_name=_parse_sheet_arg(args.sheet))
+        table = _load_analytics_input(args)
         prop_metrics = _split_csv_arg(args.prop_metrics)
         cont_metrics = _split_csv_arg(args.cont_metrics)
         expected_ratio = _parse_float_list(
@@ -355,7 +469,14 @@ def _run_ab(args: argparse.Namespace) -> int:
             alpha=args.alpha,
             correction_method=args.correction,
         )
-    except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
+    except (
+        FileNotFoundError,
+        UnicodeDecodeError,
+        ValueError,
+        SQLValidationError,
+        TimeoutError,
+        RuntimeError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
@@ -399,7 +520,7 @@ def _run_retention(args: argparse.Namespace) -> int:
                 "--event-col/--offset-col."
             )
 
-        table = load_analytics_table(args.path, sheet_name=_parse_sheet_arg(args.sheet))
+        table = _load_analytics_input(args)
         expected_cohorts = _split_csv_arg(args.expected_cohorts) or None
 
         if has_flags:
@@ -425,7 +546,14 @@ def _run_retention(args: argparse.Namespace) -> int:
                 windows=windows,
                 expected_cohorts=expected_cohorts,
             )
-    except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
+    except (
+        FileNotFoundError,
+        UnicodeDecodeError,
+        ValueError,
+        SQLValidationError,
+        TimeoutError,
+        RuntimeError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
@@ -452,6 +580,33 @@ def _run_retention(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_sql(args: argparse.Namespace) -> int:
+    try:
+        result = execute_readonly_url(
+            _normalize_db_url(args.db),
+            args.query,
+            max_rows=args.max_rows,
+            timeout_s=args.timeout,
+        )
+    except (
+        FileNotFoundError,
+        ValueError,
+        SQLValidationError,
+        TimeoutError,
+        RuntimeError,
+    ) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    output = (
+        render_query_json(result)
+        if args.output_format == "json"
+        else render_query_markdown(result)
+    )
+    _write_output(output, args.out)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning a process exit code."""
     parser = build_parser()
@@ -463,6 +618,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_ab(args)
     if args.command == "retention":
         return _run_retention(args)
+    if args.command == "sql":
+        return _run_sql(args)
 
     return 0
 
