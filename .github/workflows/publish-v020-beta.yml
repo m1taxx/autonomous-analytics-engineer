@@ -22,10 +22,11 @@ jobs:
         run: |
           set -euo pipefail
           tag=v0.2.0-beta
-          existing="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha 2>/dev/null || true)"
-          if [ -n "$existing" ] && [ "$existing" != "$TARGET_SHA" ]; then
-            echo "Refusing to move an existing release tag."
-            exit 1
+          if existing="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha 2>/dev/null)"; then
+            if [ "$existing" != "$TARGET_SHA" ]; then
+              echo "Refusing to move an existing release tag."
+              exit 1
+            fi
           fi
           if ! gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GH_REPO" \
