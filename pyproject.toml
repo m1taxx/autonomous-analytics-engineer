@@ -23,6 +23,9 @@ api = [
 orchestrator = [
     "langgraph>=1.0",
 ]
+viz = [
+    "plotly>=6.0",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
