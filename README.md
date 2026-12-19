@@ -6,7 +6,7 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting (`profile`, `ab`, `retention`, `sql`, `validate` with opt-in `--summarize`), optional FastAPI REST API (`src/aae/api/`), optional LangGraph orchestrator (`src/aae/orchestrator/`), optional Plotly visualization (`src/aae/viz/`), optional stdio MCP server (`src/aae/mcp/`), privacy-gated LLM Gateway, local Ollama adapter, read-only SQL Engine, analytics/A/B metrics, and deterministic schema validation are implemented, hardened, and tested (**177 passed, 1 symlink test skipped on non-admin Windows**, `ruff` clean):
+Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting (`profile`, `ab`, `retention`, `sql`, `validate` with opt-in `--summarize`), optional FastAPI REST API (`src/aae/api/`), optional LangGraph orchestrator (`src/aae/orchestrator/`), optional Plotly visualization (`src/aae/viz/`), optional stdio MCP server (`src/aae/mcp/`), hardened Docker packaging (`Dockerfile`, `docker-compose.yml`), privacy-gated LLM Gateway, local Ollama adapter, read-only SQL Engine, analytics/A/B metrics, and deterministic schema validation are implemented, hardened, and tested (**181 passed, 1 symlink test skipped on non-admin Windows**, `ruff` clean):
 
 ### Implemented
 - **`data-profiling` (`src/aae/data/`)**: Deterministic CSV (`profile_csv`) and Excel `.xlsx` (`profile_excel` via `openpyxl>=3.1.5`, `read_only=True, data_only=True`, `sheet_name` selection, empty-sheet and cached formula-value handling) powered internally by Pandas (`>=3.1`) and returning frozen `@dataclass` models (`DatasetInfo`, `NumericStats`, `ColumnProfile`, `QualityIssue`, `DatasetProfile`) with zero `pd.DataFrame` leakage outside `aae/data/`. Includes quality checks for `empty_dataset`, `duplicate_rows`, `missing_values`, `high_missing_rate` (> 20%), `constant_column`, `possible_id_column` (integer/string, all unique non-null), and Tukey IQR `outliers_detected` (excluding booleans, ID columns, `< 4` non-null columns, and `IQR == 0`).
@@ -20,11 +20,12 @@ Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting (`pr
 - **`analytics-metrics` (`src/aae/analytics/`)**: Pure-stdlib-math deterministic retention/cohort calculations (`compute_retention_from_flags`, `compute_cohort_retention` with empty-cohort safety) and A/B evaluation (`check_srm` with `ok`/`borderline`/`mismatch` statuses, `two_proportion_z_test`, `mann_whitney_u_test` with tie correction and IQR outlier flagging, `adjust_p_values` for `holm`/`bonferroni`, `evaluate_ab_experiment`). Validates alpha levels, group counts, expected ratios, probabilities, and non-finite/non-numeric source values. Accepts `QueryResult`, plain row mappings, and local CSV/XLSX files into immutable `AnalyticsTable` with frozen `@dataclass` outputs.
 - **`schema-validation` (`src/aae/validation/`)**: Zero-dependency deterministic table validator (`validate_table_schema`) and strict UTF-8 JSON schema loader (`load_table_schema`, `schema_from_dict`: validates boolean options, numeric bounds, hashable `allowed_values`, and rejects unknown fields) over `AnalyticsTable` returning frozen `@dataclass` contracts (`ColumnRule`, `TableSchema`, `ValidationViolation`, `SchemaValidationReport`). Validates missing/unexpected columns (`strict_columns`), nullability, logical types (`int` vs `bool`, `float`, `str`, `bool`, `date`), min/max bounds, `allowed_values`, and uniqueness with bounded sample examples.
 - **Hardening & bug fixes (`BUGFIX_REPORT.md`)**: Input-validation and SQL/LLM security hardening merged via PR #1 (`security/sql-llm-hardening` → `fix/input-validation-hardening`) and PR #2 (`fix/input-validation-hardening` → `main`).
-- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 15, `llm-gateway`: 7, `analytics-metrics`: 5, `rest-api`: 5, `orchestrator`: 4, `sql-engine`: 3, `visualization`: 3, `mcp-server`: 3, `schema-validation`: 2).
+- **`docker-packaging` (`Dockerfile`, `.dockerignore`, `docker-compose.yml`, `.github/workflows/ci.yml`)**: Hardened `python:3.12-slim` image installing `.[api,orchestrator,viz,mcp]` with `--no-cache-dir`, non-root user (`aae`), stdlib Python `HEALTHCHECK` (no `curl`), restricted `.dockerignore` excluding secrets/datasets/databases/local reports, and `docker-compose.yml` enforcing loopback-only binding (`127.0.0.1:8000:8000`), `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]`, `no-new-privileges:true`, and CPU/RAM limits. CI runs both an AMD64 runtime smoke check (`/health` + synthetic CSV `/api/v1/profile`) and an ARM64 (Apple Silicon) Buildx/QEMU build verification.
+- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 15, `llm-gateway`: 7, `analytics-metrics`: 5, `rest-api`: 5, `orchestrator`: 4, `docker-packaging`: 4, `sql-engine`: 3, `visualization`: 3, `mcp-server`: 3, `schema-validation`: 2).
 
 ### Planned Next
-- Optional Pandera backend check/adapter (`pandera 0.37.1` supports `pandas >= 3`; classifiers list Python 3.10–3.14; `pydantic-core 2.50.5` already ships `cp315` Windows wheels).
-- Docker packaging, final E2E testing, and allowlist-gated `/api/v1/sql`.
+- Final E2E testing (plus MCP response-size cap and `stdio` transport integration test).
+- Optional Pandera backend check/adapter (`pandera 0.37.1` supports `pandas >= 3`; classifiers list Python 3.10–3.14; `pydantic-core 2.50.5` already ships `cp315` Windows wheels) and allowlist-gated `/api/v1/sql`.
 
 ## Project Structure
 
@@ -144,4 +145,29 @@ Run tests and linter:
 ```bash
 pytest
 ruff check .
+```
+
+## Docker
+
+Build and start the hardened API container in the background:
+
+```bash
+docker compose up --build -d
+```
+
+After startup, the service is bound to `127.0.0.1:8000`:
+- API base: `127.0.0.1:8000`
+- Swagger UI: `/docs`
+- Healthcheck: `/health`
+
+View logs:
+
+```bash
+docker compose logs -f api
+```
+
+Stop and remove the container:
+
+```bash
+docker compose down
 ```
