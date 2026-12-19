@@ -37,14 +37,14 @@ FORBIDDEN_FUNCTIONS: frozenset[str] = frozenset(
 )
 
 _ALLOWED_START_KEYWORDS: frozenset[str] = frozenset({"SELECT", "WITH"})
-_WORD_RE = re.compile(r"\\b([A-Za-z_][A-Za-z0-9_]*)\\b")
-_DOLLAR_QUOTE_RE = re.compile(r"\\$(?:[A-Za-z_][A-Za-z0-9_]*)?\\$")
+_WORD_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+_DOLLAR_QUOTE_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 
 
 def _blank(chars: list[str], start: int, end: int) -> None:
     """Replace a source range with spaces while preserving newlines."""
     for index in range(start, end):
-        if chars[index] not in "\\r\\n":
+        if chars[index] not in "\r\n":
             chars[index] = " "
 
 
@@ -58,7 +58,7 @@ def _consume_quoted(
     """Return the index after a quoted token or raise on an unterminated token."""
     i = start + 1
     while i < len(sql):
-        if backslash_escapes and sql[i] == "\\\\":
+        if backslash_escapes and sql[i] == "\\":
             i += 2
             continue
         if sql[i] == quote:
@@ -81,7 +81,7 @@ def _strip_comments_and_strings(sql: str) -> str:
         nxt = sql[i + 1] if i + 1 < length else ""
 
         if ch == "-" and nxt == "-":
-            end = sql.find("\\n", i + 2)
+            end = sql.find("\n", i + 2)
             end = length if end == -1 else end
             _blank(chars, i, end)
             i = end
