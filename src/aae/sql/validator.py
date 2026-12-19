@@ -81,8 +81,28 @@ def _is_forbidden_function(name: str) -> bool:
 
 def _is_function_call(sql: str, end: int) -> bool:
     """Return whether a quoted identifier is followed by an opening parenthesis."""
-    while end < len(sql) and sql[end].isspace():
-        end += 1
+    while end < len(sql):
+        if sql[end].isspace():
+            end += 1
+            continue
+        if sql.startswith("--", end):
+            newline = sql.find("\n", end + 2)
+            end = len(sql) if newline == -1 else newline + 1
+            continue
+        if sql.startswith("/*", end):
+            depth = 1
+            end += 2
+            while end < len(sql) and depth:
+                if sql.startswith("/*", end):
+                    depth += 1
+                    end += 2
+                elif sql.startswith("*/", end):
+                    depth -= 1
+                    end += 2
+                else:
+                    end += 1
+            continue
+        break
     return end < len(sql) and sql[end] == "("
 
 
@@ -159,7 +179,8 @@ def _strip_comments_and_strings(sql: str) -> str:
             identifier = sql[i + 1 : end - 1].replace(ch * 2, ch).upper()
             if _is_forbidden_function(identifier) and _is_function_call(sql, end):
                 raise SQLValidationError(
-                    f"Forbidden function '{identifier.lower()}' in read-only SQL query."
+                    f"Forbidden function '{identifier.lower()}' "
+                    "in read-only SQL query."
                 )
             _blank(chars, i, end)
             i = end
