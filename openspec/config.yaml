@@ -1,0 +1,10 @@
+schema: spec-driven
+
+context: |
+  Project: Autonomous Analytics Engineer (AAE) — open-source analytics and data engineering platform.
+  Architecture: Modular Monolith with src-layout (`src/aae/`). Do not introduce microservices or premature abstractions.
+  Core principle: LLM plans and interprets; deterministic tools (Python, Pandas, SQL) perform all calculations.
+  Data processing boundary (MVP): Pandas (>=3.1) stays strictly inside `aae/data/`. Public functions return plain Python `@dataclass` structures, never `pd.DataFrame`. Do not add Polars or abstract engine adapters yet.
+  Scope discipline: MVP supports CSV only. Excel, databases, REST API, FastAPI, LangGraph, LLM Gateway, dbt, Dagster, and MCP require separate OpenSpec changes.
+  Runtime & portability: `requires-python = ">=3.12"` (currently Python 3.15.2 on Windows; planned move to macOS in Jan 2027). Always use `pathlib.Path` and explicit `encoding="utf-8"`. Verify pre-built Windows wheels before adding new dependencies.
+  Code quality: Add `pytest` unit tests for new behavior and keep `ruff check .` passing. Do not create empty placeholder directories without working code.
