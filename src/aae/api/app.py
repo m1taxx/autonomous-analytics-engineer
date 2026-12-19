@@ -46,6 +46,20 @@ def _load_uploaded_table(path_str: str, sheet: str | None) -> Any:
     return load_analytics_table(path_str, sheet_name=parse_sheet_arg(sheet))
 
 
+def _load_viz_module() -> Any:
+    try:
+        from aae import viz
+    except ModuleNotFoundError as exc:
+        raise HTTPException(
+            status_code=501,
+            detail=(
+                "Visualization requires the optional 'plotly' package. "
+                "Install with: pip install -e '.[viz]'"
+            ),
+        ) from exc
+    return viz
+
+
 def create_app(
     *,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
@@ -73,6 +87,7 @@ def create_app(
         file: UploadFile = File(...),  # noqa: B008
         sheet: str | None = Form(default=None),
         summarize: bool = Form(default=False),
+        include_charts: bool = Form(default=False),
     ) -> dict[str, Any]:
         try:
             async with save_upload_tempfile(
@@ -85,12 +100,18 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = profile_to_dict(profile)
-        return attach_optional_summary(
+        result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_summary",
             llm_provider_factory=llm_provider_factory,
         )
+        if include_charts:
+            viz = _load_viz_module()
+            result["charts"] = {
+                "missingness": viz.build_missingness_chart(payload),
+            }
+        return result
 
     @application.post("/api/v1/validate")
     async def api_validate(
@@ -128,6 +149,7 @@ def create_app(
         correction: str = Form(default="holm"),
         sheet: str | None = Form(default=None),
         summarize: bool = Form(default=False),
+        include_charts: bool = Form(default=False),
     ) -> dict[str, Any]:
         try:
             async with save_upload_tempfile(
@@ -151,12 +173,19 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = ab_report_to_dict(report)
-        return attach_optional_summary(
+        result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_ab_summary",
             llm_provider_factory=llm_provider_factory,
         )
+        if include_charts:
+            viz = _load_viz_module()
+            result["charts"] = {
+                "srm": viz.build_ab_srm_chart(payload),
+                "proportions": viz.build_ab_proportion_chart(payload),
+            }
+        return result
 
     @application.post("/api/v1/retention")
     async def api_retention(
@@ -168,6 +197,7 @@ def create_app(
         windows: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         summarize: bool = Form(default=False),
+        include_charts: bool = Form(default=False),
     ) -> dict[str, Any]:
         try:
             async with save_upload_tempfile(
@@ -197,12 +227,18 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = retention_to_dict(report)
-        return attach_optional_summary(
+        result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_retention_summary",
             llm_provider_factory=llm_provider_factory,
         )
+        if include_charts:
+            viz = _load_viz_module()
+            result["charts"] = {
+                "retention": viz.build_retention_chart(payload),
+            }
+        return result
 
     return application
 
