@@ -1,93 +1,80 @@
-# Bug Fix Report — Input Validation Hardening
+# Bug Fix and Security Hardening Report
 
 **Project:** Autonomous Analytics Engineer (AAE)  
-**Branch:** `fix/input-validation-hardening`  
-**Base branch:** `main`  
-**Scope:** correctness and input-validation fixes found during static review.
+**Branch:** `security/sql-llm-hardening`  
+**Base branch:** `fix/input-validation-hardening`  
+**Original base:** `main`  
+**Scope:** input-validation fixes plus targeted SQL and LLM payload hardening.
 
 ## Summary
 
-This change set hardens statistical input validation, analytics value conversion, declarative JSON schema parsing, and SQLite read-only execution. It also adds regression tests for the reported edge cases.
+This branch is based on the separately verified `fix/input-validation-hardening` branch. It preserves the existing modular-monolith architecture and adds no runtime dependencies.
 
-## Fixes implemented
+## 1. Inherited input-validation fixes
 
-### 1. A/B analytics
+The branch includes the previously implemented fixes for:
 
-File: `src/aae/analytics/ab.py`
+- A/B statistical input validation, including finite alpha values, SRM counts and ratios, proportion-test bounds, Mann–Whitney inputs, and p-value validation.
+- Strict JSON schema loading, including boolean types, unknown fields, finite bounds, and min/max consistency.
+- SQLite connection-level read-only enforcement with `PRAGMA query_only = ON`.
+- Validation of SQL row limits and execution timeouts.
 
-- Validate significance levels: values must be finite and strictly between 0 and 1.
-- Validate SRM observed counts: each count must be a non-negative integer (booleans and floats are rejected).
-- Validate SRM expected ratios: each ratio must be finite and positive; their sum must also be finite.
-- Validate that `srm_alpha < borderline_alpha`.
-- Validate two-proportion test inputs: group sizes and successes must be integers, sizes non-negative, and successes within the corresponding group size.
-- Validate Mann–Whitney inputs: reject booleans and non-finite values; normalize numeric inputs before ranking.
-- Validate p-values passed to multiple-testing correction.
-- Treat non-numeric and non-finite source metric values as missing instead of allowing conversion errors or invalid statistics to propagate.
+The project owner confirmed the parent branch passed on Windows with Python 3.15.2:
 
-### 2. JSON schema loader
+- `.venv\Scripts\ruff.exe check .` — **All checks passed**.
+- `.venv\Scripts\python.exe -m pytest` — **132 passed**.
 
-File: `src/aae/validation/loader.py`
+## 2. SQL Validator hardening
 
-- Boolean schema options now require actual JSON booleans. For example, the string `"false"` is no longer silently interpreted as `True`.
-- Reject unknown schema and column-rule fields to catch misspellings early.
-- Convert unhashable `allowed_values` entries into a clear `ValueError` instead of leaking a raw `TypeError`.
-- Reject non-finite numeric bounds.
-- Reject ranges where `min_value > max_value`.
+File: `src/aae/sql/validator.py`
 
-### 3. SQLite read-only enforcement and execution limits
+- Replaced the simple comment/string stripper with a position-preserving lexical scanner.
+- Handles PostgreSQL `E'...'` escape strings, dollar-quoted strings (`$$...$$` and tagged forms), doubled quote escapes, and quoted identifiers using double quotes, backticks, and brackets.
+- Supports nested block comments.
+- Detects dangerous function calls, including quoted function identifiers, schema-qualified names, and the `dblink_*` family.
+- The denylist covers SQLite extension/file helpers and selected PostgreSQL file, large-object, configuration, database-link, and sleep functions.
+- Kept the existing database-level protections: SQLite query-only mode and PostgreSQL read-only transactions/timeouts.
 
-File: `src/aae/sql/engine.py`
+**Important limitation:** this remains a conservative lexical validator, not a complete dialect-aware SQL parser or a standalone security boundary. The denylist is not exhaustive. Database credentials must still have least-privilege permissions, and PostgreSQL behavior needs integration testing against a real instance.
 
-- Enable SQLite `PRAGMA query_only = ON` when the engine wraps a connection. This adds a database-level read-only guard in addition to SQL text validation.
-- Reject boolean/non-integer `max_rows` values.
-- Reject non-finite, boolean, zero, and negative timeout values.
+## 3. LLM payload sanitization hardening
 
-**Compatibility note:** wrapping an existing SQLite connection now enables query-only mode on that connection. Code using the same connection after wrapping it must not expect to perform writes.
+Files: `src/aae/llm/sanitizer.py`, `src/aae/llm/gateway.py`
 
-## Regression tests added
+- Allowlisted values are now restricted to JSON-like scalars and bounded flat lists of scalars; nested arbitrary mappings/lists are discarded.
+- Non-finite floats (`NaN`, positive/negative infinity) are not forwarded.
+- Strings have control characters normalized, are capped at 256 characters, and obvious email addresses, phone numbers, and absolute paths are redacted.
+- Lists and report collections are capped at 50 items.
+- `source_name` is reduced to a basename, avoiding disclosure of the full local path.
+- Free-form `issues[].message` and `cohorts[].cohort_key` are no longer sent to the LLM provider.
+- Every Gateway task now tells the model to treat payload values as untrusted data rather than instructions.
 
-- `tests/unit/test_analytics_metrics.py`
-  - Invalid SRM counts and expected ratios.
-  - Invalid alpha values.
-  - Impossible two-proportion counts.
-  - Non-finite Mann–Whitney inputs and invalid p-values.
-  - Non-numeric and non-finite metric values in experiment data.
-- `tests/unit/test_validation_cli.py`
-  - String values supplied for boolean schema fields.
-  - Invalid and non-finite numeric ranges.
-  - Unhashable allowed values.
-  - Unknown schema fields.
+**Important limitation:** pattern-based redaction is not full anonymization. It cannot reliably identify every person's name, identifier, or sensitive value. The prompt instruction is also not a security boundary by itself. Review data before enabling external providers; do not send confidential datasets on the assumption that this sanitizer guarantees anonymity.
+
+## 4. Regression tests added
+
 - `tests/unit/test_sql_engine.py`
-  - Invalid row/timeout limits.
-  - Attempted writes through a connection wrapped by the read-only engine.
+  - PostgreSQL escape strings and dollar quoting.
+  - Quoted identifiers and nested block comments.
+  - Dangerous function calls, including quoted identifiers and function-family variants.
+- `tests/unit/test_llm_gateway.py`
+  - Windows/POSIX path basename handling.
+  - Control-character normalization and text/list limits.
+  - Nested-object and non-finite-number rejection.
+  - Email redaction, omitted free-form fields, and the Gateway untrusted-data prompt boundary.
 
-## Verification status
+## 5. Verification status
 
-- Changes and regression tests have been committed to the feature branch.
-- **Automated test execution has not yet been confirmed.** The repository was edited through the GitHub integration; a local `pytest` run has not been performed in the developer's Windows environment.
-- Do not treat the branch as verified or merge it into `main` until the full test suite and Ruff checks pass.
+- **Parent branch:** locally verified by the project owner on Windows / Python 3.15.2 (132 tests passed; Ruff clean).
+- **This security branch:** changes and regression tests have been committed, but a local test and Ruff run on this branch is still required. Do not merge until both pass.
 
-Suggested local verification:
-
-```powershell
-uv run pytest
-uv run ruff check .
-```
-
-If the project environment is managed without uv:
+Run from the project root in PowerShell:
 
 ```powershell
-python -m pytest
-python -m ruff check .
+.venv\Scripts\ruff.exe check .
+.venv\Scripts\python.exe -m pytest
 ```
-
-## Remaining review items (not changed in this patch)
-
-1. **SQL parser coverage:** the current SQL validator uses lexical checks rather than a dialect-aware SQL parser. SQLite query-only mode strengthens SQLite execution, but this does not turn the validator into a complete SQL security boundary for every dialect.
-2. **PostgreSQL:** the read-only transaction setting remains an important second defense. It still needs integration tests against a real PostgreSQL instance and adversarial SQL cases.
-3. **LLM sanitization:** allowlisted aggregate metadata may still contain user-controlled strings. Review what metadata is sent to external providers before describing the payload as fully anonymized.
-4. **Frozen dataclasses:** `frozen=True` does not make nested mutable objects deeply immutable.
 
 ## Outcome
 
-The branch addresses concrete input-validation and SQLite read-only enforcement defects without changing the project's module layout or introducing new runtime dependencies. Merge only after local and CI verification.
+The changes are isolated to SQL lexical validation, LLM payload sanitization, Gateway prompt handling, tests, and this report. No changes were made to `main`; the branch is intended for review and local verification before any merge decision.

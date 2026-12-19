@@ -192,3 +192,44 @@ def test_from_connection_enforces_read_only_mode() -> None:
             conn.execute("DELETE FROM users WHERE id = 1")
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        r"SELECT E'escaped quote: \' DELETE' AS value",
+        "SELECT $$ DELETE; DROP TABLE users $$ AS value",
+        "SELECT $tag$ DELETE; DROP TABLE users $tag$ AS value",
+        'SELECT "DELETE" FROM "users"',
+        "SELECT `DELETE` FROM `users`",
+        "SELECT [DELETE] FROM [users]",
+        "SELECT 1 /* outer /* nested */ still comment */",
+    ],
+)
+def test_sql_scanner_handles_quoted_tokens_and_nested_comments(sql: str) -> None:
+    assert validate_read_only_sql(sql) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT load_extension('extension_name')",
+        "SELECT readfile('/private/file')",
+        "SELECT dblink_connect_u('connection')",
+        "SELECT pg_sleep_for('1 hour')",
+        'SELECT "load_extension"(\'extension_name\')',
+        'SELECT "pg_read_file"(\'/private/file\')',
+        "SELECT [load_extension]('extension_name')",
+        "SELECT writefile('path', 'data')",
+        "SELECT pg_catalog.pg_read_file('/private/file')",
+        "SELECT pg_ls_dir('/private')",
+        "SELECT lo_import('/private/file')",
+        "SELECT lo_export(1, '/private/file')",
+        "SELECT set_config('search_path', 'public', false)",
+        "SELECT dblink('connection', 'SELECT 1')",
+        "SELECT pg_sleep(10)",
+    ],
+)
+def test_dangerous_sql_functions_are_blocked(sql: str) -> None:
+    with pytest.raises(SQLValidationError, match="Forbidden function"):
+        validate_read_only_sql(sql)
