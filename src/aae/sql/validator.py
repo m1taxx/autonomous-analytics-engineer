@@ -170,7 +170,10 @@ def _strip_comments_and_strings(sql: str) -> str:
                     "Unterminated quoted identifier in SQL query."
                 )
             identifier = sql[i + 1 : close].replace("]]", "]").upper()
-            if identifier in FORBIDDEN_FUNCTIONS and _is_function_call(sql, close + 1):
+            if (
+                identifier in FORBIDDEN_FUNCTIONS
+                and _is_function_call(sql, close + 1)
+            ):
                 raise SQLValidationError(
                     f"Forbidden function '{identifier.lower()}' in read-only SQL query."
                 )
