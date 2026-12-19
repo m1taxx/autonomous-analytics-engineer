@@ -1,6 +1,7 @@
 """Read-only SQL execution engines for SQLite and PostgreSQL contracts."""
 
 import importlib
+import math
 import sqlite3
 import time
 from pathlib import Path
@@ -15,10 +16,15 @@ DEFAULT_TIMEOUT_S = 10.0
 
 
 def _validate_limits(max_rows: int, timeout_s: float) -> None:
-    if max_rows <= 0:
+    if isinstance(max_rows, bool) or not isinstance(max_rows, int) or max_rows <= 0:
         raise ValueError("max_rows must be a positive integer.")
-    if timeout_s <= 0:
-        raise ValueError("timeout_s must be positive.")
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        raise ValueError("timeout_s must be a finite positive number.")
 
 
 def _fetch_query_result(
@@ -51,6 +57,9 @@ class SQLiteReadOnlyEngine:
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
+        # Enforce read-only mode at the SQLite connection level as a second
+        # defense beyond the SQL text validator.
+        self._connection.execute("PRAGMA query_only = ON")
 
     @classmethod
     def from_file(cls, path: str | Path) -> "SQLiteReadOnlyEngine":
