@@ -1,0 +1,47 @@
+# Python and virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Version control and CI
+.git/
+.github/
+
+# Project non-runtime directories
+tests/
+examples/
+docs/
+openspec/
+Microsoft/
+
+# Environment variables and secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+
+# Local datasets and databases
+*.csv
+*.xlsx
+*.xls
+*.db
+*.sqlite
+*.sqlite3
+
+# Local reports and outputs
+out/
+reports/
+*.html
+BUGFIX_REPORT.md
+
+# Container metadata
+Dockerfile
+docker-compose.yml
+.dockerignore

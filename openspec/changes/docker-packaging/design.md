@@ -24,7 +24,7 @@ Exclude virtualenvs, VCS metadata, tests, Windows PowerShell cache artifacts (`M
   1. `docker build -t aae:ci .`
   2. Run container detached with read-only rootfs, `/tmp` tmpfs, `cap-drop=ALL`, `no-new-privileges`, memory/CPU limits, and port `127.0.0.1:8000:8000`.
   3. Poll the `/health` endpoint until HTTP 200 and verify `"status": "ok"`.
-  4. POST a synthetic CSV to `/api/v1/profile` and verify HTTP 200 plus expected `row_count` and `column_count` in the JSON response.
+  4. POST a synthetic CSV to `/api/v1/profile` and verify HTTP 200 plus expected `info.rows` and `info.columns` in the JSON response.
   5. Stop/remove the container in an `if: always()` cleanup step (dumping logs on failure).
 - **`docker-arm64` job (`ubuntu-latest`)**:
   1. Set up QEMU (`docker/setup-qemu-action@v3`) and Buildx (`docker/setup-buildx-action@v3`).
