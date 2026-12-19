@@ -1,0 +1,78 @@
+# Spec: Data Profiling
+
+## Purpose
+
+Provide deterministic, reproducible profiling of CSV datasets so users and downstream components receive verified structural summaries, column metrics, basic numeric statistics, and quality flags without relying on LLM calculations.
+
+## ADDED Requirements
+
+### Requirement: Load and validate CSV input
+The system SHALL accept a path to a UTF-8 encoded CSV file and report clear, explicit errors when the file cannot be read.
+
+#### Scenario: Missing file path
+- **WHEN** profiling is requested for a file path that does not exist
+- **THEN** the system raises a clear `FileNotFoundError` referencing the path
+
+#### Scenario: Invalid encoding
+- **WHEN** profiling is requested for a file that is not valid UTF-8
+- **THEN** the system raises a clear error indicating an encoding failure rather than silently corrupting characters
+
+### Requirement: Report dataset-level summary and duplicate rows
+The system SHALL report the dataset's total row count, total column count, source file name, and count of exact duplicate rows.
+
+#### Scenario: Standard CSV with duplicates
+- **WHEN** a CSV contains 5 rows where 1 row is an exact duplicate of another
+- **THEN** the profile reports `rows = 5`, the exact column count, the file name, and `duplicate_rows = 1`
+
+#### Scenario: Empty CSV file
+- **WHEN** a CSV has headers with 0 data rows or is completely empty (0 bytes)
+- **THEN** the system returns a valid profile with `rows = 0` without raising division-by-zero errors and flags an `empty_dataset` quality issue
+
+### Requirement: Report per-column profiling metrics
+For every column in the dataset, the system SHALL report column name, inferred data type label, missing value count, missing value ratio (`0.0` to `1.0`), and distinct non-null value count.
+
+#### Scenario: Column with missing values
+- **WHEN** a column has 4 rows with 1 missing value and 3 distinct non-null values
+- **THEN** its profile reports `missing_count = 1`, `missing_ratio = 0.25`, and `unique_count = 3`
+
+#### Scenario: Empty dataset column ratio
+- **WHEN** the dataset has 0 rows
+- **THEN** `missing_ratio` is `0.0` for all columns
+
+### Requirement: Calculate numeric statistics only for non-boolean numeric columns
+For numeric columns excluding boolean columns, the system SHALL compute `min`, `max`, `mean`, `median`, and `std` ignoring missing values. For non-numeric columns, boolean columns, or all-null numeric columns, numeric statistics SHALL be omitted (`None`).
+
+#### Scenario: Numeric column with values and nulls
+- **WHEN** a column contains numeric values alongside missing values
+- **THEN** `numeric_stats` contains computed `min`, `max`, `mean`, `median`, and `std` values over the non-null entries (with `std = None` if fewer than 2 non-null values exist)
+
+#### Scenario: Boolean or text column
+- **WHEN** a column holds boolean or text values
+- **THEN** `numeric_stats` is `None`
+
+#### Scenario: All-null numeric column
+- **WHEN** a column contains only missing values
+- **THEN** `numeric_stats` is `None`
+
+### Requirement: Flag deterministic data quality issues
+The system SHALL emit structured quality issues containing a machine-readable `code`, `severity` (`info`, `warning`, or `error`), human-readable `message`, and optional `column` name for:
+- `empty_dataset` (`warning`) when `rows == 0`
+- `duplicate_rows` (`warning`) when `duplicate_rows > 0`
+- `missing_values` (`info`) when a column has missing values with `0 < missing_ratio <= 0.2`
+- `high_missing_rate` (`warning`) when a column has `missing_ratio > 0.2`
+- `constant_column` (`info`) when a non-empty column has exactly `1` distinct non-null value
+
+#### Scenario: Column with high missing rate
+- **WHEN** a column has 3 missing values out of 10 rows (`missing_ratio = 0.3`)
+- **THEN** the issues list includes a `high_missing_rate` warning referencing that column (and does not duplicate it as `missing_values`)
+
+#### Scenario: Constant column
+- **WHEN** a column in a non-empty dataset has the same non-null value in all non-null rows
+- **THEN** the issues list includes a `constant_column` info issue referencing that column
+
+### Requirement: Engine-agnostic structured output
+The system SHALL return plain Python structured objects from its public profiling entry point and SHALL NOT expose internal DataFrame objects to callers.
+
+#### Scenario: Caller inspects profile result
+- **WHEN** a caller runs CSV profiling
+- **THEN** the returned object and all nested fields consist exclusively of standard Python types and project `@dataclass` models
