@@ -21,6 +21,7 @@ from aae.llm import (
     SummaryResult,
 )
 from aae.reporting import (
+    ab_report_to_dict,
     profile_to_dict,
     render_ab_json,
     render_ab_markdown,
@@ -28,6 +29,7 @@ from aae.reporting import (
     render_markdown,
     render_retention_json,
     render_retention_markdown,
+    retention_to_dict,
 )
 
 
@@ -98,6 +100,24 @@ def _write_output(output: str, out_path: str | None) -> None:
         sys.stdout.write(output)
 
 
+def _add_summarize_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--summarize",
+        action="store_true",
+        help="Generate an AI summary using the local Ollama adapter (opt-in).",
+    )
+    subparser.add_argument(
+        "--ollama-url",
+        default=DEFAULT_OLLAMA_URL,
+        help="Base URL for the local Ollama daemon.",
+    )
+    subparser.add_argument(
+        "--model",
+        default=DEFAULT_OLLAMA_MODEL,
+        help=f"Ollama model name (default: {DEFAULT_OLLAMA_MODEL}).",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -126,21 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Sheet name or 0-based index for XLSX files (default: first sheet).",
     )
-    profile_parser.add_argument(
-        "--summarize",
-        action="store_true",
-        help="Generate an AI summary using the local Ollama adapter (opt-in).",
-    )
-    profile_parser.add_argument(
-        "--ollama-url",
-        default=DEFAULT_OLLAMA_URL,
-        help="Base URL for the local Ollama daemon.",
-    )
-    profile_parser.add_argument(
-        "--model",
-        default=DEFAULT_OLLAMA_MODEL,
-        help=f"Ollama model name (default: {DEFAULT_OLLAMA_MODEL}).",
-    )
+    _add_summarize_args(profile_parser)
     profile_parser.add_argument(
         "--out",
         default=None,
@@ -198,6 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="output_format",
         help="Report format (default: md).",
     )
+    _add_summarize_args(ab_parser)
     ab_parser.add_argument(
         "--out",
         default=None,
@@ -256,6 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="output_format",
         help="Report format (default: md).",
     )
+    _add_summarize_args(ret_parser)
     ret_parser.add_argument(
         "--out",
         default=None,
@@ -351,11 +359,25 @@ def _run_ab(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    output = (
-        render_ab_json(report)
-        if args.output_format == "json"
-        else render_ab_markdown(report)
-    )
+    if args.summarize:
+        provider = OllamaProvider(model=args.model, base_url=args.ollama_url)
+        summary_result = LLMGateway(provider).generate_ab_summary(
+            ab_report_to_dict(report)
+        )
+        if args.output_format == "json":
+            payload = ab_report_to_dict(report)
+            payload["summary"] = _summary_to_dict(summary_result)
+            output = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        else:
+            output = _append_markdown_summary(
+                render_ab_markdown(report), summary_result
+            )
+    else:
+        output = (
+            render_ab_json(report)
+            if args.output_format == "json"
+            else render_ab_markdown(report)
+        )
     _write_output(output, args.out)
     return 0
 
@@ -407,11 +429,25 @@ def _run_retention(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    output = (
-        render_retention_json(report)
-        if args.output_format == "json"
-        else render_retention_markdown(report)
-    )
+    if args.summarize:
+        provider = OllamaProvider(model=args.model, base_url=args.ollama_url)
+        summary_result = LLMGateway(provider).generate_retention_summary(
+            retention_to_dict(report)
+        )
+        if args.output_format == "json":
+            payload = retention_to_dict(report)
+            payload["summary"] = _summary_to_dict(summary_result)
+            output = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        else:
+            output = _append_markdown_summary(
+                render_retention_markdown(report), summary_result
+            )
+    else:
+        output = (
+            render_retention_json(report)
+            if args.output_format == "json"
+            else render_retention_markdown(report)
+        )
     _write_output(output, args.out)
     return 0
 

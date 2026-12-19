@@ -2,17 +2,33 @@
 
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 from aae.llm.models import LLMRequest, LLMResponse, SummaryResult, UsageRecord
-from aae.llm.sanitizer import build_deterministic_summary, sanitize_report_payload
+from aae.llm.sanitizer import (
+    build_deterministic_ab_summary,
+    build_deterministic_retention_summary,
+    build_deterministic_summary,
+    sanitize_ab_payload,
+    sanitize_report_payload,
+    sanitize_retention_payload,
+)
 
 logger = logging.getLogger("aae.llm")
 
 _SUMMARY_PROMPT = (
     "Summarize the dataset profile metrics and prioritize the detected quality "
     "issues using only the provided aggregate facts."
+)
+_AB_SUMMARY_PROMPT = (
+    "Summarize the A/B experiment SRM status, key metric differences, "
+    "adjusted significance, outliers, and flags using only the provided "
+    "aggregate facts."
+)
+_RETENTION_SUMMARY_PROMPT = (
+    "Summarize overall and cohort retention rates, highlighting empty cohorts "
+    "and drop-offs using only the provided aggregate facts."
 )
 
 
@@ -51,6 +67,7 @@ class LLMGateway:
         sanitized_report: Mapping[str, Any],
         reason: str,
         started_at: float,
+        fallback_builder: Callable[[Mapping[str, Any]], str],
     ) -> SummaryResult:
         latency_ms = max(0.0, (time.perf_counter() - started_at) * 1000.0)
         usage = UsageRecord(
@@ -69,33 +86,37 @@ class LLMGateway:
             reason,
         )
         return SummaryResult(
-            summary=build_deterministic_summary(sanitized_report),
+            summary=fallback_builder(sanitized_report),
             used_fallback=True,
             fallback_reason=reason,
             usage=usage,
         )
 
-    def generate_summary(
+    def _execute_summary(
         self,
         report: Mapping[str, Any],
         *,
-        allow_external: bool = False,
-        timeout_s: float = 30.0,
+        task_type: str,
+        prompt: str,
+        sanitizer: Callable[[Mapping[str, Any]], dict[str, Any]],
+        fallback_builder: Callable[[Mapping[str, Any]], str],
+        allow_external: bool,
+        timeout_s: float,
     ) -> SummaryResult:
-        """Summarize a profile report with strict privacy gating and fallback."""
         started_at = time.perf_counter()
-        sanitized = sanitize_report_payload(report)
+        sanitized = sanitizer(report)
 
         if self._provider.is_external and not allow_external:
             return self._fallback_result(
                 sanitized,
                 reason="External LLM provider blocked because allow_external is False.",
                 started_at=started_at,
+                fallback_builder=fallback_builder,
             )
 
         request = LLMRequest(
-            task_type="profile_summary",
-            prompt=_SUMMARY_PROMPT,
+            task_type=task_type,
+            prompt=prompt,
             payload=sanitized,
             timeout_s=timeout_s,
         )
@@ -107,6 +128,7 @@ class LLMGateway:
                 sanitized,
                 reason=f"Provider error ({type(exc).__name__}): {exc}",
                 started_at=started_at,
+                fallback_builder=fallback_builder,
             )
 
         latency_ms = max(0.0, (time.perf_counter() - started_at) * 1000.0)
@@ -133,4 +155,58 @@ class LLMGateway:
             used_fallback=False,
             fallback_reason=None,
             usage=usage,
+        )
+
+    def generate_summary(
+        self,
+        report: Mapping[str, Any],
+        *,
+        allow_external: bool = False,
+        timeout_s: float = 30.0,
+    ) -> SummaryResult:
+        """Summarize a profile report with strict privacy gating and fallback."""
+        return self._execute_summary(
+            report,
+            task_type="profile_summary",
+            prompt=_SUMMARY_PROMPT,
+            sanitizer=sanitize_report_payload,
+            fallback_builder=build_deterministic_summary,
+            allow_external=allow_external,
+            timeout_s=timeout_s,
+        )
+
+    def generate_ab_summary(
+        self,
+        report: Mapping[str, Any],
+        *,
+        allow_external: bool = False,
+        timeout_s: float = 30.0,
+    ) -> SummaryResult:
+        """Summarize an A/B experiment report with allowlist gating and fallback."""
+        return self._execute_summary(
+            report,
+            task_type="ab_summary",
+            prompt=_AB_SUMMARY_PROMPT,
+            sanitizer=sanitize_ab_payload,
+            fallback_builder=build_deterministic_ab_summary,
+            allow_external=allow_external,
+            timeout_s=timeout_s,
+        )
+
+    def generate_retention_summary(
+        self,
+        report: Mapping[str, Any],
+        *,
+        allow_external: bool = False,
+        timeout_s: float = 30.0,
+    ) -> SummaryResult:
+        """Summarize a retention report with allowlist gating and fallback."""
+        return self._execute_summary(
+            report,
+            task_type="retention_summary",
+            prompt=_RETENTION_SUMMARY_PROMPT,
+            sanitizer=sanitize_retention_payload,
+            fallback_builder=build_deterministic_retention_summary,
+            allow_external=allow_external,
+            timeout_s=timeout_s,
         )

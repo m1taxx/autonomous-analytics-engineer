@@ -8,9 +8,76 @@ _COLUMN_KEYS = ("name", "dtype", "missing_count", "missing_ratio", "unique_count
 _NUMERIC_STATS_KEYS = ("min", "max", "mean", "median", "std")
 _ISSUE_KEYS = ("code", "severity", "message", "column")
 
+_AB_TOP_KEYS = (
+    "source_name",
+    "group_column",
+    "control_group",
+    "treatment_group",
+    "alpha",
+    "correction_method",
+    "flags",
+)
+_SRM_KEYS = (
+    "status",
+    "is_borderline",
+    "is_mismatch",
+    "srm_alpha",
+    "borderline_alpha",
+    "chi_square",
+    "p_value",
+    "expected_ratio",
+)
+_SRM_GROUP_KEYS = ("group", "count", "share")
+_PROP_TEST_KEYS = (
+    "metric",
+    "control_group",
+    "treatment_group",
+    "control_size",
+    "treatment_size",
+    "control_rate",
+    "treatment_rate",
+    "absolute_diff",
+    "relative_diff",
+    "z_stat",
+    "p_value",
+    "adjusted_p_value",
+    "significant",
+    "flags",
+)
+_MW_TEST_KEYS = (
+    "metric",
+    "control_group",
+    "treatment_group",
+    "control_size",
+    "treatment_size",
+    "control_median",
+    "treatment_median",
+    "control_mean",
+    "treatment_mean",
+    "u_stat",
+    "z_stat",
+    "p_value",
+    "adjusted_p_value",
+    "significant",
+    "outlier_count",
+    "outlier_max",
+    "flags",
+)
+_RETENTION_TOP_KEYS = ("source_name", "total_users")
+_RETENTION_WINDOW_KEYS = ("label", "cohort_size", "retained_count", "rate")
+_COHORT_KEYS = ("cohort_key", "cohort_size", "is_empty")
+
 
 def _pick_keys(source: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     return {key: source[key] for key in keys if key in source}
+
+
+def _pick_mapping_list(
+    raw_items: Any, keys: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_items, list):
+        return []
+    return [_pick_keys(item, keys) for item in raw_items if isinstance(item, Mapping)]
 
 
 def sanitize_report_payload(report: Mapping[str, Any]) -> dict[str, Any]:
@@ -32,13 +99,7 @@ def sanitize_report_payload(report: Mapping[str, Any]) -> dict[str, Any]:
                 col["numeric_stats"] = None
             columns.append(col)
 
-    issues: list[dict[str, Any]] = []
-    raw_issues = report.get("issues")
-    if isinstance(raw_issues, list):
-        for item in raw_issues:
-            if not isinstance(item, Mapping):
-                continue
-            issues.append(_pick_keys(item, _ISSUE_KEYS))
+    issues = _pick_mapping_list(report.get("issues"), _ISSUE_KEYS)
 
     return {
         "info": info,
@@ -46,6 +107,48 @@ def sanitize_report_payload(report: Mapping[str, Any]) -> dict[str, Any]:
         "duplicate_rows": report.get("duplicate_rows", 0),
         "issues": issues,
     }
+
+
+def sanitize_ab_payload(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a fresh copy keeping only allowlisted aggregate A/B report fields."""
+    sanitized = _pick_keys(report, _AB_TOP_KEYS)
+    raw_srm = report.get("srm")
+    if isinstance(raw_srm, Mapping):
+        srm = _pick_keys(raw_srm, _SRM_KEYS)
+        srm["groups"] = _pick_mapping_list(raw_srm.get("groups"), _SRM_GROUP_KEYS)
+        sanitized["srm"] = srm
+    else:
+        sanitized["srm"] = {}
+
+    sanitized["proportion_tests"] = _pick_mapping_list(
+        report.get("proportion_tests"), _PROP_TEST_KEYS
+    )
+    sanitized["continuous_tests"] = _pick_mapping_list(
+        report.get("continuous_tests"), _MW_TEST_KEYS
+    )
+    return sanitized
+
+
+def sanitize_retention_payload(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a fresh copy keeping only allowlisted aggregate retention fields."""
+    sanitized = _pick_keys(report, _RETENTION_TOP_KEYS)
+    sanitized["overall_windows"] = _pick_mapping_list(
+        report.get("overall_windows"), _RETENTION_WINDOW_KEYS
+    )
+
+    cohorts: list[dict[str, Any]] = []
+    raw_cohorts = report.get("cohorts")
+    if isinstance(raw_cohorts, list):
+        for item in raw_cohorts:
+            if not isinstance(item, Mapping):
+                continue
+            cohort = _pick_keys(item, _COHORT_KEYS)
+            cohort["windows"] = _pick_mapping_list(
+                item.get("windows"), _RETENTION_WINDOW_KEYS
+            )
+            cohorts.append(cohort)
+    sanitized["cohorts"] = cohorts
+    return sanitized
 
 
 def build_deterministic_summary(sanitized_report: Mapping[str, Any]) -> str:
@@ -75,5 +178,80 @@ def build_deterministic_summary(sanitized_report: Mapping[str, Any]) -> str:
             message = issue.get("message", "")
             target = f" [{column}]" if column else ""
             lines.append(f"- [{severity}] {code}{target}: {message}")
+
+    return "\n".join(lines)
+
+
+def _fmt_pct(value: Any) -> str:
+    return "n/a" if value is None else f"{float(value) * 100:.2f}%"
+
+
+def _fmt_p(value: Any) -> str:
+    if value is None:
+        return "n/a"
+    num = float(value)
+    return f"{num:.2e}" if num < 0.0001 else f"{num:.4f}"
+
+
+def build_deterministic_ab_summary(sanitized_report: Mapping[str, Any]) -> str:
+    """Build a deterministic A/B summary strictly from sanitized aggregate fields."""
+    source_name = sanitized_report.get("source_name", "experiment")
+    control = sanitized_report.get("control_group", "control")
+    treatment = sanitized_report.get("treatment_group", "treatment")
+    srm = sanitized_report.get("srm", {})
+    srm_status = srm.get("status", "unknown")
+    srm_p = _fmt_p(srm.get("p_value"))
+    flags = sanitized_report.get("flags") or []
+
+    lines = [
+        f"A/B experiment '{source_name}' ({control} vs {treatment}): "
+        f"SRM status is '{srm_status}' (p={srm_p})."
+    ]
+    if flags:
+        lines.append(f"Experiment flags: {', '.join(str(f) for f in flags)}.")
+
+    for test in sanitized_report.get("proportion_tests", []):
+        metric = test.get("metric", "metric")
+        c_rate = _fmt_pct(test.get("control_rate"))
+        t_rate = _fmt_pct(test.get("treatment_rate"))
+        p_adj = _fmt_p(test.get("adjusted_p_value"))
+        sig = "significant" if test.get("significant") else "not significant"
+        lines.append(
+            f"- {metric}: {c_rate} vs {t_rate}, adj_p={p_adj} ({sig})."
+        )
+
+    for test in sanitized_report.get("continuous_tests", []):
+        metric = test.get("metric", "metric")
+        p_adj = _fmt_p(test.get("adjusted_p_value"))
+        sig = "significant" if test.get("significant") else "not significant"
+        outliers = test.get("outlier_count", 0)
+        lines.append(
+            f"- {metric}: med {test.get('control_median')} vs "
+            f"{test.get('treatment_median')}, adj_p={p_adj} ({sig}), "
+            f"outliers={outliers}."
+        )
+
+    return "\n".join(lines)
+
+
+def build_deterministic_retention_summary(
+    sanitized_report: Mapping[str, Any],
+) -> str:
+    """Build a deterministic retention summary from sanitized aggregate fields."""
+    source_name = sanitized_report.get("source_name", "retention")
+    total_users = sanitized_report.get("total_users", 0)
+    cohorts = sanitized_report.get("cohorts", [])
+    empty_count = sum(1 for c in cohorts if c.get("is_empty"))
+
+    lines = [
+        f"Retention report '{source_name}': {total_users} user(s) across "
+        f"{len(cohorts)} cohort(s) ({empty_count} empty)."
+    ]
+    for window in sanitized_report.get("overall_windows", []):
+        label = window.get("label", "window")
+        rate = _fmt_pct(window.get("rate"))
+        retained = window.get("retained_count", 0)
+        size = window.get("cohort_size", 0)
+        lines.append(f"- {label}: {rate} ({retained}/{size}).")
 
     return "\n".join(lines)
