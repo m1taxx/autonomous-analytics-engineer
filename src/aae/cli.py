@@ -37,6 +37,8 @@ from aae.reporting import (
     render_query_markdown,
     render_retention_json,
     render_retention_markdown,
+    render_validation_json,
+    render_validation_markdown,
     retention_to_dict,
 )
 from aae.sql import (
@@ -45,6 +47,7 @@ from aae.sql import (
     SQLValidationError,
     execute_readonly_url,
 )
+from aae.validation import load_table_schema, validate_table_schema
 
 _HANDLED_ERRORS = (*CLI_ERRORS, SQLValidationError)
 
@@ -287,6 +290,29 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Query timeout in seconds (default: {DEFAULT_TIMEOUT_S}).",
     )
     _add_output_args(sql_parser)
+
+    validate_parser = subparsers.add_parser(
+        "validate",
+        help="Validate a CSV/XLSX file or read-only SQL query against a JSON schema.",
+    )
+    validate_parser.add_argument(
+        "path",
+        nargs="?",
+        default=None,
+        help="Optional path to the input CSV or XLSX file.",
+    )
+    _add_sql_source_args(validate_parser)
+    validate_parser.add_argument(
+        "--schema",
+        required=True,
+        help="Path to the declarative UTF-8 JSON schema file.",
+    )
+    validate_parser.add_argument(
+        "--sheet",
+        default=None,
+        help="Sheet name or 0-based index for XLSX files.",
+    )
+    _add_output_args(validate_parser)
     return parser
 
 
@@ -429,6 +455,23 @@ def _run_sql(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_validate(args: argparse.Namespace) -> int:
+    try:
+        schema = load_table_schema(args.schema)
+        table = _load_analytics_input(args)
+        report = validate_table_schema(table, schema)
+    except _HANDLED_ERRORS as exc:
+        return print_cli_error(exc)
+
+    output = (
+        render_validation_json(report)
+        if args.output_format == "json"
+        else render_validation_markdown(report)
+    )
+    write_output(output, args.out)
+    return 0 if report.is_valid else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning a process exit code."""
     parser = build_parser()
@@ -439,6 +482,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ab": _run_ab,
         "retention": _run_retention,
         "sql": _run_sql,
+        "validate": _run_validate,
     }
     return handlers[args.command](args)
 

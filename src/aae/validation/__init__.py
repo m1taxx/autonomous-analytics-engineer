@@ -1,5 +1,6 @@
 """Public API for deterministic table schema validation."""
 
+from aae.validation.loader import load_table_schema, schema_from_dict
 from aae.validation.models import (
     ColumnRule,
     LogicalType,
@@ -15,5 +16,7 @@ __all__ = [
     "SchemaValidationReport",
     "TableSchema",
     "ValidationViolation",
+    "load_table_schema",
+    "schema_from_dict",
     "validate_table_schema",
 ]
