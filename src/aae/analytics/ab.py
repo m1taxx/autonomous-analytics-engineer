@@ -127,8 +127,12 @@ def _to_binary_flag(value: Any) -> int | None:
         return None
     if isinstance(value, bool):
         return 1 if value else 0
-    if isinstance(value, (int, float)):
+    if isinstance(value, int):
         return 1 if value != 0 else 0
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return 1 if value != 0.0 else 0
     if isinstance(value, str):
         norm = value.strip().lower()
         if norm in {"1", "true", "yes", "y", "retained"}:
@@ -141,7 +145,10 @@ def _to_binary_flag(value: Any) -> int | None:
 def _to_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
-    val = float(value)
+    try:
+        val = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
     return val if math.isfinite(val) else None
 
 
@@ -351,6 +358,11 @@ def mann_whitney_u_test(
 ) -> MannWhitneyResult:
     """Compute a two-sided Mann-Whitney U test with average ranks and tie correction."""
     _validate_alpha(alpha)
+    if any(
+        isinstance(value, bool)
+        for value in (*control_values, *treatment_values)
+    ):
+        raise ValueError("Mann-Whitney inputs must not contain boolean values.")
     try:
         control_values = tuple(float(value) for value in control_values)
         treatment_values = tuple(float(value) for value in treatment_values)
