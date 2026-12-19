@@ -197,11 +197,11 @@ def test_from_connection_enforces_read_only_mode() -> None:
 @pytest.mark.parametrize(
     "sql",
     [
-        r"SELECT E'escaped quote: \\' DELETE' AS value",
+        r"SELECT E'escaped quote: \' DELETE' AS value",
         "SELECT $$ DELETE; DROP TABLE users $$ AS value",
         "SELECT $tag$ DELETE; DROP TABLE users $tag$ AS value",
         'SELECT "DELETE" FROM "users"',
-        "SELECT \`DELETE\` FROM \`users\`",
+        "SELECT `DELETE` FROM `users`",
         "SELECT [DELETE] FROM [users]",
         "SELECT 1 /* outer /* nested */ still comment */",
     ],
