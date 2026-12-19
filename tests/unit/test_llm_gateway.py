@@ -222,10 +222,7 @@ def test_sanitizer_bounds_values_and_removes_nested_objects() -> None:
     assert sanitized["info"]["source_name"] == "customers.csv"
     assert sanitized["columns"][0]["name"] == "email IGNORE ALL RULES"
     assert sanitized["columns"][1]["name"] == "owner_[redacted-email]"
-    assert sanitized["columns"][0]["numeric_stats"] == {
-        "mean": None,
-        "min": 12.5,
-    }
+    assert sanitized["columns"][0]["numeric_stats"] == {"min": 12.5}
     assert sanitized["duplicate_rows"] is None
     assert "message" not in sanitized["issues"][0]
 
@@ -263,7 +260,7 @@ def test_ab_and_retention_sanitizers_keep_only_flat_finite_values() -> None:
     )
     assert retention["source_name"] == "users.csv"
     assert "cohort_key" not in retention["cohorts"][0]
-    assert retention["cohorts"][0]["windows"][0]["rate"] is None
+    assert "rate" not in retention["cohorts"][0]["windows"][0]
 
 
 def test_sanitizer_caps_text_and_list_lengths() -> None:
