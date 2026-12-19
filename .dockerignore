@@ -7,6 +7,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Frontend build caches (sources copied for multi-stage build)
+frontend/node_modules/
+frontend/dist/
+
 # Version control and CI
 .git/
 .github/

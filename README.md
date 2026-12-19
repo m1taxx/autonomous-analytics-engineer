@@ -6,7 +6,7 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-All 12 planned stages for **`v0.1.0-beta`** — OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting (`profile`, `ab`, `retention`, `sql`, `validate` with opt-in `--summarize`), optional FastAPI REST API (`src/aae/api/`), optional LangGraph orchestrator (`src/aae/orchestrator/`), optional Plotly visualization (`src/aae/viz/`), optional stdio MCP server (`src/aae/mcp/`), hardened Docker packaging (`Dockerfile`, `docker-compose.yml`), privacy-gated LLM Gateway, local Ollama adapter, read-only SQL Engine, analytics/A/B metrics, deterministic schema validation, and autonomous cross-interface + MCP `stdio` E2E tests (`tests/e2e/test_full_pipeline_e2e.py`) — are implemented, hardened, and tested (**183 passed, 1 symlink test skipped on non-admin Windows**, `ruff` clean):
+All 12 planned stages for **`v0.1.0-beta`** plus Stage 1 of **`v0.2.0-beta`** (React + TypeScript + Tailwind CSS Web Dashboard served from FastAPI inside a multi-stage Docker image) are implemented, hardened, and tested (**Backend: 184 passed, 1 symlink test skipped on non-admin Windows**, `ruff` clean; **Frontend: 2/2 Vitest tests passed, TypeScript clean, Vite build green**):
 
 ### Implemented
 - **`data-profiling` (`src/aae/data/`)**: Deterministic CSV (`profile_csv`) and Excel `.xlsx` (`profile_excel` via `openpyxl>=3.1.5`, `read_only=True, data_only=True`, `sheet_name` selection, empty-sheet and cached formula-value handling) powered internally by Pandas (`>=3.1`) and returning frozen `@dataclass` models (`DatasetInfo`, `NumericStats`, `ColumnProfile`, `QualityIssue`, `DatasetProfile`) with zero `pd.DataFrame` leakage outside `aae/data/`. Includes quality checks for `empty_dataset`, `duplicate_rows`, `missing_values`, `high_missing_rate` (> 20%), `constant_column`, `possible_id_column` (integer/string, all unique non-null), and Tukey IQR `outliers_detected` (excluding booleans, ID columns, `< 4` non-null columns, and `IQR == 0`).
@@ -22,7 +22,8 @@ All 12 planned stages for **`v0.1.0-beta`** — OpenSpec-backed profiling, XLSX 
 - **Hardening & bug fixes (`BUGFIX_REPORT.md`)**: Input-validation and SQL/LLM security hardening merged via PR #1 (`security/sql-llm-hardening` → `fix/input-validation-hardening`) and PR #2 (`fix/input-validation-hardening` → `main`).
 - **`docker-packaging` (`Dockerfile`, `.dockerignore`, `docker-compose.yml`, `.github/workflows/ci.yml`)**: Hardened `python:3.12-slim` image installing `.[api,orchestrator,viz,mcp]` with `--no-cache-dir`, non-root user (`aae`), stdlib Python `HEALTHCHECK` (no `curl`), restricted `.dockerignore` excluding secrets/datasets/databases/local reports, and `docker-compose.yml` enforcing loopback-only binding (`127.0.0.1:8000:8000`), `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]`, `no-new-privileges:true`, and CPU/RAM limits. CI runs both an AMD64 runtime smoke check (`/health` + synthetic CSV `/api/v1/profile`) and an ARM64 (Apple Silicon) Buildx/QEMU build verification.
 - **`final-e2e-tests` (`tests/e2e/test_full_pipeline_e2e.py`)**: Autonomous offline E2E suite on a deterministic synthetic CSV + SQLite dataset verifying ground-truth metrics (`rows`, `columns`, missing counts, retention rates, SRM, A/B proportions), cross-interface parity across CLI, FastAPI + Plotly, LangGraph, and MCP, determinism on repeated runs, schema-gate blocking, and real MCP client-server communication over `stdio` (including path-escape and SQL mutation blocking) with `0` skips for optional extras.
-- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 15, `llm-gateway`: 7, `analytics-metrics`: 5, `rest-api`: 5, `orchestrator`: 4, `docker-packaging`: 4, `final-e2e-tests`: 4, `sql-engine`: 3, `visualization`: 3, `mcp-server`: 3, `schema-validation`: 2).
+- **`web-dashboard` (`frontend/`, `src/aae/api/app.py`, `Dockerfile`, `.github/workflows/ci.yml`)**: Self-contained React + TypeScript + Vite + Tailwind CSS v4 dashboard using local `plotly.js-dist-min` and `lucide-react` (zero external CDN scripts), light/dark themes, responsive sidebar navigation, drag-and-drop CSV/XLSX upload, KPI cards, interactive Plotly charts, loading/error states, and real JSON/Markdown export without recalculating metrics in the frontend. FastAPI safely serves `frontend/dist` at `/` while preserving `/api/v1/*`, `/health`, `/docs`, and blocking path traversal.
+- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 15, `llm-gateway`: 7, `analytics-metrics`: 5, `rest-api`: 5, `orchestrator`: 4, `docker-packaging`: 4, `final-e2e-tests`: 4, `web-dashboard`: 4, `sql-engine`: 3, `visualization`: 3, `mcp-server`: 3, `schema-validation`: 2).
 
 ### Known Limitations (`v0.1.0-beta`)
 - **MCP server**: No global serialized response-size cap yet; `allowed_roots` containment does not replace OS-level sandboxing.
@@ -163,10 +164,21 @@ Build and start the hardened API container in the background:
 docker compose up --build -d
 ```
 
-After startup, the service is bound to `127.0.0.1:8000`:
-- API base: `127.0.0.1:8000`
+After startup, the single hardened container serves both the Web Dashboard and FastAPI on `127.0.0.1:8000`:
+- Web Dashboard: `127.0.0.1:8000/`
 - Swagger UI: `/docs`
 - Healthcheck: `/health`
+
+### Frontend Development (`frontend/`)
+
+```bash
+cd frontend
+npm ci
+npm run dev       # Vite dev server proxying /api and /health to 127.0.0.1:8000
+npm run typecheck # tsc --noEmit
+npm test          # Vitest unit tests
+npm run build     # Production bundle in frontend/dist
+```
 
 View logs:
 
