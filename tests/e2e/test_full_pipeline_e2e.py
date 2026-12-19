@@ -517,3 +517,113 @@ def test_mcp_stdio_transport_e2e(tmp_path: Path) -> None:
     finally:
         conn.close()
     assert count == 10
+
+
+def test_sql_editor_allowlist_and_ai_insights_e2e(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify SQL Editor allowlist, deny-by-default isolation, and AI Insights."""
+    csv_path, db_path, _, _ = _create_synthetic_assets(tmp_path)
+    monkeypatch.delenv("AAE_OLLAMA_URL", raising=False)
+    monkeypatch.delenv("AAE_OLLAMA_MODEL", raising=False)
+    monkeypatch.delenv("AAE_ALLOWED_DBS", raising=False)
+
+    # 1. Deny-by-default when no allowlist is configured.
+    default_client = TestClient(create_app())
+    health = default_client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "version": "0.2.0b0"}
+    assert default_client.get("/api/v1/sql/databases").json() == {"databases": []}
+    assert (
+        default_client.post(
+            "/api/v1/sql",
+            json={"db_alias": "demo", "query": "SELECT 1"},
+        ).status_code
+        == 403
+    )
+
+    # 2. AI Insights deterministic fallback without Ollama configured.
+    csv_bytes = csv_path.read_bytes()
+    fallback_resp = default_client.post(
+        "/api/v1/profile",
+        data={"summarize": "true"},
+        files={"file": ("synthetic.csv", csv_bytes, "text/csv")},
+    )
+    assert fallback_resp.status_code == 200
+    fallback_payload = fallback_resp.json()
+    assert fallback_payload["info"]["rows"] == 10
+    assert fallback_payload["summary"]["used_fallback"] is True
+    assert fallback_payload["summary"]["usage"]["provider"] == "disabled"
+    assert fallback_payload["summary"]["text"].strip()
+
+    # 3. Allowlisted read-only SQL + mocked AI Insights provider.
+    class _FakeOllamaProvider:
+        name = "ollama"
+        model = "qwen2.5"
+        is_external = False
+
+        def generate(self, request: Any) -> Any:
+            from aae.llm.models import LLMResponse
+
+            return LLMResponse(
+                text="Mocked AI summary for synthetic dataset.",
+                input_tokens=12,
+                output_tokens=7,
+                estimated_cost_usd=0.0,
+            )
+
+    allowlisted_client = TestClient(
+        create_app(
+            allowed_dbs={"demo": db_path},
+            llm_provider_factory=_FakeOllamaProvider,
+        )
+    )
+
+    dbs_resp = allowlisted_client.get("/api/v1/sql/databases")
+    assert dbs_resp.status_code == 200
+    assert dbs_resp.json() == {"databases": [{"alias": "demo"}]}
+    assert str(db_path) not in dbs_resp.text
+
+    query_resp = allowlisted_client.post(
+        "/api/v1/sql",
+        json={
+            "db_alias": "demo",
+            "query": "SELECT COUNT(*) AS cnt FROM players",
+            "max_rows": 50,
+        },
+    )
+    assert query_resp.status_code == 200
+    assert query_resp.json()["columns"] == ["cnt"]
+    assert query_resp.json()["rows"] == [[10]]
+    assert query_resp.json()["truncated"] is False
+
+    unknown_resp = allowlisted_client.post(
+        "/api/v1/sql",
+        json={"db_alias": "other", "query": "SELECT 1"},
+    )
+    assert unknown_resp.status_code == 403
+
+    write_resp = allowlisted_client.post(
+        "/api/v1/sql",
+        json={"db_alias": "demo", "query": "DROP TABLE players"},
+    )
+    assert write_resp.status_code == 400
+
+    ai_resp = allowlisted_client.post(
+        "/api/v1/profile",
+        data={"summarize": "true"},
+        files={"file": ("synthetic.csv", csv_bytes, "text/csv")},
+    )
+    assert ai_resp.status_code == 200
+    ai_payload = ai_resp.json()
+    assert ai_payload["summary"]["used_fallback"] is False
+    assert ai_payload["summary"]["usage"]["provider"] == "ollama"
+    assert ai_payload["summary"]["text"] == "Mocked AI summary for synthetic dataset."
+
+    conn = sqlite3.connect(db_path)
+    try:
+        count = conn.execute("SELECT COUNT(*) FROM players").fetchone()[0]
+    finally:
+        conn.close()
+    assert count == 10
