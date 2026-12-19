@@ -3,13 +3,16 @@
 from pathlib import Path
 
 from aae.data import profile_csv
-from aae.llm.sanitizer import sanitize_ab_payload, sanitize_retention_payload
 from aae.llm import (
     DisabledProvider,
     LLMGateway,
     LLMRequest,
     LLMResponse,
     sanitize_report_payload,
+)
+from aae.llm.sanitizer import (
+    sanitize_ab_payload,
+    sanitize_retention_payload,
 )
 from aae.reporting import profile_to_dict
 
@@ -221,10 +224,7 @@ def test_sanitizer_bounds_values_and_removes_nested_objects() -> None:
         "min": 12.5,
     }
     assert sanitized["duplicate_rows"] is None
-    message = sanitized["issues"][0]["message"]
-    assert "alice@example.com" not in message
-    assert "\n" not in message
-    assert len(message) <= 256
+    assert "message" not in sanitized["issues"][0]
 
 
 def test_ab_and_retention_sanitizers_keep_only_flat_finite_values() -> None:
