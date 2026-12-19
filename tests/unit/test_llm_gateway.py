@@ -259,5 +259,5 @@ def test_ab_and_retention_sanitizers_keep_only_flat_finite_values() -> None:
         }
     )
     assert retention["source_name"] == "users.csv"
-    assert retention["cohorts"][0]["cohort_key"] == "[redacted-email]"
+    assert "cohort_key" not in retention["cohorts"][0]
     assert retention["cohorts"][0]["windows"][0]["rate"] is None
