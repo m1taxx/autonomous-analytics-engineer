@@ -23,6 +23,16 @@ def _normal_two_sided_p(z_stat: float) -> float:
     return math.erfc(abs(z_stat) / math.sqrt(2.0))
 
 
+def _validate_alpha(alpha: float, name: str = "alpha") -> None:
+    if (
+        isinstance(alpha, bool)
+        or not isinstance(alpha, (int, float))
+        or not math.isfinite(alpha)
+        or not 0.0 < alpha < 1.0
+    ):
+        raise ValueError(f"{name} must be a finite number between 0 and 1.")
+
+
 def _gamma_p_series(a: float, x: float) -> float:
     """Regularized lower incomplete gamma P(a, x) via power series."""
     eps = 1e-12
@@ -143,6 +153,20 @@ def check_srm(
     borderline_alpha: float = 0.01,
 ) -> SRMResult:
     """Run a Pearson chi-square Sample Ratio Mismatch check."""
+    _validate_alpha(srm_alpha, "srm_alpha")
+    _validate_alpha(borderline_alpha, "borderline_alpha")
+    if srm_alpha >= borderline_alpha:
+        raise ValueError("srm_alpha must be smaller than borderline_alpha.")
+    for group, count in observed_counts.items():
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or count < 0
+        ):
+            raise ValueError(
+                f"Observed count for group {group!r} must be a non-negative integer."
+            )
+
     if not observed_counts:
         return SRMResult(
             groups=(),
@@ -165,9 +189,19 @@ def check_srm(
             raise ValueError(
                 "expected_ratio length must match number of observed groups."
             )
+        if any(
+            isinstance(r, bool)
+            or not isinstance(r, (int, float))
+            or not math.isfinite(r)
+            or r <= 0.0
+            for r in expected_ratio
+        ):
+            raise ValueError(
+                "expected_ratio values must be finite positive numbers."
+            )
         ratio_sum = sum(expected_ratio)
-        if ratio_sum <= 0.0 or any(r <= 0.0 for r in expected_ratio):
-            raise ValueError("expected_ratio values must all be positive.")
+        if not math.isfinite(ratio_sum):
+            raise ValueError("expected_ratio sum must be finite.")
         ratios = tuple(r / ratio_sum for r in expected_ratio)
 
     total = sum(count for _, count in items)
@@ -234,6 +268,22 @@ def two_proportion_z_test(
     alpha: float = 0.05,
 ) -> ProportionTestResult:
     """Compute a two-sided pooled two-proportion z-test."""
+    _validate_alpha(alpha)
+    for name, value in (
+        ("control_size", control_size),
+        ("treatment_size", treatment_size),
+        ("control_successes", control_successes),
+        ("treatment_successes", treatment_successes),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{name} must be an integer.")
+    if control_size < 0 or treatment_size < 0:
+        raise ValueError("Group sizes must be non-negative.")
+    if not 0 <= control_successes <= control_size:
+        raise ValueError("control_successes must be between 0 and control_size.")
+    if not 0 <= treatment_successes <= treatment_size:
+        raise ValueError("treatment_successes must be between 0 and treatment_size.")
+
     if control_size == 0 or treatment_size == 0:
         return ProportionTestResult(
             metric=metric,
@@ -300,6 +350,15 @@ def mann_whitney_u_test(
     alpha: float = 0.05,
 ) -> MannWhitneyResult:
     """Compute a two-sided Mann-Whitney U test with average ranks and tie correction."""
+    _validate_alpha(alpha)
+    try:
+        control_values = tuple(float(value) for value in control_values)
+        treatment_values = tuple(float(value) for value in treatment_values)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Mann-Whitney inputs must contain numeric values.") from exc
+    if any(not math.isfinite(value) for value in (*control_values, *treatment_values)):
+        raise ValueError("Mann-Whitney inputs must contain only finite values.")
+
     n1 = len(control_values)
     n2 = len(treatment_values)
     combined = [*control_values, *treatment_values]
@@ -412,6 +471,14 @@ def adjust_p_values(
             "Expected 'holm' or 'bonferroni'."
         )
 
+    for p in p_values:
+        if p is not None and (
+            isinstance(p, bool)
+            or not isinstance(p, (int, float))
+            or not math.isfinite(p)
+            or not 0.0 <= p <= 1.0
+        ):
+            raise ValueError("p-values must be finite numbers between 0 and 1.")
     valid = [(idx, p) for idx, p in enumerate(p_values) if p is not None]
     m = len(valid)
     adjusted: list[float | None] = [None] * len(p_values)
