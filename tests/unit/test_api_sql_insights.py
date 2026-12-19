@@ -162,3 +162,27 @@ def test_sql_api_serializes_blob_and_nonfinite_cells(tmp_path: Path) -> None:
     )
     assert response.status_code == 200
     assert response.json()["rows"] == [["0xff00", None, 42, None]]
+
+
+def test_sql_api_blocks_path_metadata_but_allows_schema_introspection(
+    tmp_path: Path,
+) -> None:
+    db_path = _create_db(tmp_path / "private.db")
+    client = TestClient(create_app(allowed_dbs={"demo": db_path}))
+
+    denied = client.post(
+        "/api/v1/sql",
+        json={"db_alias": "demo", "query": "SELECT * FROM pragma_database_list"},
+    )
+    assert denied.status_code == 400
+    assert "private.db" not in denied.text
+
+    allowed = client.post(
+        "/api/v1/sql",
+        json={
+            "db_alias": "demo",
+            "query": "SELECT name FROM pragma_table_info('metrics')",
+        },
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["rows"] == [["id"], ["label"], ["value"]]
