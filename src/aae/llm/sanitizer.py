@@ -38,9 +38,9 @@ _COHORT_KEYS = ("cohort_key", "cohort_size", "is_empty")
 
 _MAX_TEXT_LENGTH = 256
 _MAX_LIST_ITEMS = 50
-_EMAIL_RE = re.compile(r"(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b")
-_PHONE_RE = re.compile(r"(?<!\\w)\\+?\\d[\\d(). -]{7,}\\d(?!\\w)")
-_PATH_RE = re.compile(r"(?i)(?:[a-z]:\\\\[^\\s]+|/(?:[^\\s/]+/)+[^\\s]*)")
+_EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
+_PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d(). -]{7,}\d(?!\w)")
+_PATH_RE = re.compile(r"(?i)(?:[a-z]:\\[^\s]+|/(?:[^\s/]+/)+[^\s]*)")
 
 
 def _safe_text(value: str, *, source_name: bool = False) -> str:
@@ -200,7 +200,7 @@ def build_deterministic_summary(sanitized_report: Mapping[str, Any]) -> str:
             target = f" [{column}]" if column else ""
             lines.append(f"- [{severity}] {code}{target}: {message}")
 
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def _fmt_pct(value: Any) -> str:
@@ -252,7 +252,7 @@ def build_deterministic_ab_summary(sanitized_report: Mapping[str, Any]) -> str:
             f"outliers={outliers}."
         )
 
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def build_deterministic_retention_summary(
@@ -275,4 +275,4 @@ def build_deterministic_retention_summary(
         size = window.get("cohort_size", 0)
         lines.append(f"- {label}: {rate} ({retained}/{size}).")
 
-    return "\\n".join(lines)
+    return "\n".join(lines)
