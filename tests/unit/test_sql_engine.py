@@ -214,6 +214,9 @@ def test_sql_scanner_handles_quoted_tokens_and_nested_comments(sql: str) -> None
     "sql",
     [
         "SELECT load_extension('extension_name')",
+        "SELECT readfile('/private/file')",
+        "SELECT dblink_connect_u('connection')",
+        "SELECT pg_sleep_for('1 hour')",
         'SELECT "load_extension"(\'extension_name\')',
         'SELECT "pg_read_file"(\'/private/file\')',
         "SELECT [load_extension]('extension_name')",
