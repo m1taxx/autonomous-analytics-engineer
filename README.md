@@ -6,17 +6,18 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting, privacy-gated LLM Gateway, local Ollama adapter, and read-only SQL Engine are implemented and tested (**65 unit tests passing**, `ruff` clean):
+Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting, privacy-gated LLM Gateway, local Ollama adapter, read-only SQL Engine, and analytics/A/B metrics are implemented and tested (**75 unit tests passing**, `ruff` clean):
 
 ### Implemented
 - **`data-profiling` (`src/aae/data/`)**: Deterministic CSV (`profile_csv`) and Excel `.xlsx` (`profile_excel` via `openpyxl>=3.1.5`, `read_only=True, data_only=True`, `sheet_name` selection, empty-sheet and cached formula-value handling) powered internally by Pandas (`>=3.1`) and returning frozen `@dataclass` models (`DatasetInfo`, `NumericStats`, `ColumnProfile`, `QualityIssue`, `DatasetProfile`) with zero `pd.DataFrame` leakage outside `aae/data/`. Includes quality checks for `empty_dataset`, `duplicate_rows`, `missing_values`, `high_missing_rate` (> 20%), `constant_column`, `possible_id_column` (integer/string, all unique non-null), and Tukey IQR `outliers_detected` (excluding booleans, ID columns, `< 4` non-null columns, and `IQR == 0`).
 - **`cli-reporting` (`src/aae/reporting/`, `src/aae/cli.py`)**: Deterministic JSON and Markdown report renderers (`profile_to_dict`, `render_json`, `render_markdown`) and thin stdlib `argparse` CLI registered as `aae` (including `.xlsx` routing, `--sheet`, and opt-in `--summarize` with `--ollama-url` / `--model`).
 - **`llm-gateway` (`src/aae/llm/`)**: Provider-agnostic, privacy-gated gateway (`LLMGateway`, `LLMProvider` protocol, `DisabledProvider`, local `OllamaProvider`) with strict allowlist sanitization (only aggregate metadata and quality issues; raw rows and unexpected keys are stripped), `allow_external=False` default gating for external providers, structured `UsageRecord` audit metadata, and deterministic fallback on disabled/blocked/error/timeout/unreachable paths.
 - **`sql-engine` (`src/aae/sql/`)**: Strictly read-only SQL validator (`validate_read_only_sql`) and execution layer (`SQLiteReadOnlyEngine`, `execute_readonly_url`) blocking mutations/DDL/multi-statement injection, enforcing `max_rows` truncation and query timeouts, supporting SQLite (`mode=ro` / in-memory) and lazy PostgreSQL (`DATABASE_URL`), and returning frozen `QueryResult` dataclasses without exposing raw DB-API objects.
-- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 5, `llm-gateway`: 5, `sql-engine`: 3).
+- **`analytics-metrics` (`src/aae/analytics/`)**: Pure-stdlib-math deterministic retention/cohort calculations (`compute_retention_from_flags`, `compute_cohort_retention` with empty-cohort safety) and A/B evaluation (`check_srm` with `ok`/`borderline`/`mismatch` statuses, `two_proportion_z_test`, `mann_whitney_u_test` with tie correction and IQR outlier flagging, `adjust_p_values` for `holm`/`bonferroni`, `evaluate_ab_experiment`). Accepts `QueryResult`, plain row mappings, and local CSV/XLSX files into immutable `AnalyticsTable` with frozen `@dataclass` outputs.
+- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 5, `llm-gateway`: 5, `analytics-metrics`: 5, `sql-engine`: 3).
 
 ### Planned Next
-- **`analytics-metrics`**: Deterministic product metrics, retention/cohorts, and A/B testing (SRM, Mann-Whitney U, Holm/Bonferroni corrections).
+- CLI/reporting integration for retention and A/B experiment reports on top of `aae.analytics`.
 - FastAPI backend, Pandera validation, LangGraph orchestration, visualization, and MCP.
 
 ## Project Structure
@@ -40,13 +41,20 @@ autonomous-analytics-engineer/
 │       │   ├── models.py
 │       │   ├── ollama.py
 │       │   └── sanitizer.py
-│       └── sql/
+│       ├── sql/
+│       │   ├── __init__.py
+│       │   ├── engine.py
+│       │   ├── models.py
+│       │   └── validator.py
+│       └── analytics/
 │           ├── __init__.py
-│           ├── engine.py
+│           ├── ab.py
+│           ├── inputs.py
 │           ├── models.py
-│           └── validator.py
+│           └── retention.py
 ├── tests/
 │   └── unit/
+│       ├── test_analytics_metrics.py
 │       ├── test_cli.py
 │       ├── test_excel_profiler.py
 │       ├── test_llm_gateway.py
