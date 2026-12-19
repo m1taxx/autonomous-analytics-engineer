@@ -45,7 +45,10 @@ _PATH_RE = re.compile(r"(?i)(?:[a-z]:\\[^\s]+|/(?:[^\s/]+/)+[^\s]*)")
 
 def _safe_text(value: str, *, source_name: bool = False) -> str:
     """Normalize untrusted text, redact obvious identifiers, and cap its size."""
-    text = "".join(\n        " " if ord(char) < 32 or ord(char) == 127 else char\n        for char in value\n    )
+    text = "".join(
+        " " if ord(char) < 32 or ord(char) == 127 else char
+        for char in value
+    )
     text = " ".join(text.split())
     if source_name:
         # PureWindowsPath handles Windows paths even when running on POSIX.
