@@ -1,7 +1,8 @@
-"""Deterministic CSV data profiling powered internally by Pandas."""
+"""Deterministic CSV and XLSX data profiling powered internally by Pandas."""
 
 from pathlib import Path
 
+import openpyxl
 import pandas as pd
 
 from aae.data.models import (
@@ -34,6 +35,53 @@ def _load_csv(path: Path) -> pd.DataFrame:
             exc.end,
             f"Failed to decode CSV file as UTF-8 ({path}): {exc.reason}",
         ) from exc
+
+
+def _load_excel(path: Path, sheet_name: str | int = 0) -> tuple[pd.DataFrame, str]:
+    """Load a single XLSX sheet (cached values, read-only) into a DataFrame."""
+    if not path.exists():
+        raise FileNotFoundError(f"XLSX file not found: {path}")
+
+    workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        available = list(workbook.sheetnames)
+        if not available:
+            return pd.DataFrame(), ""
+
+        if isinstance(sheet_name, int) and not isinstance(sheet_name, bool):
+            if sheet_name < 0 or sheet_name >= len(available):
+                raise ValueError(
+                    f"Sheet index {sheet_name} out of range. "
+                    f"Available sheets: {available}"
+                )
+            resolved_sheet = available[sheet_name]
+        else:
+            if sheet_name not in available:
+                raise ValueError(
+                    f"Sheet '{sheet_name}' not found. Available sheets: {available}"
+                )
+            resolved_sheet = str(sheet_name)
+
+        rows = list(workbook[resolved_sheet].iter_rows(values_only=True))
+    finally:
+        workbook.close()
+
+    if not rows:
+        return pd.DataFrame(), resolved_sheet
+
+    raw_header = rows[0]
+    data_rows = rows[1:]
+    if all(cell is None for cell in raw_header) and not data_rows:
+        return pd.DataFrame(), resolved_sheet
+
+    headers = [
+        f"column_{idx}" if value is None else str(value)
+        for idx, value in enumerate(raw_header)
+    ]
+    if not data_rows:
+        return pd.DataFrame(columns=headers), resolved_sheet
+
+    return pd.DataFrame(data_rows, columns=headers), resolved_sheet
 
 
 def _is_possible_id_column(
@@ -221,16 +269,13 @@ def _detect_quality_issues(
     return issues
 
 
-def profile_csv(path: str | Path) -> DatasetProfile:
-    """Profile a UTF-8 CSV file and return plain Python dataclass results."""
-    csv_path = Path(path)
-    df = _load_csv(csv_path)
-
+def _profile_dataframe(df: pd.DataFrame, source_name: str) -> DatasetProfile:
+    """Profile an already-loaded DataFrame and return plain dataclasses."""
     rows, col_count = df.shape
     info = DatasetInfo(
         rows=int(rows),
         columns=int(col_count),
-        source_name=csv_path.name,
+        source_name=source_name,
     )
     column_profiles = [_profile_column(df[col]) for col in df.columns]
     duplicate_rows = 0 if rows == 0 else int(df.duplicated().sum())
@@ -242,3 +287,24 @@ def profile_csv(path: str | Path) -> DatasetProfile:
         duplicate_rows=duplicate_rows,
         issues=issues,
     )
+
+
+def profile_csv(path: str | Path) -> DatasetProfile:
+    """Profile a UTF-8 CSV file and return plain Python dataclass results."""
+    csv_path = Path(path)
+    df = _load_csv(csv_path)
+    return _profile_dataframe(df, source_name=csv_path.name)
+
+
+def profile_excel(
+    path: str | Path,
+    *,
+    sheet_name: str | int = 0,
+) -> DatasetProfile:
+    """Profile a single sheet from an XLSX workbook."""
+    excel_path = Path(path)
+    df, resolved_sheet = _load_excel(excel_path, sheet_name=sheet_name)
+    source_name = (
+        f"{excel_path.name}:{resolved_sheet}" if resolved_sheet else excel_path.name
+    )
+    return _profile_dataframe(df, source_name=source_name)

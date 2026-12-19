@@ -7,7 +7,7 @@ from aae.data.models import (
     NumericStats,
     QualityIssue,
 )
-from aae.data.profiler import profile_csv
+from aae.data.profiler import profile_csv, profile_excel
 
 __all__ = [
     "ColumnProfile",
@@ -16,4 +16,5 @@ __all__ = [
     "NumericStats",
     "QualityIssue",
     "profile_csv",
+    "profile_excel",
 ]
