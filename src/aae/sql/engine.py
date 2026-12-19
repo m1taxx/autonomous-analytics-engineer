@@ -70,7 +70,27 @@ class SQLiteReadOnlyEngine:
 
         uri = f"file:{quote(str(db_path.resolve()), safe='/:')}?mode=ro"
         connection = sqlite3.connect(uri, uri=True)
-        return cls(connection)
+        engine = cls(connection)
+
+        def _hide_path_metadata(
+            action: int,
+            name: str | None,
+            _arg: str | None,
+            _database: str | None,
+            _source: str | None,
+        ) -> int:
+            # Table-valued PRAGMA queries can otherwise expose filesystem paths
+            # even when the SQL statement starts with SELECT.
+            if action == sqlite3.SQLITE_PRAGMA and (name or "").lower() in {
+                "database_list",
+                "data_store_directory",
+                "temp_store_directory",
+            }:
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        connection.set_authorizer(_hide_path_metadata)
+        return engine
 
     @classmethod
     def from_connection(cls, connection: sqlite3.Connection) -> "SQLiteReadOnlyEngine":
