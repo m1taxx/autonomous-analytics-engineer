@@ -32,7 +32,7 @@ export function ProfileView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Dataset Profile</h2>
+          <h2 className="aae-page-title">Dataset Profile</h2>
           <p className="text-sm text-[var(--aae-text-muted)]">
             Deterministic column statistics, missingness, duplicates, and quality checks
           </p>
@@ -172,3 +172,4 @@ export function ProfileView({
     </div>
   );
 }
+

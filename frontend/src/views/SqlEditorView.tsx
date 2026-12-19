@@ -163,7 +163,7 @@ export function SqlEditorView() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Read-Only SQL Editor</h2>
+          <h2 className="aae-page-title">Read-Only SQL Editor</h2>
           <p className="text-sm text-[var(--aae-text-muted)]">
             Execute SELECT queries strictly against server-allowlisted SQLite aliases
           </p>
@@ -316,3 +316,4 @@ export function SqlEditorView() {
     </div>
   );
 }
+

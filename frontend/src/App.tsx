@@ -182,18 +182,11 @@ export default function App() {
   };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between p-4">
+    <div className="flex h-full min-h-0 flex-col justify-between gap-6 p-4">
       <div>
-        <div className="mb-6 flex items-center gap-2.5 px-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--aae-accent)] font-mono text-xs font-bold text-white dark:text-slate-950">
-            AAE
-          </div>
-          <div className="leading-tight">
-            <p className="text-sm font-semibold">Analytics Engine</p>
-            <p className="text-[11px] text-[var(--aae-text-muted)]">
-              Deterministic Workbench
-            </p>
-          </div>
+        <div className="aae-brand mb-8 px-2">
+          <span className="aae-wordmark">AAE</span>
+          <span className="aae-brand-name">Autonomous<br />Analytics Engineer</span>
         </div>
 
         <nav aria-label="Primary navigation" className="space-y-1">
@@ -207,9 +200,10 @@ export default function App() {
                   setActiveTab(id);
                   setMobileMenuOpen(false);
                 }}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+                aria-current={active ? "page" : undefined}
+                className={`aae-nav-item flex w-full items-center gap-2.5 rounded-lg px-3 py-3 text-sm font-medium transition ${
                   active
-                    ? "bg-[var(--aae-accent)]/15 text-[var(--aae-accent)]"
+                    ? "aae-nav-active text-[var(--aae-text)]"
                     : "text-[var(--aae-text-muted)] hover:bg-[var(--aae-surface-muted)] hover:text-[var(--aae-text)]"
                 }`}
               >
@@ -262,14 +256,14 @@ export default function App() {
   );
 
   return (
-    <div className="flex min-h-screen bg-[var(--aae-bg)] text-[var(--aae-text)]">
-      <aside className="hidden w-64 shrink-0 border-r border-[var(--aae-border)] bg-[var(--aae-surface)] md:block">
+    <div className="aae-shell flex min-h-screen text-[var(--aae-text)]">
+      <aside className="aae-sidebar hidden w-60 shrink-0 border-r border-[var(--aae-border)] md:block">
         {sidebarContent}
       </aside>
 
       {mobileMenuOpen ? (
         <div className="fixed inset-0 z-50 flex md:hidden">
-          <div className="w-64 bg-[var(--aae-surface)] shadow-xl">
+          <div className="flex w-64 flex-col bg-[var(--aae-surface)] shadow-xl">
             <div className="flex justify-end px-3 pt-3">
               <button
                 type="button"
@@ -292,7 +286,7 @@ export default function App() {
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-[var(--aae-border)] bg-[var(--aae-surface)] px-4 py-3 md:hidden">
+        <header className="aae-glass flex items-center justify-between border-b border-[var(--aae-border)] px-4 py-3 md:hidden">
           <button
             type="button"
             aria-label="Open menu"
@@ -301,7 +295,7 @@ export default function App() {
           >
             <Menu className="h-5 w-5" />
           </button>
-          <span className="text-sm font-semibold">AAE Dashboard</span>
+          <span className="aae-wordmark text-2xl">AAE</span>
           <button
             type="button"
             aria-label="Toggle theme"
@@ -312,7 +306,7 @@ export default function App() {
           </button>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-4 md:p-6">
+        <main className="aae-main mx-auto w-full max-w-[1440px] flex-1 space-y-6 p-4 md:p-7 lg:p-9">
           {activeTab !== "sql" ? (
             <FileDropzone
               file={file}
@@ -385,3 +379,4 @@ export default function App() {
     </div>
   );
 }
+

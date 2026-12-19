@@ -40,7 +40,7 @@ export function ValidateView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Schema Validation</h2>
+          <h2 className="aae-page-title">Schema Validation</h2>
           <p className="text-sm text-[var(--aae-text-muted)]">
             Validate column types, nullability, bounds, allowed values, and uniqueness
           </p>
@@ -135,3 +135,4 @@ export function ValidateView({
     </div>
   );
 }
+

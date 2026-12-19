@@ -40,7 +40,7 @@ export function RetentionView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Retention Analysis</h2>
+          <h2 className="aae-page-title">Retention Analysis</h2>
           <p className="text-sm text-[var(--aae-text-muted)]">
             Overall and per-cohort retention computed deterministically from flag columns
           </p>
@@ -149,3 +149,4 @@ export function RetentionView({
     </div>
   );
 }
+

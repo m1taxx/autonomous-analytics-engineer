@@ -1,0 +1,9 @@
+# Design
+
+- Approved visual direction: MagicPath Graphite Liquid Glass, desktop and portrait.
+- Dark warm graphite, serif display type, quiet lavender control accent and neutral treatment; light mode remains supported.
+- Glass is limited to navigation, dataset upload, configuration and export controls; results stay opaque. CSS fallback and reduced-motion support preserve usability.
+- The local generated optical-glass photo is compressed WebP, no CDN or runtime image fetch.
+- A/B page leads with SRM status, rate comparison, group allocation and full results tables. Rates and effect values bind to existing API response; visual widths are mapped to a common 0–100% scale. Unlike the concept's sample-specific 0–50% axis, the scale works for arbitrary rates. Differences are labeled in percentage points.
+- Configuration collapses on first report; before evaluation it is open. Interactive Plotly diagnostics remain available beneath results. No values are inferred from the mockup.
+- Existing navigation, exports, AI Insights, read-only SQL and schema validation behavior remain unchanged.
