@@ -6,16 +6,16 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting (`profile`, `ab`, `retention`, `sql` with opt-in `--summarize`), privacy-gated LLM Gateway, local Ollama adapter, read-only SQL Engine, analytics/A/B metrics, and deterministic schema validation are implemented and tested (**95 unit tests passing**, `ruff` clean):
+Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting (`profile`, `ab`, `retention`, `sql`, `validate` with opt-in `--summarize`), privacy-gated LLM Gateway, local Ollama adapter, read-only SQL Engine, analytics/A/B metrics, and deterministic schema validation are implemented and tested (**99 unit tests passing**, `ruff` clean):
 
 ### Implemented
 - **`data-profiling` (`src/aae/data/`)**: Deterministic CSV (`profile_csv`) and Excel `.xlsx` (`profile_excel` via `openpyxl>=3.1.5`, `read_only=True, data_only=True`, `sheet_name` selection, empty-sheet and cached formula-value handling) powered internally by Pandas (`>=3.1`) and returning frozen `@dataclass` models (`DatasetInfo`, `NumericStats`, `ColumnProfile`, `QualityIssue`, `DatasetProfile`) with zero `pd.DataFrame` leakage outside `aae/data/`. Includes quality checks for `empty_dataset`, `duplicate_rows`, `missing_values`, `high_missing_rate` (> 20%), `constant_column`, `possible_id_column` (integer/string, all unique non-null), and Tukey IQR `outliers_detected` (excluding booleans, ID columns, `< 4` non-null columns, and `IQR == 0`).
-- **`cli-reporting` (`src/aae/reporting/`, `src/aae/cli.py`, `src/aae/cli_helpers.py`)**: Deterministic JSON and Markdown report renderers for dataset profiles (`profile_to_dict`, `render_json`, `render_markdown`), retention/cohorts (`retention_to_dict`, `render_retention_json`, `render_retention_markdown`), A/B experiments (`ab_report_to_dict`, `render_ab_json`, `render_ab_markdown`), and SQL query results (`query_result_to_dict`, `render_query_json`, `render_query_markdown`). Thin stdlib `argparse` CLI registered as `aae` with shared parsing/output/error/summary helpers in `cli_helpers.py` and subcommands `aae profile`, `aae sql`, `aae ab`, and `aae retention` (accepting either local CSV/XLSX files or read-only `--db`/`--sql` queries, plus opt-in `--summarize` / `--ollama-url` / `--model`). Preserves `None` as JSON `null` / Markdown `—`, empty cohorts, truncation markers, and all warning flags.
+- **`cli-reporting` (`src/aae/reporting/`, `src/aae/cli.py`, `src/aae/cli_helpers.py`)**: Deterministic JSON and Markdown report renderers for dataset profiles (`profile_to_dict`, `render_json`, `render_markdown`), retention/cohorts (`retention_to_dict`, `render_retention_json`, `render_retention_markdown`), A/B experiments (`ab_report_to_dict`, `render_ab_json`, `render_ab_markdown`), SQL query results (`query_result_to_dict`, `render_query_json`, `render_query_markdown`), and schema validation reports (`validation_report_to_dict`, `render_validation_json`, `render_validation_markdown`). Thin stdlib `argparse` CLI registered as `aae` with shared parsing/output/error/summary helpers in `cli_helpers.py` and subcommands `aae profile`, `aae sql`, `aae ab`, `aae retention`, and `aae validate` (accepting either local CSV/XLSX files or read-only `--db`/`--sql` queries, plus opt-in `--summarize` / `--ollama-url` / `--model`). Preserves `None` as JSON `null` / Markdown `—`, empty cohorts, truncation markers, and all warning flags; `aae validate` returns exit code `0` when valid and `1` when violations exist (still writing the full report).
 - **`llm-gateway` (`src/aae/llm/`)**: Provider-agnostic, privacy-gated gateway (`LLMGateway`, `LLMProvider` protocol, `DisabledProvider`, local `OllamaProvider`) with strict allowlist sanitization for profiles, A/B reports, and retention reports (`sanitize_report_payload`, `sanitize_ab_payload`, `sanitize_retention_payload`; raw rows and unexpected keys are stripped), `allow_external=False` default gating for external providers, structured `UsageRecord` audit metadata, and deterministic fallback builders on disabled/blocked/error/timeout/unreachable paths.
 - **`sql-engine` (`src/aae/sql/`)**: Strictly read-only SQL validator (`validate_read_only_sql`) and execution layer (`SQLiteReadOnlyEngine`, `execute_readonly_url`) blocking mutations/DDL/multi-statement injection, enforcing `max_rows` truncation and query timeouts, supporting SQLite (`mode=ro` / in-memory) and lazy PostgreSQL (`DATABASE_URL`), and returning frozen `QueryResult` dataclasses without exposing raw DB-API objects.
 - **`analytics-metrics` (`src/aae/analytics/`)**: Pure-stdlib-math deterministic retention/cohort calculations (`compute_retention_from_flags`, `compute_cohort_retention` with empty-cohort safety) and A/B evaluation (`check_srm` with `ok`/`borderline`/`mismatch` statuses, `two_proportion_z_test`, `mann_whitney_u_test` with tie correction and IQR outlier flagging, `adjust_p_values` for `holm`/`bonferroni`, `evaluate_ab_experiment`). Accepts `QueryResult`, plain row mappings, and local CSV/XLSX files into immutable `AnalyticsTable` with frozen `@dataclass` outputs.
-- **`schema-validation` (`src/aae/validation/`)**: Zero-dependency deterministic table validator (`validate_table_schema`) over `AnalyticsTable` returning frozen `@dataclass` contracts (`ColumnRule`, `TableSchema`, `ValidationViolation`, `SchemaValidationReport`). Validates missing/unexpected columns (`strict_columns`), nullability, logical types (`int` vs `bool`, `float`, `str`, `bool`, `date`), min/max bounds, `allowed_values`, and uniqueness with bounded sample examples.
-- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 12, `llm-gateway`: 7, `analytics-metrics`: 5, `sql-engine`: 3, `schema-validation`: 2).
+- **`schema-validation` (`src/aae/validation/`)**: Zero-dependency deterministic table validator (`validate_table_schema`) and UTF-8 JSON schema loader (`load_table_schema`, `schema_from_dict`) over `AnalyticsTable` returning frozen `@dataclass` contracts (`ColumnRule`, `TableSchema`, `ValidationViolation`, `SchemaValidationReport`). Validates missing/unexpected columns (`strict_columns`), nullability, logical types (`int` vs `bool`, `float`, `str`, `bool`, `date`), min/max bounds, `allowed_values`, and uniqueness with bounded sample examples.
+- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 15, `llm-gateway`: 7, `analytics-metrics`: 5, `sql-engine`: 3, `schema-validation`: 2).
 
 ### Planned Next
 - Optional Pandera backend check/adapter (`pandera 0.37.1` supports `pandas >= 3`; classifiers list Python 3.10–3.14; `pydantic-core 2.50.5` already ships `cp315` Windows wheels).
@@ -38,7 +38,8 @@ autonomous-analytics-engineer/
 │       │   ├── __init__.py
 │       │   ├── analytics_renderer.py
 │       │   ├── renderer.py
-│       │   └── sql_renderer.py
+│       │   ├── sql_renderer.py
+│       │   └── validation_renderer.py
 │       ├── llm/
 │       │   ├── __init__.py
 │       │   ├── gateway.py
@@ -58,6 +59,7 @@ autonomous-analytics-engineer/
 │       │   └── retention.py
 │       └── validation/
 │           ├── __init__.py
+│           ├── loader.py
 │           ├── models.py
 │           └── validator.py
 ├── tests/
@@ -74,7 +76,8 @@ autonomous-analytics-engineer/
 │       ├── test_reporting.py
 │       ├── test_schema_validation.py
 │       ├── test_sql_cli.py
-│       └── test_sql_engine.py
+│       ├── test_sql_engine.py
+│       └── test_validation_cli.py
 ├── examples/
 │   ├── cookie_cats_sqlite_e2e.py
 │   └── profile_sample_csv.py
@@ -109,7 +112,7 @@ pip install -e ".[dev]"
 
 ## Usage & Checks
 
-Profile a CSV/XLSX sheet, query SQLite/PostgreSQL read-only, or run retention and A/B reports via CLI:
+Profile a CSV/XLSX sheet, query SQLite/PostgreSQL read-only, validate table contracts, or run retention and A/B reports via CLI:
 
 ```bash
 aae profile path/to/data.csv --format md
@@ -117,6 +120,7 @@ aae profile path/to/data.csv --format json --out out/profile.json
 aae profile path/to/workbook.xlsx --sheet Sales --format md
 aae profile path/to/data.csv --format md --summarize
 aae sql --db path/to/data.db --query "SELECT * FROM players LIMIT 20" --format md
+aae validate path/to/players.csv --schema path/to/schema.json --format md
 aae ab path/to/players.csv --group-col version --control gate_30 --treatment gate_40 --prop-metrics retention_1,retention_7 --cont-metrics sum_gamerounds --format md --summarize
 aae ab --db path/to/data.db --sql "SELECT version, retention_1, sum_gamerounds FROM players" --group-col version --control gate_30 --treatment gate_40 --prop-metrics retention_1 --cont-metrics sum_gamerounds --format json
 aae retention path/to/players.csv --flag-cols D1=retention_1,D7=retention_7 --cohort-col version --format json --summarize
