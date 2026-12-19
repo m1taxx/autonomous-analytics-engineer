@@ -142,7 +142,7 @@ def _to_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     val = float(value)
-    return None if math.isnan(val) else val
+    return val if math.isfinite(val) else None
 
 
 def check_srm(
