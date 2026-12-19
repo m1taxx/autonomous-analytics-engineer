@@ -270,3 +270,24 @@ def test_mann_whitney_rejects_non_finite_values(values: list[float]) -> None:
 def test_adjust_p_values_rejects_invalid_probability() -> None:
     with pytest.raises(ValueError, match="between 0 and 1"):
         adjust_p_values([0.2, float("nan")])
+
+
+def test_ab_evaluation_skips_non_numeric_and_non_finite_metric_values() -> None:
+    table = table_from_mappings([
+        {"variant": "control", "conversion": float("nan"), "revenue": "unknown"},
+        {"variant": "control", "conversion": 1, "revenue": 10.0},
+        {"variant": "treatment", "conversion": 0, "revenue": float("inf")},
+        {"variant": "treatment", "conversion": 1, "revenue": 12.0},
+    ])
+    report = evaluate_ab_experiment(
+        table,
+        group_column="variant",
+        control_group="control",
+        treatment_group="treatment",
+        proportion_metrics=("conversion",),
+        continuous_metrics=("revenue",),
+    )
+    assert report.proportion_tests[0].control_size == 1
+    assert report.proportion_tests[0].treatment_size == 2
+    assert report.continuous_tests[0].control_size == 1
+    assert report.continuous_tests[0].treatment_size == 1
