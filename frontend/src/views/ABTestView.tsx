@@ -1,8 +1,9 @@
-import { FlaskConical } from "lucide-react";
+import { FlaskConical, Sparkles } from "lucide-react";
 import { ExportButtons } from "../components/ExportButtons";
 import { KpiCard } from "../components/KpiCard";
 import { PlotlyChart } from "../components/PlotlyChart";
 import { ErrorBanner, LoadingBanner } from "../components/StatusBanner";
+import { SummaryPanel } from "../components/SummaryPanel";
 import type { ABResponse } from "../types/api";
 import {
   abToMarkdown,
@@ -24,6 +25,8 @@ export interface ABFormState {
 interface ABTestViewProps {
   file: File | null;
   dark: boolean;
+  summarize: boolean;
+  onSummarizeChange: (value: boolean) => void;
   form: ABFormState;
   onFormChange: (next: ABFormState) => void;
   loading: boolean;
@@ -35,6 +38,8 @@ interface ABTestViewProps {
 export function ABTestView({
   file,
   dark,
+  summarize,
+  onSummarizeChange,
   form,
   onFormChange,
   loading,
@@ -65,7 +70,17 @@ export function ABTestView({
             SRM diagnostics, two-proportion z-test, Mann-Whitney U, and multiple testing correction
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
+            <input
+              type="checkbox"
+              checked={summarize}
+              onChange={(e) => onSummarizeChange(e.target.checked)}
+              className="accent-[var(--aae-accent)]"
+            />
+            <Sparkles className="h-3.5 w-3.5 text-[var(--aae-accent)]" />
+            AI Insights
+          </label>
           {report ? (
             <ExportButtons
               baseName="aae-ab-report"
@@ -161,6 +176,8 @@ export function ABTestView({
               hint={`alpha = ${report.alpha}`}
             />
           </div>
+
+          <SummaryPanel summary={report.summary} />
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <PlotlyChart figure={report.charts?.srm} dark={dark} />

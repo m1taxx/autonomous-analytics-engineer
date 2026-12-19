@@ -1,14 +1,17 @@
-import { Play } from "lucide-react";
+import { Play, Sparkles } from "lucide-react";
 import { ExportButtons } from "../components/ExportButtons";
 import { KpiCard } from "../components/KpiCard";
 import { PlotlyChart } from "../components/PlotlyChart";
 import { ErrorBanner, LoadingBanner } from "../components/StatusBanner";
+import { SummaryPanel } from "../components/SummaryPanel";
 import type { ProfileResponse } from "../types/api";
 import { formatNum, formatPct, profileToMarkdown } from "../utils/export";
 
 interface ProfileViewProps {
   file: File | null;
   dark: boolean;
+  summarize: boolean;
+  onSummarizeChange: (value: boolean) => void;
   loading: boolean;
   error: string | null;
   report: ProfileResponse | null;
@@ -18,6 +21,8 @@ interface ProfileViewProps {
 export function ProfileView({
   file,
   dark,
+  summarize,
+  onSummarizeChange,
   loading,
   error,
   report,
@@ -32,7 +37,17 @@ export function ProfileView({
             Deterministic column statistics, missingness, duplicates, and quality checks
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
+            <input
+              type="checkbox"
+              checked={summarize}
+              onChange={(e) => onSummarizeChange(e.target.checked)}
+              className="accent-[var(--aae-accent)]"
+            />
+            <Sparkles className="h-3.5 w-3.5 text-[var(--aae-accent)]" />
+            AI Insights
+          </label>
           {report ? (
             <ExportButtons
               baseName="aae-profile"
@@ -77,6 +92,8 @@ export function ProfileView({
               tone={report.issues.length > 0 ? "warn" : "good"}
             />
           </div>
+
+          <SummaryPanel summary={report.summary} />
 
           <PlotlyChart figure={report.charts?.missingness} dark={dark} />
 

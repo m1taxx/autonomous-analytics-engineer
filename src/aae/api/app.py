@@ -2,13 +2,14 @@
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from aae import __version__
 from aae.analytics import (
@@ -18,8 +19,12 @@ from aae.analytics import (
     load_analytics_table,
 )
 from aae.api.helpers import (
+    DEFAULT_MAX_SQL_ROWS,
     DEFAULT_MAX_UPLOAD_BYTES,
     attach_optional_summary,
+    build_server_llm_provider_factory,
+    normalize_allowed_dbs,
+    parse_allowed_dbs,
     save_upload_tempfile,
 )
 from aae.cli_helpers import (
@@ -34,10 +39,20 @@ from aae.llm import LLMProvider
 from aae.reporting import (
     ab_report_to_dict,
     profile_to_dict,
+    query_result_to_dict,
     retention_to_dict,
     validation_report_to_dict,
 )
+from aae.sql import SQLiteReadOnlyEngine
 from aae.validation import schema_from_dict, validate_table_schema
+
+
+class SQLQueryRequest(BaseModel):
+    """Request body for allowlist-gated read-only SQLite execution."""
+
+    db_alias: str = Field(..., min_length=1, max_length=128)
+    query: str = Field(..., min_length=1, max_length=20_000)
+    max_rows: int = Field(default=100, ge=1, le=DEFAULT_MAX_SQL_ROWS)
 
 
 def _profile_uploaded_file(path_str: str, suffix: str, sheet: str | None) -> Any:
@@ -77,6 +92,7 @@ def create_app(
     *,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
+    allowed_dbs: Mapping[str, str | Path] | None = None,
     frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
     """Build a FastAPI application backed by AAE's deterministic modules."""
@@ -87,6 +103,17 @@ def create_app(
     ):
         raise ValueError("max_upload_bytes must be a positive integer.")
 
+    resolved_dbs = (
+        normalize_allowed_dbs(allowed_dbs)
+        if allowed_dbs is not None
+        else parse_allowed_dbs(os.environ.get("AAE_ALLOWED_DBS"))
+    )
+    resolved_llm_factory = (
+        llm_provider_factory
+        if llm_provider_factory is not None
+        else build_server_llm_provider_factory()
+    )
+
     application = FastAPI(
         title="Autonomous Analytics Engineer API",
         version=__version__,
@@ -95,6 +122,30 @@ def create_app(
     @application.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    @application.get("/api/v1/sql/databases")
+    def api_sql_databases() -> dict[str, list[dict[str, str]]]:
+        return {
+            "databases": [{"alias": alias} for alias in sorted(resolved_dbs)],
+        }
+
+    @application.post("/api/v1/sql")
+    def api_sql_query(body: SQLQueryRequest) -> dict[str, Any]:
+        db_path = resolved_dbs.get(body.db_alias.strip())
+        if db_path is None:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Database alias '{body.db_alias}' is not allowed.",
+            )
+        try:
+            engine = SQLiteReadOnlyEngine.from_file(db_path)
+            try:
+                result = engine.execute(body.query, max_rows=body.max_rows)
+            finally:
+                engine.close()
+        except (FileNotFoundError, PermissionError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return query_result_to_dict(result)
 
     @application.post("/api/v1/profile")
     async def api_profile(
@@ -118,7 +169,7 @@ def create_app(
             payload,
             summarize=summarize,
             gateway_method="generate_summary",
-            llm_provider_factory=llm_provider_factory,
+            llm_provider_factory=resolved_llm_factory,
         )
         if include_charts:
             viz = _load_viz_module()
@@ -191,7 +242,7 @@ def create_app(
             payload,
             summarize=summarize,
             gateway_method="generate_ab_summary",
-            llm_provider_factory=llm_provider_factory,
+            llm_provider_factory=resolved_llm_factory,
         )
         if include_charts:
             viz = _load_viz_module()
@@ -245,7 +296,7 @@ def create_app(
             payload,
             summarize=summarize,
             gateway_method="generate_retention_summary",
-            llm_provider_factory=llm_provider_factory,
+            llm_provider_factory=resolved_llm_factory,
         )
         if include_charts:
             viz = _load_viz_module()

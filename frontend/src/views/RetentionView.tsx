@@ -1,14 +1,17 @@
-import { LineChart } from "lucide-react";
+import { LineChart, Sparkles } from "lucide-react";
 import { ExportButtons } from "../components/ExportButtons";
 import { KpiCard } from "../components/KpiCard";
 import { PlotlyChart } from "../components/PlotlyChart";
 import { ErrorBanner, LoadingBanner } from "../components/StatusBanner";
+import { SummaryPanel } from "../components/SummaryPanel";
 import type { RetentionResponse } from "../types/api";
 import { formatPct, retentionToMarkdown } from "../utils/export";
 
 interface RetentionViewProps {
   file: File | null;
   dark: boolean;
+  summarize: boolean;
+  onSummarizeChange: (value: boolean) => void;
   flagCols: string;
   cohortCol: string;
   onFlagColsChange: (v: string) => void;
@@ -22,6 +25,8 @@ interface RetentionViewProps {
 export function RetentionView({
   file,
   dark,
+  summarize,
+  onSummarizeChange,
   flagCols,
   cohortCol,
   onFlagColsChange,
@@ -40,7 +45,17 @@ export function RetentionView({
             Overall and per-cohort retention computed deterministically from flag columns
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
+            <input
+              type="checkbox"
+              checked={summarize}
+              onChange={(e) => onSummarizeChange(e.target.checked)}
+              className="accent-[var(--aae-accent)]"
+            />
+            <Sparkles className="h-3.5 w-3.5 text-[var(--aae-accent)]" />
+            AI Insights
+          </label>
           {report ? (
             <ExportButtons
               baseName="aae-retention"
@@ -100,6 +115,8 @@ export function RetentionView({
               />
             ))}
           </div>
+
+          <SummaryPanel summary={report.summary} />
 
           <PlotlyChart figure={report.charts?.retention} dark={dark} />
 

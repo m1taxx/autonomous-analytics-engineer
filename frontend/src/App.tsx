@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  Database,
   FlaskConical,
   LineChart,
   Menu,
@@ -29,15 +30,17 @@ import type {
 import { ABTestView, type ABFormState } from "./views/ABTestView";
 import { ProfileView } from "./views/ProfileView";
 import { RetentionView } from "./views/RetentionView";
+import { SqlEditorView } from "./views/SqlEditorView";
 import { DEFAULT_SCHEMA_JSON, ValidateView } from "./views/ValidateView";
 
-type TabId = "profile" | "validate" | "ab" | "retention";
+type TabId = "profile" | "validate" | "ab" | "retention" | "sql";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
   { id: "profile", label: "Dataset Profile", icon: BarChart3 },
   { id: "validate", label: "Schema Validation", icon: ShieldCheck },
   { id: "ab", label: "A/B Experiment", icon: FlaskConical },
   { id: "retention", label: "Retention", icon: LineChart },
+  { id: "sql", label: "SQL Editor", icon: Database },
 ];
 
 function getInitialDark(): boolean {
@@ -59,6 +62,7 @@ export default function App() {
 
   const [file, setFile] = useState<File | null>(null);
   const [sheet, setSheet] = useState("");
+  const [summarize, setSummarize] = useState(false);
 
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -128,7 +132,7 @@ export default function App() {
     setProfileLoading(true);
     setProfileError(null);
     try {
-      setProfileReport(await runProfile(file, sheet));
+      setProfileReport(await runProfile(file, sheet, summarize));
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -154,7 +158,7 @@ export default function App() {
     setAbLoading(true);
     setAbError(null);
     try {
-      setAbReport(await runABTest({ file, sheet, ...abForm }));
+      setAbReport(await runABTest({ file, sheet, summarize, ...abForm }));
     } catch (err) {
       setAbError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -167,7 +171,9 @@ export default function App() {
     setRetLoading(true);
     setRetError(null);
     try {
-      setRetReport(await runRetention({ file, flagCols, cohortCol, sheet }));
+      setRetReport(
+        await runRetention({ file, flagCols, cohortCol, sheet, summarize }),
+      );
     } catch (err) {
       setRetError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -257,12 +263,10 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen bg-[var(--aae-bg)] text-[var(--aae-text)]">
-      {/* Desktop sidebar */}
       <aside className="hidden w-64 shrink-0 border-r border-[var(--aae-border)] bg-[var(--aae-surface)] md:block">
         {sidebarContent}
       </aside>
 
-      {/* Mobile drawer */}
       {mobileMenuOpen ? (
         <div className="fixed inset-0 z-50 flex md:hidden">
           <div className="w-64 bg-[var(--aae-surface)] shadow-xl">
@@ -309,17 +313,21 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-4 md:p-6">
-          <FileDropzone
-            file={file}
-            sheet={sheet}
-            onFileChange={handleFileChange}
-            onSheetChange={setSheet}
-          />
+          {activeTab !== "sql" ? (
+            <FileDropzone
+              file={file}
+              sheet={sheet}
+              onFileChange={handleFileChange}
+              onSheetChange={setSheet}
+            />
+          ) : null}
 
           {activeTab === "profile" ? (
             <ProfileView
               file={file}
               dark={dark}
+              summarize={summarize}
+              onSummarizeChange={setSummarize}
               loading={profileLoading}
               error={profileError}
               report={profileReport}
@@ -343,6 +351,8 @@ export default function App() {
             <ABTestView
               file={file}
               dark={dark}
+              summarize={summarize}
+              onSummarizeChange={setSummarize}
               form={abForm}
               onFormChange={setAbForm}
               loading={abLoading}
@@ -356,6 +366,8 @@ export default function App() {
             <RetentionView
               file={file}
               dark={dark}
+              summarize={summarize}
+              onSummarizeChange={setSummarize}
               flagCols={flagCols}
               cohortCol={cohortCol}
               onFlagColsChange={setFlagCols}
@@ -366,6 +378,8 @@ export default function App() {
               onRun={() => void handleRunRetention()}
             />
           ) : null}
+
+          {activeTab === "sql" ? <SqlEditorView /> : null}
         </main>
       </div>
     </div>

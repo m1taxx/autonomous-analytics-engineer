@@ -8,6 +8,39 @@ export interface HealthResponse {
   version: string;
 }
 
+export interface SummaryUsage {
+  provider: string;
+  model: string;
+  latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_cost_usd: number;
+}
+
+export interface SummaryResult {
+  text: string;
+  used_fallback: boolean;
+  fallback_reason: string | null;
+  usage: SummaryUsage;
+}
+
+export interface SqlDatabaseItem {
+  alias: string;
+}
+
+export interface SqlDatabasesResponse {
+  databases: SqlDatabaseItem[];
+}
+
+export interface SqlQueryResponse {
+  dialect: string;
+  columns: string[];
+  rows: Array<Array<string | number | boolean | null>>;
+  row_count: number;
+  truncated: boolean;
+  elapsed_ms: number;
+}
+
 export interface NumericStats {
   min: number | null;
   max: number | null;
@@ -41,6 +74,7 @@ export interface ProfileResponse {
   columns: ColumnProfile[];
   duplicate_rows: number;
   issues: QualityIssue[];
+  summary?: SummaryResult;
   charts?: {
     missingness?: PlotlyFigure;
   };
@@ -128,6 +162,7 @@ export interface ABResponse {
   srm: SRMResult;
   proportion_tests: ProportionTestResult[];
   continuous_tests: ContinuousTestResult[];
+  summary?: SummaryResult;
   charts?: {
     srm?: PlotlyFigure;
     proportions?: PlotlyFigure;
@@ -153,6 +188,7 @@ export interface RetentionResponse {
   total_users: number;
   overall_windows: RetentionWindow[];
   cohorts: CohortRetention[];
+  summary?: SummaryResult;
   charts?: {
     retention?: PlotlyFigure;
   };
