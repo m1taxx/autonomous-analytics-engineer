@@ -13,6 +13,8 @@ from aae.data.models import (
 )
 
 HIGH_MISSING_RATE_THRESHOLD = 0.2
+IQR_MULTIPLIER = 1.5
+MIN_VALUES_FOR_IQR = 4
 
 
 def _load_csv(path: Path) -> pd.DataFrame:
@@ -32,6 +34,54 @@ def _load_csv(path: Path) -> pd.DataFrame:
             exc.end,
             f"Failed to decode CSV file as UTF-8 ({path}): {exc.reason}",
         ) from exc
+
+
+def _is_possible_id_column(
+    series: pd.Series,
+    row_count: int,
+    missing_count: int,
+    unique_count: int,
+) -> bool:
+    """Return True when a column looks like a unique non-null identifier."""
+    if row_count <= 1 or missing_count != 0 or unique_count != row_count:
+        return False
+
+    is_non_bool_int = pd.api.types.is_integer_dtype(
+        series
+    ) and not pd.api.types.is_bool_dtype(series)
+    is_text = pd.api.types.is_string_dtype(
+        series
+    ) or pd.api.types.is_object_dtype(series)
+    return bool(is_non_bool_int or is_text)
+
+
+def _count_iqr_outliers(
+    series: pd.Series,
+) -> tuple[int, float, float] | None:
+    """Return (count, lower_fence, upper_fence) using Tukey's IQR rule."""
+    is_numeric = pd.api.types.is_numeric_dtype(
+        series
+    ) and not pd.api.types.is_bool_dtype(series)
+    if not is_numeric:
+        return None
+
+    non_null = series.dropna()
+    if len(non_null) < MIN_VALUES_FOR_IQR:
+        return None
+
+    q1 = float(non_null.quantile(0.25))
+    q3 = float(non_null.quantile(0.75))
+    iqr = q3 - q1
+    if iqr <= 0:
+        return None
+
+    lower = q1 - IQR_MULTIPLIER * iqr
+    upper = q3 + IQR_MULTIPLIER * iqr
+    outlier_count = int(((non_null < lower) | (non_null > upper)).sum())
+    if outlier_count == 0:
+        return None
+
+    return outlier_count, lower, upper
 
 
 def _profile_column(series: pd.Series) -> ColumnProfile:
@@ -68,6 +118,7 @@ def _profile_column(series: pd.Series) -> ColumnProfile:
 
 
 def _detect_quality_issues(
+    df: pd.DataFrame,
     info: DatasetInfo,
     columns: list[ColumnProfile],
     duplicate_rows: int,
@@ -131,6 +182,42 @@ def _detect_quality_issues(
                 )
             )
 
+        series = df[col.name]
+        is_id = _is_possible_id_column(
+            series,
+            row_count=info.rows,
+            missing_count=col.missing_count,
+            unique_count=col.unique_count,
+        )
+        if is_id:
+            issues.append(
+                QualityIssue(
+                    code="possible_id_column",
+                    severity="info",
+                    message=(
+                        f"Column '{col.name}' contains all unique non-null values "
+                        "and looks like an identifier."
+                    ),
+                    column=col.name,
+                )
+            )
+            continue
+
+        outliers = _count_iqr_outliers(series)
+        if outliers is not None:
+            count, lower, upper = outliers
+            issues.append(
+                QualityIssue(
+                    code="outliers_detected",
+                    severity="warning",
+                    message=(
+                        f"Column '{col.name}' has {count} IQR outlier(s) "
+                        f"outside [{lower:.2f}, {upper:.2f}]."
+                    ),
+                    column=col.name,
+                )
+            )
+
     return issues
 
 
@@ -147,7 +234,7 @@ def profile_csv(path: str | Path) -> DatasetProfile:
     )
     column_profiles = [_profile_column(df[col]) for col in df.columns]
     duplicate_rows = 0 if rows == 0 else int(df.duplicated().sum())
-    issues = _detect_quality_issues(info, column_profiles, duplicate_rows)
+    issues = _detect_quality_issues(df, info, column_profiles, duplicate_rows)
 
     return DatasetProfile(
         info=info,

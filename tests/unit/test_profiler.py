@@ -159,3 +159,48 @@ def test_output_uses_only_plain_python_types(tmp_path: Path) -> None:
     assert type(num_col["unique_count"]) is int
     for value in num_col["numeric_stats"].values():
         assert value is None or type(value) is float
+
+
+def test_possible_id_column_detection_rules(tmp_path: Path) -> None:
+    csv_path = _write_csv(
+        tmp_path,
+        "ids.csv",
+        "userid,revenue,partial_id,user_code\n"
+        "1,10.5,100,u1\n"
+        "2,20.5,101,u2\n"
+        "3,30.5,,u3\n"
+        "4,40.5,103,u4\n"
+        "9999,50.5,104,u5\n",
+    )
+
+    profile = profile_csv(csv_path)
+    issues = {(i.code, i.severity, i.column) for i in profile.issues}
+
+    assert ("possible_id_column", "info", "userid") in issues
+    assert ("possible_id_column", "info", "user_code") in issues
+    assert ("outliers_detected", "warning", "userid") not in issues
+    assert ("possible_id_column", "info", "revenue") not in issues
+    assert ("possible_id_column", "info", "partial_id") not in issues
+
+
+def test_iqr_outlier_detection_and_exclusions(tmp_path: Path) -> None:
+    csv_path = _write_csv(
+        tmp_path,
+        "outliers.csv",
+        "metric,binary_flag,small\n"
+        "10,0,1\n"
+        "12,0,2\n"
+        "11,0,100\n"
+        "13,0,\n"
+        "12,0,\n"
+        "500,1,\n",
+    )
+
+    profile = profile_csv(csv_path)
+    outlier_issues = [i for i in profile.issues if i.code == "outliers_detected"]
+
+    assert len(outlier_issues) == 1
+    issue = outlier_issues[0]
+    assert issue.column == "metric"
+    assert issue.severity == "warning"
+    assert "1 IQR outlier(s)" in issue.message
