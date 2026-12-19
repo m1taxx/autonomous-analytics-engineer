@@ -6,18 +6,19 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting (`profile`, `ab`, `retention`, `sql` with opt-in `--summarize`), privacy-gated LLM Gateway, local Ollama adapter, read-only SQL Engine, and analytics/A/B metrics are implemented and tested (**90 unit tests passing**, `ruff` clean):
+Core OpenSpec-backed profiling, XLSX ingestion, deterministic CLI reporting (`profile`, `ab`, `retention`, `sql` with opt-in `--summarize`), privacy-gated LLM Gateway, local Ollama adapter, read-only SQL Engine, and analytics/A/B metrics are implemented and tested (**92 unit tests passing**, `ruff` clean):
 
 ### Implemented
 - **`data-profiling` (`src/aae/data/`)**: Deterministic CSV (`profile_csv`) and Excel `.xlsx` (`profile_excel` via `openpyxl>=3.1.5`, `read_only=True, data_only=True`, `sheet_name` selection, empty-sheet and cached formula-value handling) powered internally by Pandas (`>=3.1`) and returning frozen `@dataclass` models (`DatasetInfo`, `NumericStats`, `ColumnProfile`, `QualityIssue`, `DatasetProfile`) with zero `pd.DataFrame` leakage outside `aae/data/`. Includes quality checks for `empty_dataset`, `duplicate_rows`, `missing_values`, `high_missing_rate` (> 20%), `constant_column`, `possible_id_column` (integer/string, all unique non-null), and Tukey IQR `outliers_detected` (excluding booleans, ID columns, `< 4` non-null columns, and `IQR == 0`).
-- **`cli-reporting` (`src/aae/reporting/`, `src/aae/cli.py`)**: Deterministic JSON and Markdown report renderers for dataset profiles (`profile_to_dict`, `render_json`, `render_markdown`), retention/cohorts (`retention_to_dict`, `render_retention_json`, `render_retention_markdown`), A/B experiments (`ab_report_to_dict`, `render_ab_json`, `render_ab_markdown`), and SQL query results (`query_result_to_dict`, `render_query_json`, `render_query_markdown`). Thin stdlib `argparse` CLI registered as `aae` with `aae profile` (`.csv`/`.xlsx`, `--sheet`, opt-in `--summarize`), `aae sql` (read-only SQLite/PostgreSQL queries), `aae ab`, and `aae retention` (accepting either local CSV/XLSX files or read-only `--db`/`--sql` queries, plus opt-in `--summarize` / `--ollama-url` / `--model`). Preserves `None` as JSON `null` / Markdown `—`, empty cohorts, truncation markers, and all warning flags.
+- **`cli-reporting` (`src/aae/reporting/`, `src/aae/cli.py`, `src/aae/cli_helpers.py`)**: Deterministic JSON and Markdown report renderers for dataset profiles (`profile_to_dict`, `render_json`, `render_markdown`), retention/cohorts (`retention_to_dict`, `render_retention_json`, `render_retention_markdown`), A/B experiments (`ab_report_to_dict`, `render_ab_json`, `render_ab_markdown`), and SQL query results (`query_result_to_dict`, `render_query_json`, `render_query_markdown`). Thin stdlib `argparse` CLI registered as `aae` with shared parsing/output/error/summary helpers in `cli_helpers.py` and subcommands `aae profile`, `aae sql`, `aae ab`, and `aae retention` (accepting either local CSV/XLSX files or read-only `--db`/`--sql` queries, plus opt-in `--summarize` / `--ollama-url` / `--model`). Preserves `None` as JSON `null` / Markdown `—`, empty cohorts, truncation markers, and all warning flags.
 - **`llm-gateway` (`src/aae/llm/`)**: Provider-agnostic, privacy-gated gateway (`LLMGateway`, `LLMProvider` protocol, `DisabledProvider`, local `OllamaProvider`) with strict allowlist sanitization for profiles, A/B reports, and retention reports (`sanitize_report_payload`, `sanitize_ab_payload`, `sanitize_retention_payload`; raw rows and unexpected keys are stripped), `allow_external=False` default gating for external providers, structured `UsageRecord` audit metadata, and deterministic fallback builders on disabled/blocked/error/timeout/unreachable paths.
 - **`sql-engine` (`src/aae/sql/`)**: Strictly read-only SQL validator (`validate_read_only_sql`) and execution layer (`SQLiteReadOnlyEngine`, `execute_readonly_url`) blocking mutations/DDL/multi-statement injection, enforcing `max_rows` truncation and query timeouts, supporting SQLite (`mode=ro` / in-memory) and lazy PostgreSQL (`DATABASE_URL`), and returning frozen `QueryResult` dataclasses without exposing raw DB-API objects.
 - **`analytics-metrics` (`src/aae/analytics/`)**: Pure-stdlib-math deterministic retention/cohort calculations (`compute_retention_from_flags`, `compute_cohort_retention` with empty-cohort safety) and A/B evaluation (`check_srm` with `ok`/`borderline`/`mismatch` statuses, `two_proportion_z_test`, `mann_whitney_u_test` with tie correction and IQR outlier flagging, `adjust_p_values` for `holm`/`bonferroni`, `evaluate_ab_experiment`). Accepts `QueryResult`, plain row mappings, and local CSV/XLSX files into immutable `AnalyticsTable` with frozen `@dataclass` outputs.
 - **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 12, `llm-gateway`: 7, `analytics-metrics`: 5, `sql-engine`: 3).
 
 ### Planned Next
-- FastAPI backend, Pandera validation, LangGraph orchestration, visualization, and MCP.
+- Pandera schema validation (after checking Pandas 3.1.2 / Python 3.15.2 wheel compatibility).
+- FastAPI backend, LangGraph orchestration, visualization, and MCP.
 
 ## Project Structure
 
@@ -27,6 +28,7 @@ autonomous-analytics-engineer/
 │   └── aae/
 │       ├── __init__.py
 │       ├── cli.py
+│       ├── cli_helpers.py
 │       ├── data/
 │       │   ├── __init__.py
 │       │   ├── models.py
@@ -59,6 +61,7 @@ autonomous-analytics-engineer/
 │       ├── test_analytics_llm_summary.py
 │       ├── test_analytics_metrics.py
 │       ├── test_cli.py
+│       ├── test_cookie_cats_e2e.py
 │       ├── test_excel_profiler.py
 │       ├── test_llm_gateway.py
 │       ├── test_ollama_provider.py
@@ -67,6 +70,7 @@ autonomous-analytics-engineer/
 │       ├── test_sql_cli.py
 │       └── test_sql_engine.py
 ├── examples/
+│   ├── cookie_cats_sqlite_e2e.py
 │   └── profile_sample_csv.py
 ├── openspec/
 │   ├── config.yaml
@@ -112,10 +116,11 @@ aae ab --db path/to/data.db --sql "SELECT version, retention_1, sum_gamerounds F
 aae retention path/to/players.csv --flag-cols D1=retention_1,D7=retention_7 --cohort-col version --format json --summarize
 ```
 
-Run the sample Python example:
+Run the sample Python examples:
 
 ```bash
 python examples/profile_sample_csv.py
+python examples/cookie_cats_sqlite_e2e.py --csv path/to/players.csv --out-dir out/cookie_cats
 ```
 
 Run tests and linter:
