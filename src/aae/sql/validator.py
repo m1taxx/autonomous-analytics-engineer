@@ -70,6 +70,13 @@ def _consume_quoted(
     raise SQLValidationError("Unterminated quoted token in SQL query.")
 
 
+def _is_function_call(sql: str, end: int) -> bool:
+    """Return whether a quoted identifier is followed by an opening parenthesis."""
+    while end < len(sql) and sql[end].isspace():
+        end += 1
+    return end < len(sql) and sql[end] == "("
+
+
 def _strip_comments_and_strings(sql: str) -> str:
     """Mask comments, literals, and quoted identifiers without shifting offsets."""
     chars = list(sql)
@@ -140,6 +147,11 @@ def _strip_comments_and_strings(sql: str) -> str:
         # Quoted identifiers in PostgreSQL, MySQL, and SQLite.
         if ch in '"`':
             end = _consume_quoted(sql, i, ch)
+            identifier = sql[i + 1 : end - 1].replace(ch * 2, ch).upper()
+            if identifier in FORBIDDEN_FUNCTIONS and _is_function_call(sql, end):
+                raise SQLValidationError(
+                    f"Forbidden function '{identifier.lower()}' in read-only SQL query."
+                )
             _blank(chars, i, end)
             i = end
             continue
@@ -156,6 +168,11 @@ def _strip_comments_and_strings(sql: str) -> str:
             if close >= length:
                 raise SQLValidationError(
                     "Unterminated quoted identifier in SQL query."
+                )
+            identifier = sql[i + 1 : close].replace("]]", "]").upper()
+            if identifier in FORBIDDEN_FUNCTIONS and _is_function_call(sql, close + 1):
+                raise SQLValidationError(
+                    f"Forbidden function '{identifier.lower()}' in read-only SQL query."
                 )
             _blank(chars, i, close + 1)
             i = close + 1
