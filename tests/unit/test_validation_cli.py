@@ -162,3 +162,50 @@ def test_cli_validate_sqlite_input(
     payload = json.loads(capsys.readouterr().out)
     assert payload["source_name"] == "sql:sqlite"
     assert payload["is_valid"] is True
+
+
+@pytest.mark.parametrize("field", ["required", "nullable", "unique"])
+def test_schema_loader_rejects_string_boolean_values(field: str) -> None:
+    with pytest.raises(ValueError, match="boolean"):
+        schema_from_dict({
+            "name": "bad",
+            "columns": [{"name": "x", field: "false"}],
+        })
+
+
+def test_schema_loader_rejects_invalid_range() -> None:
+    with pytest.raises(ValueError, match="min_value"):
+        schema_from_dict({
+            "name": "bad",
+            "columns": [{"name": "x", "min_value": 10, "max_value": 1}],
+        })
+
+
+def test_schema_loader_rejects_non_finite_range() -> None:
+    with pytest.raises(ValueError, match="finite"):
+        schema_from_dict({
+            "name": "bad",
+            "columns": [{"name": "x", "min_value": float("inf")}],
+        })
+
+
+def test_schema_loader_rejects_unhashable_allowed_values() -> None:
+    with pytest.raises(ValueError, match="hashable"):
+        schema_from_dict({
+            "name": "bad",
+            "columns": [{"name": "x", "allowed_values": [["nested"]]}],
+        })
+
+
+def test_schema_loader_rejects_unknown_fields() -> None:
+    with pytest.raises(ValueError, match="unknown field"):
+        schema_from_dict({
+            "name": "bad",
+            "columns": [{"name": "x", "typo": True}],
+        })
+    with pytest.raises(ValueError, match="unknown field"):
+        schema_from_dict({
+            "name": "bad",
+            "columns": [{"name": "x"}],
+            "strict_column": True,
+        })

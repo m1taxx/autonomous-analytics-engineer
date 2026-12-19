@@ -163,3 +163,73 @@ def test_postgres_url_checks_sql_and_missing_driver() -> None:
             "postgresql://user:pass@host/db",
             "SELECT 1",
         )
+
+
+@pytest.mark.parametrize("max_rows, timeout_s", [
+    (True, 1.0),
+    (0, 1.0),
+    (10, float("nan")),
+    (10, float("inf")),
+    (10, 0.0),
+])
+def test_sql_engine_rejects_invalid_execution_limits(
+    max_rows: int, timeout_s: float
+) -> None:
+    conn = _seed_memory_db()
+    engine = SQLiteReadOnlyEngine.from_connection(conn)
+    try:
+        with pytest.raises(ValueError):
+            engine.execute("SELECT 1", max_rows=max_rows, timeout_s=timeout_s)
+    finally:
+        engine.close()
+
+
+def test_from_connection_enforces_read_only_mode() -> None:
+    conn = _seed_memory_db()
+    engine = SQLiteReadOnlyEngine.from_connection(conn)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("DELETE FROM users WHERE id = 1")
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        r"SELECT E'escaped quote: \' DELETE' AS value",
+        "SELECT $$ DELETE; DROP TABLE users $$ AS value",
+        "SELECT $tag$ DELETE; DROP TABLE users $tag$ AS value",
+        'SELECT "DELETE" FROM "users"',
+        "SELECT `DELETE` FROM `users`",
+        "SELECT [DELETE] FROM [users]",
+        "SELECT 1 /* outer /* nested */ still comment */",
+    ],
+)
+def test_sql_scanner_handles_quoted_tokens_and_nested_comments(sql: str) -> None:
+    assert validate_read_only_sql(sql) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT load_extension('extension_name')",
+        "SELECT readfile('/private/file')",
+        "SELECT dblink_connect_u('connection')",
+        "SELECT pg_sleep_for('1 hour')",
+        'SELECT "load_extension"(\'extension_name\')',
+        'SELECT "pg_read_file"(\'/private/file\')',
+        "SELECT [load_extension]('extension_name')",
+        "SELECT writefile('path', 'data')",
+        "SELECT pg_catalog.pg_read_file('/private/file')",
+        "SELECT pg_ls_dir('/private')",
+        "SELECT lo_import('/private/file')",
+        "SELECT lo_export(1, '/private/file')",
+        "SELECT set_config('search_path', 'public', false)",
+        "SELECT dblink('connection', 'SELECT 1')",
+        "SELECT pg_sleep(10)",
+    ],
+)
+def test_dangerous_sql_functions_are_blocked(sql: str) -> None:
+    with pytest.raises(SQLValidationError, match="Forbidden function"):
+        validate_read_only_sql(sql)

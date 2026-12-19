@@ -1,6 +1,7 @@
 """Load declarative JSON table schemas into frozen AAE validation contracts."""
 
 import json
+import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, get_args
@@ -8,11 +9,29 @@ from typing import Any, get_args
 from aae.validation.models import ColumnRule, LogicalType, TableSchema
 
 _VALID_LOGICAL_TYPES: frozenset[str] = frozenset(get_args(LogicalType))
+_COLUMN_KEYS = frozenset({
+    "name", "dtype", "allowed_values", "min_value", "max_value",
+    "required", "nullable", "unique",
+})
+
+
+def _strict_bool(raw: Mapping[str, Any], key: str, default: bool, context: str) -> bool:
+    value = raw.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"{context} field '{key}' must be a boolean.")
+    return value
 
 
 def _parse_column_rule(raw: Any, index: int) -> ColumnRule:
     if not isinstance(raw, Mapping):
         raise ValueError(f"Column rule at index {index} must be a JSON object.")
+
+    unknown = set(raw) - _COLUMN_KEYS
+    if unknown:
+        raise ValueError(
+            f"Column rule at index {index} has unknown field(s): "
+            f"{', '.join(sorted(str(key) for key in unknown))}."
+        )
 
     name = raw.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -38,7 +57,12 @@ def _parse_column_rule(raw: Any, index: int) -> ColumnRule:
     if raw_allowed is None:
         allowed_values = None
     elif isinstance(raw_allowed, list):
-        allowed_values = frozenset(raw_allowed)
+        try:
+            allowed_values = frozenset(raw_allowed)
+        except TypeError as exc:
+            raise ValueError(
+                f"Column '{name}' field 'allowed_values' must contain hashable values."
+            ) from exc
     else:
         raise ValueError(
             f"Column '{name}' field 'allowed_values' must be a list when provided."
@@ -56,15 +80,23 @@ def _parse_column_rule(raw: Any, index: int) -> ColumnRule:
     ):
         raise ValueError(f"Column '{name}' field 'max_value' must be numeric.")
 
+    for field_name, value in (("min_value", min_value), ("max_value", max_value)):
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f"Column '{name}' field '{field_name}' must be finite.")
+    if min_value is not None and max_value is not None and min_value > max_value:
+        raise ValueError(
+            f"Column '{name}' field 'min_value' cannot exceed 'max_value'."
+        )
+
     return ColumnRule(
         name=name.strip(),
         dtype=dtype,
-        required=bool(raw.get("required", True)),
-        nullable=bool(raw.get("nullable", True)),
+        required=_strict_bool(raw, "required", True, f"Column '{name}'"),
+        nullable=_strict_bool(raw, "nullable", True, f"Column '{name}'"),
         min_value=float(min_value) if min_value is not None else None,
         max_value=float(max_value) if max_value is not None else None,
         allowed_values=allowed_values,
-        unique=bool(raw.get("unique", False)),
+        unique=_strict_bool(raw, "unique", False, f"Column '{name}'"),
     )
 
 
@@ -72,6 +104,13 @@ def schema_from_dict(payload: Mapping[str, Any]) -> TableSchema:
     """Parse a plain dictionary into an immutable TableSchema contract."""
     if not isinstance(payload, Mapping):
         raise ValueError("Schema definition must be a JSON object.")
+
+    unknown = set(payload) - {"name", "columns", "strict_columns"}
+    if unknown:
+        raise ValueError(
+            "Schema has unknown field(s): "
+            f"{', '.join(sorted(str(key) for key in unknown))}."
+        )
 
     name = payload.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -87,7 +126,7 @@ def schema_from_dict(payload: Mapping[str, Any]) -> TableSchema:
     return TableSchema(
         name=name.strip(),
         columns=columns,
-        strict_columns=bool(payload.get("strict_columns", False)),
+        strict_columns=_strict_bool(payload, "strict_columns", False, "Schema"),
     )
 
 

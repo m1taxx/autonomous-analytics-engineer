@@ -216,3 +216,80 @@ def test_cookie_cats_real_dataset_metrics() -> None:
     assert mw.outlier_max == 49854.0
     assert "outliers_detected" in mw.flags
     assert "borderline_result" in mw.flags
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"control": -1, "treatment": 2},
+        {"control": True, "treatment": 2},
+        {"control": 1.5, "treatment": 2},
+    ],
+)
+def test_srm_rejects_invalid_observed_counts(counts: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        check_srm(counts)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "ratio", [(float("nan"), 1.0), (float("inf"), 1.0), (0.0, 1.0)]
+)
+def test_srm_rejects_invalid_expected_ratios(ratio: tuple[float, float]) -> None:
+    with pytest.raises(ValueError):
+        check_srm({"control": 10, "treatment": 10}, expected_ratio=ratio)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0, float("nan"), float("inf")])
+def test_ab_tests_reject_invalid_alpha(alpha: float) -> None:
+    with pytest.raises(ValueError):
+        two_proportion_z_test(1, 10, 2, 10, alpha=alpha)
+    with pytest.raises(ValueError):
+        mann_whitney_u_test([1.0], [2.0], alpha=alpha)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (-1, 10, 2, 10),
+        (11, 10, 2, 10),
+        (1, 10, -1, 10),
+        (1, 10, 11, 10),
+        (1, -1, 0, 10),
+        (True, 10, 0, 10),
+    ],
+)
+def test_two_proportion_rejects_invalid_counts(args: tuple[object, ...]) -> None:
+    with pytest.raises(ValueError):
+        two_proportion_z_test(*args)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("values", [[1.0, float("nan")], [1.0, float("inf")]])
+def test_mann_whitney_rejects_non_finite_values(values: list[float]) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        mann_whitney_u_test(values, [2.0])
+
+
+def test_adjust_p_values_rejects_invalid_probability() -> None:
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        adjust_p_values([0.2, float("nan")])
+
+
+def test_ab_evaluation_skips_non_numeric_and_non_finite_metric_values() -> None:
+    table = table_from_mappings([
+        {"variant": "control", "conversion": float("nan"), "revenue": "unknown"},
+        {"variant": "control", "conversion": 1, "revenue": 10.0},
+        {"variant": "treatment", "conversion": 0, "revenue": float("inf")},
+        {"variant": "treatment", "conversion": 1, "revenue": 12.0},
+    ])
+    report = evaluate_ab_experiment(
+        table,
+        group_column="variant",
+        control_group="control",
+        treatment_group="treatment",
+        proportion_metrics=("conversion",),
+        continuous_metrics=("revenue",),
+    )
+    assert report.proportion_tests[0].control_size == 1
+    assert report.proportion_tests[0].treatment_size == 2
+    assert report.continuous_tests[0].control_size == 1
+    assert report.continuous_tests[0].treatment_size == 1

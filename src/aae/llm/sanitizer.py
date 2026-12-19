@@ -1,94 +1,118 @@
-"""Allowlist sanitization and deterministic fallback summary builders."""
+"""Strict allowlist sanitization and deterministic fallback summary builders."""
 
+import math
+import re
 from collections.abc import Mapping
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 _INFO_KEYS = ("rows", "columns", "source_name")
 _COLUMN_KEYS = ("name", "dtype", "missing_count", "missing_ratio", "unique_count")
 _NUMERIC_STATS_KEYS = ("min", "max", "mean", "median", "std")
-_ISSUE_KEYS = ("code", "severity", "message", "column")
+_ISSUE_KEYS = ("code", "severity", "column")
 
 _AB_TOP_KEYS = (
-    "source_name",
-    "group_column",
-    "control_group",
-    "treatment_group",
-    "alpha",
-    "correction_method",
-    "flags",
+    "source_name", "group_column", "control_group", "treatment_group",
+    "alpha", "correction_method", "flags",
 )
 _SRM_KEYS = (
-    "status",
-    "is_borderline",
-    "is_mismatch",
-    "srm_alpha",
-    "borderline_alpha",
-    "chi_square",
-    "p_value",
-    "expected_ratio",
+    "status", "is_borderline", "is_mismatch", "srm_alpha", "borderline_alpha",
+    "chi_square", "p_value", "expected_ratio",
 )
 _SRM_GROUP_KEYS = ("group", "count", "share")
 _PROP_TEST_KEYS = (
-    "metric",
-    "control_group",
-    "treatment_group",
-    "control_size",
-    "treatment_size",
-    "control_rate",
-    "treatment_rate",
-    "absolute_diff",
-    "relative_diff",
-    "z_stat",
-    "p_value",
-    "adjusted_p_value",
-    "significant",
+    "metric", "control_group", "treatment_group", "control_size",
+    "treatment_size", "control_rate", "treatment_rate", "absolute_diff",
+    "relative_diff", "z_stat", "p_value", "adjusted_p_value", "significant",
     "flags",
 )
 _MW_TEST_KEYS = (
-    "metric",
-    "control_group",
-    "treatment_group",
-    "control_size",
-    "treatment_size",
-    "control_median",
-    "treatment_median",
-    "control_mean",
-    "treatment_mean",
-    "u_stat",
-    "z_stat",
-    "p_value",
-    "adjusted_p_value",
-    "significant",
-    "outlier_count",
-    "outlier_max",
-    "flags",
+    "metric", "control_group", "treatment_group", "control_size",
+    "treatment_size", "control_median", "treatment_median", "control_mean",
+    "treatment_mean", "u_stat", "z_stat", "p_value", "adjusted_p_value",
+    "significant", "outlier_count", "outlier_max", "flags",
 )
 _RETENTION_TOP_KEYS = ("source_name", "total_users")
 _RETENTION_WINDOW_KEYS = ("label", "cohort_size", "retained_count", "rate")
-_COHORT_KEYS = ("cohort_key", "cohort_size", "is_empty")
+_COHORT_KEYS = ("cohort_size", "is_empty")
+
+_MAX_TEXT_LENGTH = 256
+_MAX_LIST_ITEMS = 50
+_EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
+_PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d(). -]{7,}\d(?!\w)")
+_PATH_RE = re.compile(r"(?i)(?:[a-z]:[\\/][^\s]+|/(?:[^\s/]+/)+[^\s]*)")
+
+
+def _safe_text(value: str, *, source_name: bool = False) -> str:
+    """Normalize untrusted text, redact obvious identifiers, and cap its size."""
+    text = "".join(
+        " " if ord(char) < 32 or ord(char) == 127 else char
+        for char in value
+    )
+    text = " ".join(text.split())
+    if source_name:
+        # PureWindowsPath handles Windows paths even when running on POSIX.
+        text = PureWindowsPath(text).name or PurePosixPath(text).name
+    text = _EMAIL_RE.sub("[redacted-email]", text)
+    text = _PHONE_RE.sub("[redacted-phone]", text)
+    text = _PATH_RE.sub("[redacted-path]", text)
+    return text[:_MAX_TEXT_LENGTH]
+
+
+def _sanitize_value(value: Any, *, key: str = "") -> Any:
+    """Keep only bounded JSON-like scalar values and flat scalar lists."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return _safe_text(value, source_name=key == "source_name")
+    if isinstance(value, (list, tuple)):
+        result: list[Any] = []
+        for item in value[:_MAX_LIST_ITEMS]:
+            if isinstance(item, (Mapping, list, tuple)):
+                continue
+            cleaned = _sanitize_value(item)
+            if cleaned is not None or item is None:
+                result.append(cleaned)
+        return result
+    return None
 
 
 def _pick_keys(source: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
-    return {key: source[key] for key in keys if key in source}
+    result: dict[str, Any] = {}
+    for key in keys:
+        if key not in source:
+            continue
+        value = _sanitize_value(source[key], key=key)
+        if value is not None or source[key] is None:
+            result[key] = value
+    return result
 
 
 def _pick_mapping_list(
     raw_items: Any, keys: tuple[str, ...]
 ) -> list[dict[str, Any]]:
-    if not isinstance(raw_items, list):
+    if not isinstance(raw_items, (list, tuple)):
         return []
-    return [_pick_keys(item, keys) for item in raw_items if isinstance(item, Mapping)]
+    return [
+        _pick_keys(item, keys)
+        for item in raw_items[:_MAX_LIST_ITEMS]
+        if isinstance(item, Mapping)
+    ]
 
 
 def sanitize_report_payload(report: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a fresh copy keeping only allowlisted aggregate report fields."""
+    """Return a fresh copy containing bounded aggregate report fields only."""
     raw_info = report.get("info")
     info = _pick_keys(raw_info, _INFO_KEYS) if isinstance(raw_info, Mapping) else {}
 
     columns: list[dict[str, Any]] = []
     raw_columns = report.get("columns")
-    if isinstance(raw_columns, list):
-        for item in raw_columns:
+    if isinstance(raw_columns, (list, tuple)):
+        for item in raw_columns[:_MAX_LIST_ITEMS]:
             if not isinstance(item, Mapping):
                 continue
             col = _pick_keys(item, _COLUMN_KEYS)
@@ -104,13 +128,13 @@ def sanitize_report_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "info": info,
         "columns": columns,
-        "duplicate_rows": report.get("duplicate_rows", 0),
+        "duplicate_rows": _sanitize_value(report.get("duplicate_rows", 0)),
         "issues": issues,
     }
 
 
 def sanitize_ab_payload(report: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a fresh copy keeping only allowlisted aggregate A/B report fields."""
+    """Return a fresh copy containing bounded aggregate A/B report fields."""
     sanitized = _pick_keys(report, _AB_TOP_KEYS)
     raw_srm = report.get("srm")
     if isinstance(raw_srm, Mapping):
@@ -130,7 +154,7 @@ def sanitize_ab_payload(report: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def sanitize_retention_payload(report: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a fresh copy keeping only allowlisted aggregate retention fields."""
+    """Return a fresh copy containing bounded aggregate retention fields."""
     sanitized = _pick_keys(report, _RETENTION_TOP_KEYS)
     sanitized["overall_windows"] = _pick_mapping_list(
         report.get("overall_windows"), _RETENTION_WINDOW_KEYS
@@ -138,8 +162,8 @@ def sanitize_retention_payload(report: Mapping[str, Any]) -> dict[str, Any]:
 
     cohorts: list[dict[str, Any]] = []
     raw_cohorts = report.get("cohorts")
-    if isinstance(raw_cohorts, list):
-        for item in raw_cohorts:
+    if isinstance(raw_cohorts, (list, tuple)):
+        for item in raw_cohorts[:_MAX_LIST_ITEMS]:
             if not isinstance(item, Mapping):
                 continue
             cohort = _pick_keys(item, _COHORT_KEYS)
@@ -177,7 +201,8 @@ def build_deterministic_summary(sanitized_report: Mapping[str, Any]) -> str:
             column = issue.get("column")
             message = issue.get("message", "")
             target = f" [{column}]" if column else ""
-            lines.append(f"- [{severity}] {code}{target}: {message}")
+            suffix = f": {message}" if message else ""
+            lines.append(f"- [{severity}] {code}{target}{suffix}")
 
     return "\n".join(lines)
 
@@ -194,7 +219,7 @@ def _fmt_p(value: Any) -> str:
 
 
 def build_deterministic_ab_summary(sanitized_report: Mapping[str, Any]) -> str:
-    """Build a deterministic A/B summary strictly from sanitized aggregate fields."""
+    """Build a deterministic summary strictly from sanitized aggregate fields."""
     source_name = sanitized_report.get("source_name", "experiment")
     control = sanitized_report.get("control_group", "control")
     treatment = sanitized_report.get("treatment_group", "treatment")
