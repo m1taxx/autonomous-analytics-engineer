@@ -1,12 +1,20 @@
 """Thin command-line interface for Autonomous Analytics Engineer (AAE)."""
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from aae.data import profile_csv, profile_excel
-from aae.reporting import render_json, render_markdown
+from aae.llm import (
+    DEFAULT_OLLAMA_MODEL,
+    DEFAULT_OLLAMA_URL,
+    LLMGateway,
+    OllamaProvider,
+    SummaryResult,
+)
+from aae.reporting import profile_to_dict, render_json, render_markdown
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,11 +46,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sheet name or 0-based index for XLSX files (default: first sheet).",
     )
     profile_parser.add_argument(
+        "--summarize",
+        action="store_true",
+        help="Generate an AI summary using the local Ollama adapter (opt-in).",
+    )
+    profile_parser.add_argument(
+        "--ollama-url",
+        default=DEFAULT_OLLAMA_URL,
+        help="Base URL for the local Ollama daemon.",
+    )
+    profile_parser.add_argument(
+        "--model",
+        default=DEFAULT_OLLAMA_MODEL,
+        help=f"Ollama model name (default: {DEFAULT_OLLAMA_MODEL}).",
+    )
+    profile_parser.add_argument(
         "--out",
         default=None,
         help="Optional output file path. Writes to stdout when omitted.",
     )
     return parser
+
+
+def _summary_to_dict(result: SummaryResult) -> dict[str, object]:
+    return {
+        "text": result.summary,
+        "used_fallback": result.used_fallback,
+        "fallback_reason": result.fallback_reason,
+        "usage": {
+            "provider": result.usage.provider,
+            "model": result.usage.model,
+            "latency_ms": result.usage.latency_ms,
+            "input_tokens": result.usage.input_tokens,
+            "output_tokens": result.usage.output_tokens,
+            "estimated_cost_usd": result.usage.estimated_cost_usd,
+        },
+    }
+
+
+def _append_markdown_summary(markdown: str, result: SummaryResult) -> str:
+    lines = [markdown.rstrip(), "", "## AI Summary", ""]
+    if result.used_fallback:
+        reason = result.fallback_reason or "LLM unavailable."
+        lines.append(f"> *Deterministic fallback used ({reason})*")
+        lines.append("")
+    lines.append(result.summary)
+    lines.append("")
+    return "\n".join(lines)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -62,11 +112,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
 
-        output = (
-            render_json(profile)
-            if args.output_format == "json"
-            else render_markdown(profile)
-        )
+        if args.summarize:
+            provider = OllamaProvider(model=args.model, base_url=args.ollama_url)
+            summary_result = LLMGateway(provider).generate_summary(
+                profile_to_dict(profile)
+            )
+            if args.output_format == "json":
+                payload = profile_to_dict(profile)
+                payload["summary"] = _summary_to_dict(summary_result)
+                output = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+            else:
+                output = _append_markdown_summary(
+                    render_markdown(profile), summary_result
+                )
+        else:
+            output = (
+                render_json(profile)
+                if args.output_format == "json"
+                else render_markdown(profile)
+            )
 
         if args.out is not None:
             out_path = Path(args.out)
