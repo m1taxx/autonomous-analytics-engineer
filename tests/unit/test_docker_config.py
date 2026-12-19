@@ -67,18 +67,32 @@ def test_docker_compose_security_and_limits() -> None:
 
 def test_ci_includes_docker_amd64_and_arm64_jobs() -> None:
     data = yaml.safe_load(_read_text(".github/workflows/ci.yml"))
+    assert data["concurrency"]["cancel-in-progress"] is True
+
     jobs = data["jobs"]
     assert "docker" in jobs
     assert "docker-arm64" in jobs
 
-    docker_steps = "\n".join(
-        str(step.get("run", "")) for step in jobs["docker"]["steps"]
-    )
-    assert "docker build -t aae:ci ." in docker_steps
-    assert "/health" in docker_steps
-    assert "/api/v1/profile" in docker_steps
-
-    arm64_steps = jobs["docker-arm64"]["steps"]
+    docker_steps = jobs["docker"]["steps"]
+    docker_run = "\n".join(str(step.get("run", "")) for step in docker_steps)
     assert any(
-        step.get("with", {}).get("platforms") == "linux/arm64" for step in arm64_steps
+        step.get("uses", "").startswith("docker/build-push-action@")
+        and step.get("with", {}).get("tags") == "aae:ci"
+        and step.get("with", {}).get("load") is True
+        and "type=gha" in str(step.get("with", {}).get("cache-from", ""))
+        for step in docker_steps
+    )
+    assert "/health" in docker_run
+    assert "/api/v1/profile" in docker_run
+
+    arm64 = jobs["docker-arm64"]
+    assert arm64["runs-on"] == "ubuntu-24.04-arm"
+    arm64_steps = arm64["steps"]
+    assert not any(
+        "setup-qemu-action" in str(step.get("uses", "")) for step in arm64_steps
+    )
+    assert any(
+        step.get("with", {}).get("platforms") == "linux/arm64"
+        and "type=gha" in str(step.get("with", {}).get("cache-from", ""))
+        for step in arm64_steps
     )
