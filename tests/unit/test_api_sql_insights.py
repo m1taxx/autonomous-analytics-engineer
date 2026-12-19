@@ -131,3 +131,34 @@ def test_api_summarize_uses_deterministic_fallback_when_ollama_disabled(
     assert "summary" in body
     assert body["summary"]["used_fallback"] is True
     assert body["summary"]["text"]
+
+
+def test_sql_api_returns_client_error_for_invalid_queries(tmp_path: Path) -> None:
+    db_path = _create_db(tmp_path / "private.db")
+    client = TestClient(create_app(allowed_dbs={"demo": db_path}))
+
+    for query in ("SELECT * FROM missing_table", "SELECT FROM"):
+        response = client.post(
+            "/api/v1/sql", json={"db_alias": "demo", "query": query}
+        )
+        assert response.status_code == 400
+        assert str(db_path) not in response.text
+
+    db_path.unlink()
+    response = client.post(
+        "/api/v1/sql", json={"db_alias": "demo", "query": "SELECT 1"}
+    )
+    assert response.status_code == 400
+    assert "private.db" not in response.text
+
+
+def test_sql_api_serializes_blob_and_nonfinite_cells(tmp_path: Path) -> None:
+    db_path = _create_db(tmp_path / "analytics.db")
+    client = TestClient(create_app(allowed_dbs={"demo": db_path}))
+
+    response = client.post(
+        "/api/v1/sql",
+        json={"db_alias": "demo", "query": "SELECT X'FF00', 1e999, 42, NULL"},
+    )
+    assert response.status_code == 200
+    assert response.json()["rows"] == [["0xff00", None, 42, None]]
