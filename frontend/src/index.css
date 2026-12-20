@@ -42,10 +42,19 @@
 
 .aae-shell { background: var(--aae-bg); }
 .dark .aae-shell {
-  background: radial-gradient(ellipse 620px 380px at 19% 0%, rgb(104 76 170 / .16), transparent 75%), radial-gradient(ellipse 420px 310px at 96% 13%, rgb(83 75 142 / .09), transparent 85%), var(--aae-bg);
+  /* Localized optical light: brighter at the upper sidebar/content seam,
+     fading into neutral graphite before the lower report area. */
+  background:
+    radial-gradient(ellipse 310px 240px at clamp(180px, 23vw, 420px) 108px, rgb(181 154 249 / .22), rgb(126 92 215 / .10) 48%, transparent 94%),
+    radial-gradient(ellipse 560px 440px at clamp(160px, 20vw, 380px) 168px, rgb(100 65 186 / .43), rgb(85 54 159 / .24) 40%, transparent 91%),
+    radial-gradient(ellipse 420px 310px at 96% 13%, rgb(83 75 142 / .09), transparent 85%),
+    var(--aae-bg);
 }
 .aae-sidebar > div { position: sticky; top: 0; height: 100vh; height: 100dvh; }
 .aae-sidebar { background: color-mix(in srgb, var(--aae-bg) 90%, transparent); }
+.dark .aae-sidebar {
+  background: linear-gradient(90deg, var(--aae-bg) 4%, rgb(16 17 19 / .91) 48%, rgb(16 17 19 / .58) 100%);
+}
 .aae-brand { display: flex; align-items: center; gap: 12px; }
 .aae-wordmark { font-family: Georgia, serif; font-size: 35px; font-style: italic; line-height: 1; letter-spacing: -2px; }
 .aae-brand-name { border-left: 1px solid var(--aae-border); padding-left: 10px; font-size: 9px; line-height: 1.45; text-transform: uppercase; letter-spacing: .09em; }
@@ -242,7 +251,7 @@ button.aae-glass, label.aae-glass, .aae-glass-action { border-radius: 12px; min-
 .dark .aae-glass::before,
 .dark .aae-nav-item:is(.aae-nav-active, :hover)::before,
 .dark .aae-glass-action::before {
-  background: radial-gradient(ellipse 620px 380px at 19% 0%, rgb(136 103 215 / .26), transparent 75%) fixed;
+  background: radial-gradient(ellipse 560px 440px at clamp(160px, 20vw, 380px) 168px, rgb(136 103 215 / .36), transparent 91%) fixed;
 }
 .dark .aae-glass.aae-dataset {
   background: linear-gradient(90deg, #1c1d20 13%, rgb(28 29 32 / .97) 37%, rgb(28 29 32 / .58) 71%, rgb(16 17 19 / .27)), url("./assets/graphite-glass.webp") right 48% / cover no-repeat;
@@ -266,6 +275,11 @@ button.aae-glass, label.aae-glass, .aae-glass-action { border-radius: 12px; min-
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .035);
 }
 @media (max-width: 640px) {
+  .dark .aae-shell {
+    background:
+      radial-gradient(ellipse 310px 280px at 8% 60px, rgb(116 79 207 / .31), transparent 91%),
+      var(--aae-bg);
+  }
   .dark .aae-glass.aae-dataset {
     background: linear-gradient(90deg, #1c1d20 14%, rgb(28 29 32 / .96) 47%, rgb(28 29 32 / .70)), url("./assets/graphite-glass.webp") right center / cover no-repeat;
   }
