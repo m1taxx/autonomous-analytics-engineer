@@ -50,6 +50,7 @@ class AgentState(TypedDict, total=False):
     param_errors: list[str]
     plan_mode: str
     plan_error: str | None
+    llm_unavailable: bool
     payload: dict[str, Any]
     executed_tools: list[str]
     tool_records: list[ToolExecutionRecord]
@@ -258,7 +259,7 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
                 }
                 or None,
                 prior_errors=state.get("param_errors") or None,
-                timeout_s=min(30.0, max(1.0, limits.timeout_s - elapsed)),
+                timeout_s=min(limits.llm_timeout_s, limits.timeout_s - elapsed),
             )
             if planned is not None:
                 return {
@@ -266,6 +267,17 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
                     "planned_raw": planned,
                     "plan_mode": "llm_planner",
                     "plan_error": None,
+                }
+            # Provider/transport failures are not fixable by prompting again.
+            if err and err.startswith("LLM planner error ("):
+                return {
+                    "iteration": iteration,
+                    "planned_raw": _deterministic_plan(
+                        state["message"], history_msgs, warehouse_tables
+                    ),
+                    "plan_mode": "deterministic_fallback",
+                    "plan_error": _safe_text(err),
+                    "llm_unavailable": True,
                 }
             if state.get("retries", 0) < limits.max_plan_retries:
                 return {
@@ -324,7 +336,13 @@ def _param_validator_node(state: AgentState) -> dict[str, Any]:
 def _after_param_validation(state: AgentState) -> str:
     limits = state["limits"]
     errors = state.get("param_errors") or []
-    if errors and state.get("retries", 0) < limits.max_plan_retries:
+    if (
+        errors
+        and not state.get("llm_unavailable")
+        and state.get("retries", 0) < limits.max_plan_retries
+        and state.get("iteration", 0) < limits.max_iterations
+        and time.monotonic() - state["started_at"] < limits.timeout_s
+    ):
         return "retry"
     return "execute"
 
@@ -441,11 +459,22 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
     final_text = resolved_text
 
     factory = state.get("llm_provider_factory")
-    if state.get("use_llm") and factory is not None:
+    limits = state["limits"]
+    remaining = limits.timeout_s - (time.monotonic() - state["started_at"])
+    if state.get("use_llm") and remaining <= 0:
+        fallback_reason = "Agent time budget exhausted before interpretation."
+    if (
+        state.get("use_llm")
+        and factory is not None
+        and not state.get("llm_unavailable")
+        and remaining > 0
+    ):
         provider = factory()
         if not isinstance(provider, DisabledProvider):
             gateway = LLMGateway(provider)
-            summary_result = gateway.generate_autonomous_summary(payload)
+            summary_result = gateway.generate_autonomous_summary(
+                payload, timeout_s=min(limits.llm_timeout_s, remaining)
+            )
             if not summary_result.used_fallback:
                 ai_text, ai_ref_check = validate_synthesized_text(
                     summary_result.summary, store
@@ -481,7 +510,7 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
                         "model": summary_result.usage.model,
                     }
             else:
-                fallback_reason = summary_result.fallback_reason
+                fallback_reason = _safe_text(summary_result.fallback_reason or "Provider failed.")
             provider_name = summary_result.usage.provider
             model_name = summary_result.usage.model
 
@@ -595,6 +624,7 @@ def run_agent_turn(
         "rows": payload.get("rows", 0),
         "columns": payload.get("columns", 0),
         "plan_mode": final.get("plan_mode", "deterministic"),
+        "elapsed_ms": round((time.monotonic() - initial["started_at"]) * 1000),
         "iterations": final.get("iteration", 1),
         "retries": final.get("retries", 0),
         "tool_calls_used": final.get("tool_calls_used", len(records)),
@@ -645,7 +675,22 @@ def stream_agent_live(
     provider = "deterministic"
     model = "aae-agent-v1"
     emitted_checks = 0
+    started_at = initial["started_at"]
+    phase_started = started_at
 
+    def phase(name: str) -> str:
+        nonlocal phase_started
+        now = time.monotonic()
+        event = _sse("phase", {
+            "stage": name,
+            "elapsed_ms": round((now - started_at) * 1000),
+            "previous_stage_ms": round((now - phase_started) * 1000),
+        })
+        phase_started = now
+        return event
+
+    p: dict[str, Any] = {}
+    yield phase("planning")
     for update in _AGENT_GRAPH.stream(initial, stream_mode="updates"):
         if "planner" in update:
             p = update["planner"]
@@ -658,8 +703,17 @@ def stream_agent_live(
                     "tool_calls_used": tool_calls_used,
                 },
             )
+        if "param_validator" in update:
+            if not update["param_validator"].get("param_errors") or (
+                retries >= initial["limits"].max_plan_retries
+                or p.get("llm_unavailable")
+                or p.get("iteration", 0) >= initial["limits"].max_iterations
+                or time.monotonic() - started_at >= initial["limits"].timeout_s
+            ):
+                yield phase("executing_tools")
         if "retry" in update:
             retries = update["retry"].get("retries", retries)
+            yield phase("planning")
         if "tool_executor" in update:
             ex = update["tool_executor"]
             payload = ex.get("payload") or {}
@@ -673,6 +727,7 @@ def stream_agent_live(
             store: EvidenceStore | None = ex.get("evidence_store")
             if store is not None and store.all():
                 yield _sse("evidence", {"items": store.to_list()})
+            yield phase("validating")
         if "result_validator" in update:
             rv = update["result_validator"]
             validation_ok = bool(rv.get("validation_ok", True))
@@ -680,6 +735,7 @@ def stream_agent_live(
             for check in checks:
                 yield _sse("validation", check.to_dict())
             emitted_checks = len(checks)
+            yield phase("interpreting")
         if "synthesizer" in update:
             syn = update["synthesizer"]
             used_fallback = bool(syn.get("used_fallback", True))
@@ -689,6 +745,7 @@ def stream_agent_live(
             all_checks = syn.get("validation_checks") or []
             for check in all_checks[emitted_checks:]:
                 yield _sse("validation", check.to_dict())
+            yield phase("responding")
             text = str(syn.get("reply", ""))
             words = text.split(" ")
             chunk_size = 6
@@ -709,6 +766,7 @@ def stream_agent_live(
             "fallback_reason": fallback_reason,
             "provider": provider,
             "model": model,
+            "elapsed_ms": round((time.monotonic() - started_at) * 1000),
         },
     )
 
