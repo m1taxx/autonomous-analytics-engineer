@@ -52,7 +52,7 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
       hoverlabel: { bgcolor: dark ? "#27282d" : "#fffdfc", bordercolor: gridColor, font: { color: textColor, size: 12 } },
       font: {
         color: textColor,
-        family: "Inter, ui-sans-serif, system-ui, sans-serif",
+        family: "Manrope, ui-sans-serif, system-ui, sans-serif",
       },
       xaxis: {
         ...(baseLayout.xaxis as Record<string, unknown> | undefined),

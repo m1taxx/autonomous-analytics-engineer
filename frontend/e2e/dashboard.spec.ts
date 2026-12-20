@@ -147,6 +147,17 @@ test.describe("AAE Web Dashboard E2E", () => {
     await page.goto("/");
 
     await expect(page.getByText("API v0.3.0b0")).toBeVisible();
+    const loaded = await page.evaluate(async () => {
+      const faces = await Promise.all([400, 550, 700].map(
+        (weight) => document.fonts.load(`${weight} 38px Manrope`),
+      ));
+      await document.fonts.ready;
+      return faces.every((group) => group.length > 0 && group.every((face) => face.status === "loaded"));
+    });
+    expect(loaded).toBe(true);
+    await expect(page.locator(".aae-page-title")).toHaveCSS("font-family", /Manrope/);
+    await expect(page.locator(".aae-wordmark")).toHaveCSS("font-family", /Georgia/);
+    await expect(page.locator("#root")).toHaveCSS("font-family", /Manrope/);
     await expect(
       page.getByRole("heading", { name: "Dataset Profile" }),
     ).toBeVisible();
