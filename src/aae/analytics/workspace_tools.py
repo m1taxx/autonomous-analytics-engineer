@@ -234,7 +234,9 @@ def compute_correlation_matrix(
         else [
             c
             for c in table.columns
-            if sum(1 for r in _iter_rows(table) if _to_float(r[indexes[c]]) is not None) >= 2
+            if sum(
+                1 for r in _iter_rows(table) if _to_float(r[indexes[c]]) is not None
+            ) >= 2
         ]
     )
     matrix: dict[str, dict[str, float | None]] = {}
