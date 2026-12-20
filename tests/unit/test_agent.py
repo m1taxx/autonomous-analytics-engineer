@@ -325,7 +325,8 @@ def test_group_retention_followup_preserves_comparison() -> None:
         history=[{"role": "user", "content": "Compare retention by group."}],
     )
     assert "highest retention" in result["reply"]
-    assert "Descriptive comparison" in result["reply"]
+    assert "Matching windows were tested above" in result["reply"]
+    assert "Do not declare a winner" in result["reply"]
 
 
 @pytest.mark.parametrize("raw", [
@@ -370,7 +371,7 @@ def test_short_russian_followups_keep_group_context() -> None:
             llm_provider_factory=lambda: provider,
         )
         assert result["validation_ok"]
-        assert [t["tool"] for t in result["tools"]] == ["profile", "retention"]
+        assert [t["tool"] for t in result["tools"]] == ["profile", "retention", "ab"]
         assert "Рекомендация" in result["reply"]
         assert "control" in result["reply"]
         history.extend([
@@ -417,3 +418,39 @@ def test_unexpected_stream_failure_has_structured_error(
     assert "agent_stream_failed" in events
     assert "private internal error" not in events
     assert "event: done" not in events
+
+
+def test_recommendation_uses_adjusted_retention_evidence() -> None:
+    rows = [
+        {
+            "userid": i,
+            "version": "gate_30" if i < 200 else "gate_40",
+            "retention_1": int(i % 2 == 0),
+            "retention_7": int(i % 10 < (6 if i < 200 else 3)),
+            "is_extreme_outlier": int(i == 5),
+            "sum_gamerounds": i % 100,
+        }
+        for i in range(400)
+    ]
+    result = run_agent_turn(
+        table_from_mappings(rows),
+        "Что посоветуешь выбрать?",
+        history=[{"role": "user", "content": "Какая группа лучше по retention?"}],
+    )
+    assert result["validation_ok"]
+    assert "Предварительно **gate_30** по D7" in result["reply"]
+    assert "-30.00 pp" in result["reply"]
+    assert "значимость требует отдельного теста" not in result["reply"]
+    assert "is_extreme_outlier" not in result["reply"]
+    evidence = {e["id"]: e for e in result["evidence"]}
+    assert evidence["ev_ret_ab_matched"]["value"] == "D1, D7"
+    assert evidence["ev_ab_prop_1_status"]["value"] == "significant"
+    assert evidence["ev_ab_prop_0_status"]["value"] == "not_significant"
+
+
+def test_percentage_points_are_not_percent_or_plain_units() -> None:
+    store = EvidenceStore()
+    store.add("ev_diff", "Difference", -0.0082, "ab", display="-0.82 pp")
+    assert verify_numeric_claims("-0.82 pp", store)[0] == []
+    assert verify_numeric_claims("-0.82%", store)[0] == ["-0.82%"]
+    assert verify_numeric_claims("+0.82 pp", store)[0] == ["+0.82 pp"]

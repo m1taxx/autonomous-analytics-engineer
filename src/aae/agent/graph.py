@@ -21,6 +21,7 @@ from aae.agent.models import (
     ValidationCheck,
 )
 from aae.agent.planner import plan_with_llm
+from aae.agent.reasoning import matching_retention_tests, recommendation, test_status
 from aae.agent.tools import validate_tool_call
 from aae.agent.validator import (
     validate_agent_results,
@@ -124,6 +125,8 @@ def _build_evidence_reply(
     question: str,
     executed_tools: list[str],
     payload: dict[str, Any],
+    *,
+    valid: bool = True,
 ) -> str:
     ru = _is_cyrillic(question)
     parts: list[str] = []
@@ -151,22 +154,69 @@ def _build_evidence_reply(
                 "**A/B test**: SRM status is **[[ev_ab_srm_status]]** "
                 "(p = [[ev_ab_srm_p]])."
             )
+        parts.append(
+            "Группы: [[ev_ab_control_name]] (control) и "
+            "[[ev_ab_treatment_name]] (treatment). Поправка Holm; "
+            "α = [[ev_ab_alpha]]. SRM предполагает равное распределение."
+            if ru else "Groups: [[ev_ab_control_name]] (control) and "
+            "[[ev_ab_treatment_name]] (treatment). Holm correction; "
+            "alpha = [[ev_ab_alpha]]. SRM assumes equal allocation."
+        )
+        if (ab.get("srm") or {}).get("status") != "ok":
+            parts.append(
+                "Проверьте распределение и рандомизацию перед выводами."
+                if ru else "Verify allocation and randomization before conclusions."
+            )
+        status_text = {
+            "significant": "значимо" if ru else "significant",
+            "not_significant": "не значимо" if ru else "not significant",
+            "insufficient": "недостаточно данных" if ru else "insufficient data",
+        }
         for idx, prop in enumerate(ab.get("proportion_tests") or []):
+            status = status_text[
+                test_status(prop, ab.get("alpha"), proportion=True)
+                if valid else "insufficient"
+            ]
             metric = prop.get("metric")
             if ru:
                 parts.append(
                     f"Метрика **{metric}**: control **[[ev_ab_prop_{idx}_control]]** "
                     f"vs treatment **[[ev_ab_prop_{idx}_treatment]]** "
                     f"(разница **[[ev_ab_prop_{idx}_diff]]**, "
-                    f"adj. p = [[ev_ab_prop_{idx}_p]])."
+                    f"adj. p = [[ev_ab_prop_{idx}_p]]; {status})."
                 )
             else:
                 parts.append(
                     f"Metric **{metric}**: control **[[ev_ab_prop_{idx}_control]]** "
                     f"vs treatment **[[ev_ab_prop_{idx}_treatment]]** "
                     f"(diff **[[ev_ab_prop_{idx}_diff]]**, "
-                    f"adj. p = [[ev_ab_prop_{idx}_p]])."
+                    f"adj. p = [[ev_ab_prop_{idx}_p]]; {status})."
                 )
+
+        for idx, test in enumerate(ab.get("continuous_tests") or []):
+            status = status_text[
+                test_status(test, ab.get("alpha"), proportion=False)
+                if valid else "insufficient"
+            ]
+            parts.append(
+                f"**{test['metric']}** (Mann–Whitney U): "
+                f"median [[ev_ab_cont_{idx}_control]] vs "
+                f"[[ev_ab_cont_{idx}_treatment]]; "
+                f"adj. p = [[ev_ab_cont_{idx}_p]]; {status}."
+            )
+        if payload.get("ab_excluded_columns"):
+            parts.append(
+                "Автовыбор исключил идентификаторы, технические или "
+                "нецелевые метрики; набор проверок влияет на поправку Holm."
+                if ru else "Automatic selection excluded ID, technical or "
+                "out-of-scope metrics; the test family affects Holm correction."
+            )
+
+    elif "ab" in executed_tools:
+        parts.append(
+            "A/B-тест не выполнен: нет подходящих групп или метрик."
+            if ru else "A/B test unavailable: suitable groups or metrics are missing."
+        )
 
     ret = payload.get("retention_report")
     if ret and "retention" in executed_tools:
@@ -231,20 +281,27 @@ def _build_evidence_reply(
                             f"{label}: лучший retention — {names}." if ru else
                             f"{label}: highest retention — {names}."
                         )
-                if _choice_followup(question) and wins:
-                    parts.append(
-                        "**Рекомендация:** если цель — удержание, предпочтение группе "
-                        "с более высоким наблюдаемым retention; перед внедрением "
-                        "проверьте SRM и статистическую значимость." if ru else
-                        "**Recommendation:** if retention is the goal, prefer the "
-                        "group with higher observed retention; check SRM and "
-                        "statistical significance before rolling out the change."
-                    )
-                parts.append(
-                    "Сравнение описательное; значимость требует отдельного теста."
-                    if ru else
-                    "Descriptive comparison; statistical significance needs a test."
+                matched = (
+                    matching_retention_tests(payload) if "ab" in executed_tools else {}
                 )
+                if matched:
+                    parts.append(
+                        "Значимость для сопоставимых окон проверена выше "
+                        "(с поправкой Holm); остальные окна остаются описательными."
+                        if ru else "Matching windows were tested above with Holm "
+                        "correction; other windows remain descriptive."
+                    )
+                else:
+                    parts.append(
+                        "Сравнение описательное; значимость требует отдельного теста."
+                        if ru else
+                        "Descriptive comparison; statistical significance needs a test."
+                    )
+                if _choice_followup(question):
+                    parts.append(recommendation(
+                        payload, payload.get("retention_target", question), ru=ru,
+                        valid=valid and "ab" in executed_tools,
+                    ))
 
     elif payload.get("compare_retention_groups"):
         parts.append(
@@ -394,7 +451,7 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
             and selected <= {"profile", "retention", "ab"})
     ):
         planned = [{"tool": "retention", "params": {}}]
-        if significance:
+        if significance or _choice_followup(state["message"]):
             planned.append({"tool": "ab", "params": {}})
         return {
             "iteration": iteration,
@@ -520,9 +577,21 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
     if not any(c.tool == "profile" for c in calls):
         calls = [PlannedToolCall(tool="profile", params={}), *calls]
 
-    compare_retention = _retention_group_question(
-        state["message"], normalize_history(state.get("history"))
-    )
+    history_msgs = normalize_history(state.get("history"))
+    compare_retention = _retention_group_question(state["message"], history_msgs)
+    retention_target = state["message"]
+    if compare_retention and _choice_followup(retention_target):
+        day_pattern = r"\b(?:d|day\s*|retention_?)(\d+)\b"
+        if not re.search(day_pattern, retention_target, re.I):
+            for previous in reversed(history_msgs):
+                if (
+                    previous.role == "user"
+                    and _retention_group_question(previous.content)
+                ):
+                    match = re.search(day_pattern, previous.content, re.I)
+                    if match:
+                        retention_target = f"D{match.group(1)}"
+                    break
     if compare_retention and not any(c.tool == "retention" for c in calls):
         calls = [calls[0], PlannedToolCall(tool="retention", params={}), *calls[1:]]
     bounded = calls[: limits.max_tool_calls]
@@ -530,6 +599,7 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
     warehouse_tables = state.get("warehouse_tables") or {}
     ctx: dict[str, Any] = {
         "source_name": table.source_name,
+        "question": state["message"],
         "warehouse_tables": warehouse_tables,
         "compare_retention_groups": compare_retention,
         "prefer_retention_cohort": bool(
@@ -588,6 +658,10 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
         "ab_report": ctx.get("ab_report"),
         "retention_report": ctx.get("retention_report"),
         "compare_retention_groups": compare_retention,
+        "retention_group_column": ctx.get("retention_group_column"),
+        "retention_flag_columns": ctx.get("retention_flag_columns", {}),
+        "retention_target": retention_target,
+        "ab_excluded_columns": ctx.get("ab_excluded_columns", []),
         "workspace_results": ctx.get("workspace_results", {}),
         "execution_notes": [r.summary for r in records],
     }
@@ -633,7 +707,10 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
     payload = state.get("payload") or {}
     executed_tools = state.get("executed_tools") or []
 
-    template_text = _build_evidence_reply(state["message"], executed_tools, payload)
+    template_text = _build_evidence_reply(
+        state["message"], executed_tools, payload,
+        valid=bool(state.get("validation_ok")),
+    )
     failed_tools = [
         record.tool for record in state.get("tool_records") or []
         if record.status != "ok"
@@ -662,9 +739,15 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
     # A cohort winner is a deterministic comparison, not an LLM task.
     # Numeric membership alone cannot verify the direction of a comparison.
     group_comparison = bool(payload.get("compare_retention_groups"))
-    if group_comparison:
+    grounded_experiment = "ab" in executed_tools
+    if grounded_experiment and not group_comparison and not state.get("plan_error"):
+        fallback_reason = "Experiment interpretation calculated from tool evidence."
+    if group_comparison and not state.get("plan_error"):
         fallback_reason = "Group comparison calculated directly from tool evidence."
-    if state.get("use_llm") and remaining <= 0 and not group_comparison:
+    if (
+        state.get("use_llm") and remaining <= 0 and not group_comparison
+        and not state.get("plan_error")
+    ):
         fallback_reason = "Agent time budget exhausted before interpretation."
     if (
         state.get("use_llm")
@@ -672,6 +755,8 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
         and not state.get("llm_unavailable")
         and remaining > 0
         and not group_comparison
+        and not grounded_experiment
+        and state.get("validation_ok")
         and not failed_tools
     ):
         provider = factory()

@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from aae.agent.models import EvidenceRef
+from aae.agent.reasoning import finite, matching_retention_tests, test_status
 
 _EVIDENCE_REF_RE = re.compile(r"\[\[(ev_[a-zA-Z0-9_]+)\]\]")
 
@@ -106,6 +107,11 @@ def populate_evidence_from_payload(
             "ab",
             digits=4,
         )
+        store.add("ev_ab_control_name", "Control group", ab.get("control_group"), "ab")
+        store.add(
+            "ev_ab_treatment_name", "Treatment group", ab.get("treatment_group"), "ab"
+        )
+        store.add("ev_ab_alpha", "Alpha", ab.get("alpha"), "ab", digits=4)
         for idx, prop in enumerate(ab.get("proportion_tests") or []):
             metric = str(prop.get("metric", f"m{idx}"))
             store.add(
@@ -124,20 +130,46 @@ def populate_evidence_from_payload(
             )
             store.add(
                 f"ev_ab_prop_{idx}_diff",
-                f"{metric} absolute diff",
+                f"{metric} absolute diff (pp, treatment minus control)",
                 prop.get("absolute_diff"),
                 "ab",
-                percent=True,
+                display=(
+                    f"{prop['absolute_diff'] * 100:.2f} pp"
+                    if finite(prop.get("absolute_diff")) else "n/a"
+                ),
             )
             store.add(
                 f"ev_ab_prop_{idx}_p",
                 f"{metric} adjusted p-value",
-                prop.get("adjusted_p_value")
-                if prop.get("adjusted_p_value") is not None
-                else prop.get("p_value"),
+                prop.get("adjusted_p_value"),
                 "ab",
                 digits=4,
             )
+
+            store.add(
+                f"ev_ab_prop_{idx}_status", f"{metric} inference status",
+                test_status(prop, ab.get("alpha"), proportion=True), "ab",
+            )
+        for idx, test in enumerate(ab.get("continuous_tests") or []):
+            metric = str(test.get("metric", f"m{idx}"))
+            for side in ("control", "treatment"):
+                store.add(
+                    f"ev_ab_cont_{idx}_{side}", f"{metric} {side} median",
+                    test.get(f"{side}_median"), "ab", digits=4,
+                )
+            store.add(
+                f"ev_ab_cont_{idx}_p", f"{metric} adjusted p-value",
+                test.get("adjusted_p_value"), "ab", digits=4,
+            )
+            store.add(
+                f"ev_ab_cont_{idx}_status", f"{metric} inference status",
+                test_status(test, ab.get("alpha"), proportion=False), "ab",
+            )
+        matched = matching_retention_tests(payload)
+        store.add(
+            "ev_ret_ab_matched", "Matched retention windows",
+            ", ".join(matched), "ab",
+        )
 
     ret = payload.get("retention_report")
     if ret and "retention" in executed_tools:

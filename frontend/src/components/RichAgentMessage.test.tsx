@@ -71,6 +71,15 @@ describe("Rich analytical response", () => {
     expect(screen.queryByRole("button", { name: "Export Markdown" })).not.toBeInTheDocument();
   });
 
+  it("does not request another test when retention windows were matched", () => {
+    const combined = [...evidence, {
+      ...ref("ev_ret_ab_matched", "Matched retention windows", "D1, D7"), source: "ab",
+    }];
+    render(<RichAgentMessage message={{ ...message, evidence: combined }} dark active={false}/>);
+    expect(screen.getByText(/A\/B tests below cover D1, D7/)).toBeInTheDocument();
+    expect(screen.queryByText(/requires a separate test/)).not.toBeInTheDocument();
+  });
+
   it("labels model prose separately from numerical validation", () => {
     render(<RichAgentMessage message={{ ...message, evidence: [], content: "Result.\n**AI Interpretation:**\nUnverified meaning. [[ev_id,ev_x]]" }} dark active={false}/>);
     expect(screen.getByText("Meaning not independently verified")).toBeInTheDocument();

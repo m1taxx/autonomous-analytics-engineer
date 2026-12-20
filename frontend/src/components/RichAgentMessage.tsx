@@ -67,7 +67,7 @@ function MessageText({ content }: { content: string }) {
   </div>;
 }
 
-function RetentionReport({ comparison }: { comparison: ReturnType<typeof retentionComparison> }) {
+function RetentionReport({ comparison, matched }: { comparison: ReturnType<typeof retentionComparison>; matched: string }) {
   const { groups, windows, winners } = comparison;
   const common = winners[0]?.length === 1 && winners.every((names) => names.length === 1 && names[0] === winners[0][0])
     ? winners[0][0] : null;
@@ -109,7 +109,7 @@ function RetentionReport({ comparison }: { comparison: ReturnType<typeof retenti
         </tr>)}</tbody>
       </table>
     </div>
-    <p className="aae-rich-note">Descriptive comparison only. Statistical significance requires a separate test.</p>
+    <p className="aae-rich-note">{matched ? `A/B tests below cover ${matched}. Other windows are descriptive.` : "Descriptive comparison only. Statistical significance requires a separate test."}</p>
   </section>;
 }
 
@@ -121,7 +121,7 @@ function AbReport({ evidence }: { evidence: AgentEvidenceRef[] }) {
     const treatment = refs.get(match[1] + "_treatment");
     if (!validRate(treatment?.value)) return [];
     return [{ metric: ref.label.replace(/ control rate$/, ""), control: ref.value,
-      treatment: treatment.value, p: refs.get(match[1] + "_p")?.display ?? "—" }];
+      treatment: treatment.value, p: refs.get(match[1] + "_p")?.display ?? "—", status: refs.get(match[1] + "_status")?.display }];
   });
   if (!rows.length) return null;
   return <section className="aae-rich-report" aria-label="A/B comparison">
@@ -138,11 +138,11 @@ function AbReport({ evidence }: { evidence: AgentEvidenceRef[] }) {
       <div className="aae-rich-scale"><span>0%</span><span>50%</span><span>100%</span></div>
     </div>}
     <div className="aae-rich-table-wrap"><table className="aae-rich-table">
-      <thead><tr><th>Metric</th><th>Control</th><th>Treatment</th><th>Diff (pp)</th><th>p-value*</th></tr></thead>
+      <thead><tr><th>Metric</th><th>Control</th><th>Treatment</th><th>Diff (pp)</th><th>Adjusted p</th><th>Inference</th></tr></thead>
       <tbody>{rows.map((row, i) => <tr key={i}><th scope="row">{row.metric}</th><td>{percent(row.control)}</td>
-        <td>{percent(row.treatment)}</td><td>{((row.treatment - row.control) * 100).toFixed(2)}</td><td>{row.p}</td></tr>)}</tbody>
+        <td>{percent(row.treatment)}</td><td>{((row.treatment - row.control) * 100).toFixed(2)}</td><td>{row.p}</td><td>{row.status?.replaceAll("_", " ") ?? "—"}</td></tr>)}</tbody>
     </table></div>
-    <p className="aae-rich-note">*Adjusted p-value when available. SRM: {refs.get("ev_ab_srm_status")?.display ?? "not available"}.</p>
+    <p className="aae-rich-note">Holm-adjusted p-values. SRM: {refs.get("ev_ab_srm_status")?.display ?? "not available"}.</p>
   </section>;
 }
 
@@ -183,11 +183,11 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
         </span>;
       })}
     </div>}
-    {hasRetention && <RetentionReport comparison={comparison}/>}
+    {rich && recommendation && <MessageText content={recommendation}/>}
+    {hasRetention && <RetentionReport comparison={comparison} matched={evidence.find((ref) => ref.id === "ev_ret_ab_matched")?.display ?? ""}/> }
     {rich && <AbReport evidence={evidence}/>}
-    {onlyRetention && recommendation && <MessageText content={recommendation}/>}
     {message.content && (onlyRetention ? <details className="aae-rich-details"><summary>Full analytical response <ChevronDown size={14}/></summary><MessageText content={message.content}/></details>
-      : <MessageText content={message.content}/>)}
+      : <MessageText content={rich && recommendation ? message.content.replace(recommendation, "") : message.content}/>)}
     {rich && (message.charts ?? []).map((chart) => <details key={chart.id} className="aae-rich-details" open={!hasRetention}>
       <summary>{chart.title}<ChevronDown size={14}/></summary><PlotlyChart figure={chart.figure} dark={dark} height={280}/>
     </details>)}

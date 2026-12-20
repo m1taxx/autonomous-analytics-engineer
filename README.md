@@ -297,3 +297,23 @@ positional AnalyticsTable rows; a failed tool is reported as incomplete validati
 instead of interrupting the stream. Unexpected stream errors have a generic error
 event; detailed tracebacks remain in server logs. Interrupted replies show a retry
 control for the latest question and are excluded from subsequent assistant history.
+
+
+### Agent experiment interpretation
+
+Retention recommendations run a targeted A/B analysis of detected binary retention
+flags, using Holm-adjusted p-values and the assumed equal allocation. A recommendation
+requires matching group columns, cohort names, denominators and rates, adequate
+sample counts for the normal approximation, and valid tool results. The requested
+retention horizon is preferred (otherwise the longest detected window); contradictory
+significant windows require an explicit priority. SRM mismatch blocks a recommendation;
+borderline SRM and even a passed SRM check still require reviewing randomization and
+practical importance. General A/B auto-selection excludes obvious identifiers and
+diagnostic flags unless explicitly requested. This is a naming heuristic, not a metric
+catalog. The selected test family affects adjusted p-values.
+
+A/B interpretations use deterministic evidence rather than free-form model claims.
+Rates are percentages, differences are percentage points (treatment minus control),
+and unavailable adjusted p-values are not replaced with raw p-values. Unrelated LLM
+interpretations are still unverified for meaning; general semantic verification is
+not guaranteed.
