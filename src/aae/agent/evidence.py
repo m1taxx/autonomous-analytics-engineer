@@ -47,6 +47,10 @@ class EvidenceStore:
         percent: bool = False,
         digits: int = 2,
         display: str | None = None,
+        metric: str | None = None,
+        group: str | None = None,
+        unit: str | None = None,
+        conditions: str | None = None,
     ) -> EvidenceRef:
         cleaned = _clean_value(value)
         rendered = (
@@ -54,12 +58,24 @@ class EvidenceStore:
             if display is not None
             else _fmt_number(cleaned, percent=percent, digits=digits)
         )
+        inferred_unit = unit
+        if inferred_unit is None:
+            if percent or rendered.endswith("%"):
+                inferred_unit = "pct"
+            elif rendered.endswith(" pp"):
+                inferred_unit = "pp"
+            elif isinstance(cleaned, (int, float)) and not isinstance(cleaned, bool):
+                inferred_unit = "number"
         ref = EvidenceRef(
             id=ev_id,
             label=label,
             value=cleaned,
             display=rendered,
             source=source,
+            metric=metric,
+            group=group,
+            unit=inferred_unit,
+            conditions=conditions,
         )
         self._items[ev_id] = ref
         return ref
@@ -224,42 +240,104 @@ def populate_evidence_from_payload(
         for group_idx, cohort in enumerate(cohorts):
             prefix = f"ev_ret_cohort_{group_idx}"
             group_label = f"Cohort {group_idx + 1}"
+            cohort_name = str(cohort.get("cohort_key", "unknown"))
             store.add(
                 f"{prefix}_name", f"{group_label} name",
-                str(cohort.get("cohort_key", "unknown")), "retention",
+                cohort_name, "retention",
+                group=cohort_name,
             )
             store.add(
                 f"{prefix}_size", f"{group_label} size",
                 cohort.get("cohort_size"), "retention", digits=0,
+                metric="cohort_size", group=cohort_name,
             )
             for win_idx, win in enumerate(cohort.get("windows") or []):
                 label = str(win.get("label", "Window"))
                 store.add(
                     f"{prefix}_win_{win_idx}_rate", f"{group_label} {label} rate",
                     win.get("rate"), "retention", percent=True,
+                    metric=f"{label} retention", group=cohort_name, unit="pct",
                 )
                 store.add(
                     f"{prefix}_win_{win_idx}_count",
                     f"{group_label} {label} retained count",
                     win.get("retained_count"), "retention", digits=0,
+                    metric=f"{label} retained count", group=cohort_name,
                 )
 
     if "group_agg" in executed_tools:
         result = (payload.get("workspace_results") or {}).get("group_agg") or {}
+        metric_name = str(result.get("metric", "aggregate"))
+        agg_name = str(result.get("agg", "value"))
         for i, group in enumerate(result.get("groups", [])[:20]):
             prefix = f"ev_group_{i}"
+            group_name = str(group["group"])
             store.add(
                 f"{prefix}_name", f"Group {i + 1} name",
                 group["group"], "group_agg",
+                group=group_name,
             )
             store.add(
                 f"{prefix}_value", f"Group {i + 1} aggregate",
                 group["value"], "group_agg", digits=6,
+                metric=f"{agg_name}({metric_name})",
+                group=group_name,
             )
             store.add(
                 f"{prefix}_count", f"Group {i + 1} size",
                 group["count"], "group_agg", digits=0,
+                metric="count", group=group_name,
             )
+
+    ws = payload.get("workspace_results") or {}
+    for sql_tool in ("sql_query", "text_to_sql"):
+        if sql_tool not in executed_tools:
+            continue
+        raw_sql = ws.get(sql_tool)
+        if not isinstance(raw_sql, dict):
+            continue
+        qres = raw_sql.get("result") if sql_tool == "text_to_sql" else raw_sql
+        if not isinstance(qres, dict):
+            continue
+        sql_text = str(raw_sql.get("sql") or qres.get("sql") or "").strip()
+        cond = f"sql:{sql_text[:120]}" if sql_text else None
+        row_count = qres.get("row_count")
+        if row_count is not None:
+            store.add(
+                f"ev_{sql_tool}_row_count",
+                f"{sql_tool} row count",
+                row_count,
+                sql_tool,
+                digits=0,
+                metric="row_count",
+                conditions=cond,
+            )
+        rows = qres.get("rows") or []
+        cols = list(qres.get("columns") or [])
+        for r_idx, row in enumerate(rows[:20]):
+            if not isinstance(row, dict):
+                continue
+            row_group: str | None = None
+            for col in cols:
+                cell = row.get(col)
+                if isinstance(cell, str) and cell.strip():
+                    row_group = cell.strip()
+                    break
+            for col in cols:
+                cell = row.get(col)
+                if isinstance(cell, bool) or not isinstance(cell, (int, float)):
+                    continue
+                safe_col = re.sub(r"[^a-zA-Z0-9_]", "_", str(col))
+                store.add(
+                    f"ev_{sql_tool}_r{r_idx}_{safe_col}",
+                    f"{sql_tool} row {r_idx + 1} {col}",
+                    cell,
+                    sql_tool,
+                    digits=0 if isinstance(cell, int) else 4,
+                    metric=str(col),
+                    group=row_group,
+                    conditions=cond,
+                )
 
     anomalies = payload.get("anomalies") or []
     if "anomalies" in executed_tools:

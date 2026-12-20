@@ -31,6 +31,7 @@ from aae.agent.schema import (
     build_table_schema_metadata,
     build_warehouse_schema_metadata,
 )
+from aae.agent.synthesis import SynthesisResult, synthesize_research_answer
 from aae.agent.text_to_sql import (
     TextToSQLResult,
     extract_sql_text,
@@ -40,6 +41,7 @@ from aae.agent.tools import TOOL_SCHEMAS, validate_tool_call
 from aae.agent.validator import (
     validate_agent_results,
     validate_synthesized_text,
+    verify_claims_with_context,
     verify_numeric_claims,
 )
 
@@ -49,6 +51,7 @@ __all__ = [
     "EvidenceStore",
     "PlannedToolCall",
     "ResearchLoopResult",
+    "SynthesisResult",
     "TOOL_HANDLERS",
     "TOOL_SCHEMAS",
     "TextToSQLResult",
@@ -72,8 +75,10 @@ __all__ = [
     "stream_agent_events",
     "stream_agent_live",
     "stream_live_research",
+    "synthesize_research_answer",
     "validate_agent_results",
     "validate_synthesized_text",
+    "verify_claims_with_context",
     "verify_numeric_claims",
     "validate_tool_call",
 ]

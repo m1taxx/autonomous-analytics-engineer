@@ -136,6 +136,37 @@ def extract_structured_observation(
     return dict(raw)
 
 
+def _snapshot_tool_ctx(tool: str, ctx: dict[str, Any]) -> dict[str, Any]:
+    """Capture the minimal ctx keys written by a deterministic tool for caching."""
+    name = tool.strip().lower()
+    if name == "profile":
+        return {
+            "rows": ctx.get("rows"),
+            "columns": ctx.get("columns"),
+            "duplicate_rows": ctx.get("duplicate_rows", 0),
+            "numeric_columns": list(ctx.get("numeric_columns", ())),
+            "categorical_columns": list(ctx.get("categorical_columns", ())),
+            "binary_columns": list(ctx.get("binary_columns", ())),
+            "quality_findings": ctx.get("quality_findings", []),
+        }
+    if name == "ab":
+        return {"ab_report": ctx.get("ab_report")}
+    if name == "retention":
+        return {
+            "retention_report": ctx.get("retention_report"),
+            "retention_flag_columns": ctx.get("retention_flag_columns"),
+            "retention_group_column": ctx.get("retention_group_column"),
+        }
+    if name == "anomalies":
+        return {"anomalies": ctx.get("anomalies", [])}
+    if name == "correlations":
+        return {"correlations": ctx.get("correlations", [])}
+    ws = ctx.get("workspace_results")
+    if isinstance(ws, dict) and name in ws:
+        return {"workspace_results": {name: ws[name]}}
+    return {}
+
+
 @dataclass
 class ResearchLoopResult:
     """Result of an LLM-first multi-step research investigation."""
@@ -161,6 +192,7 @@ def run_research_loop(
     warehouse_tables: dict[str, AnalyticsTable] | None = None,
     history: Sequence[dict[str, str]] | None = None,
     limits: AgentLimits | None = None,
+    memory: Any = None,
     on_tool_event: ToolEventCallback | None = None,
 ) -> ResearchLoopResult:
     """Execute a bounded LLM-first observe -> decide -> act research loop.
@@ -344,13 +376,46 @@ def run_research_loop(
 
             seen_signatures.add(sig)
             tool_calls_used += 1
-            try:
-                summary = handler(table, planned.params, ctx)
-                status = "ok"
-            except Exception as exc:
-                summary = f"Tool '{planned.tool}' failed: {exc}"
-                status = "error"
-                prior_errors.append(summary)
+            cached_hit = False
+            cache_key: str | None = None
+            if memory is not None and hasattr(memory, "key"):
+                try:
+                    cache_key = memory.key(
+                        planned.tool, planned.params, [bool(history_list)]
+                    )
+                    cached = memory.cache.get(cache_key)
+                except Exception:
+                    cached = None
+                if isinstance(cached, dict) and isinstance(
+                    cached.get("summary"), str
+                ):
+                    summary = f"{cached['summary']} (cached)"
+                    saved_ctx = cached.get("ctx")
+                    if isinstance(saved_ctx, dict):
+                        for k, v in saved_ctx.items():
+                            if k == "workspace_results" and isinstance(v, dict):
+                                ctx.setdefault("workspace_results", {}).update(v)
+                            else:
+                                ctx[k] = v
+                    status = "ok"
+                    cached_hit = True
+            if not cached_hit:
+                try:
+                    summary = handler(table, planned.params, ctx)
+                    status = "ok"
+                    if memory is not None and cache_key is not None:
+                        saved_ctx = _snapshot_tool_ctx(planned.tool, ctx)
+                        try:
+                            memory.cache.put(
+                                cache_key,
+                                {"summary": summary, "ctx": saved_ctx},
+                            )
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    summary = f"Tool '{planned.tool}' failed: {exc}"
+                    status = "error"
+                    prior_errors.append(summary)
 
         rec = ToolExecutionRecord(tool=planned.tool, status=status, summary=summary)
         tool_records.append(rec)
