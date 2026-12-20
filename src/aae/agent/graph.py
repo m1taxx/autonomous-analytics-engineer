@@ -39,6 +39,7 @@ class AgentState(TypedDict, total=False):
     message: str
     history: list[dict[str, str]]
     table: AnalyticsTable
+    warehouse_tables: dict[str, AnalyticsTable]
     limits: AgentLimits
     started_at: float
     iteration: int
@@ -162,12 +163,67 @@ def _build_evidence_reply(
                     f"(strongest: {pair}, r = [[ev_corr_top_r]])."
                 )
 
+    if "sql_query" in executed_tools:
+        sql_res = (payload.get("workspace_results") or {}).get("sql_query") or {}
+        if sql_res:
+            engine = str(sql_res.get("engine", "sql")).upper()
+            row_count = sql_res.get("row_count", 0)
+            if ru:
+                parts.append(
+                    f"**SQL ({engine})**: запрос выполнен, получено "
+                    f"**{row_count}** строк."
+                )
+            else:
+                parts.append(
+                    f"**SQL ({engine})**: query returned **{row_count}** row(s)."
+                )
+
     return "\n\n".join(parts)
 
 
-def _deterministic_plan(message: str, history_msgs: list[Any]) -> list[dict[str, Any]]:
+_JOIN_HINTS: tuple[str, ...] = (
+    "join",
+    "объедини",
+    "соедини",
+    "свяжи",
+    "merge",
+    "across tables",
+    "между таблиц",
+)
+
+
+def _auto_join_sql(
+    warehouse_tables: dict[str, AnalyticsTable] | None,
+) -> str | None:
+    if not warehouse_tables or len(warehouse_tables) < 2:
+        return None
+    items = list(warehouse_tables.items())
+    t1_name, t1 = items[0]
+    t2_name, t2 = items[1]
+    shared = [c for c in t1.columns if c in set(t2.columns)]
+    if not shared:
+        return None
+    id_keys = [c for c in shared if c.lower() == "id" or c.lower().endswith("_id")]
+    key = id_keys[0] if id_keys else shared[0]
+    return (
+        f'SELECT * FROM "{t1_name}" t1 '
+        f'JOIN "{t2_name}" t2 ON t1."{key}" = t2."{key}" LIMIT 50'
+    )
+
+
+def _deterministic_plan(
+    message: str,
+    history_msgs: list[Any],
+    warehouse_tables: dict[str, AnalyticsTable] | None = None,
+) -> list[dict[str, Any]]:
     tool_names = select_chat_tools(message, history_msgs)
-    return [{"tool": name, "params": {}} for name in tool_names]
+    calls: list[dict[str, Any]] = [{"tool": name, "params": {}} for name in tool_names]
+    lower = message.lower()
+    if any(hint in lower for hint in _JOIN_HINTS):
+        join_sql = _auto_join_sql(warehouse_tables)
+        if join_sql is not None:
+            calls.append({"tool": "sql_query", "params": {"sql": join_sql}})
+    return calls
 
 
 def _planner_node(state: AgentState) -> dict[str, Any]:
@@ -175,12 +231,15 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
     limits = state["limits"]
     history_msgs = normalize_history(state.get("history"))
     history_dicts = [{"role": m.role, "content": m.content} for m in history_msgs]
+    warehouse_tables = state.get("warehouse_tables") or {}
 
     elapsed = time.monotonic() - state.get("started_at", time.monotonic())
     if elapsed >= limits.timeout_s or iteration > limits.max_iterations:
         return {
             "iteration": iteration,
-            "planned_raw": _deterministic_plan(state["message"], history_msgs),
+            "planned_raw": _deterministic_plan(
+                state["message"], history_msgs, warehouse_tables
+            ),
             "plan_mode": "deterministic_fallback",
             "plan_error": "Autonomy limit reached; used deterministic fallback plan.",
         }
@@ -194,6 +253,10 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
                 message=state["message"],
                 columns=list(state["table"].columns),
                 history=history_dicts,
+                tables={
+                    name: list(tbl.columns) for name, tbl in warehouse_tables.items()
+                }
+                or None,
                 prior_errors=state.get("param_errors") or None,
                 timeout_s=min(30.0, max(1.0, limits.timeout_s - elapsed)),
             )
@@ -214,14 +277,18 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
                 }
             return {
                 "iteration": iteration,
-                "planned_raw": _deterministic_plan(state["message"], history_msgs),
+                "planned_raw": _deterministic_plan(
+                    state["message"], history_msgs, warehouse_tables
+                ),
                 "plan_mode": "deterministic_fallback",
                 "plan_error": err,
             }
 
     return {
         "iteration": iteration,
-        "planned_raw": _deterministic_plan(state["message"], history_msgs),
+        "planned_raw": _deterministic_plan(
+            state["message"], history_msgs, warehouse_tables
+        ),
         "plan_mode": "deterministic",
         "plan_error": None,
     }
@@ -280,7 +347,11 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
 
     bounded = calls[: limits.max_tool_calls]
     table = state["table"]
-    ctx: dict[str, Any] = {"source_name": table.source_name}
+    warehouse_tables = state.get("warehouse_tables") or {}
+    ctx: dict[str, Any] = {
+        "source_name": table.source_name,
+        "warehouse_tables": warehouse_tables,
+    }
     records: list[ToolExecutionRecord] = []
     executed_names: list[str] = []
 
@@ -321,6 +392,7 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
         "selected_tests": [],
         "ab_report": ctx.get("ab_report"),
         "retention_report": ctx.get("retention_report"),
+        "workspace_results": ctx.get("workspace_results", {}),
         "execution_notes": [r.summary for r in records],
     }
 
@@ -462,6 +534,7 @@ def _build_initial_state(
     limits: AgentLimits | None = None,
     use_llm: bool = False,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
+    extra_tables: dict[str, AnalyticsTable] | None = None,
 ) -> AgentState:
     cfg = limits or AgentLimits()
     clean_message = _safe_text(message.strip()[:1000])
@@ -469,10 +542,16 @@ def _build_initial_state(
         raise ValueError("message must be non-empty.")
 
     trimmed_history = list(history or [])[-cfg.max_history :] if cfg.max_history else []
+    warehouse_tables: dict[str, AnalyticsTable] = {}
+    if extra_tables:
+        warehouse_tables.update(extra_tables)
+    else:
+        warehouse_tables["dataset"] = table
     return {
         "message": clean_message,
         "history": trimmed_history,
         "table": table,
+        "warehouse_tables": warehouse_tables,
         "limits": cfg,
         "started_at": time.monotonic(),
         "iteration": 0,
@@ -492,6 +571,7 @@ def run_agent_turn(
     limits: AgentLimits | None = None,
     use_llm: bool = False,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
+    extra_tables: dict[str, AnalyticsTable] | None = None,
 ) -> dict[str, Any]:
     """Execute one bounded agentic turn with Evidence References and validation."""
     initial = _build_initial_state(
@@ -501,6 +581,7 @@ def run_agent_turn(
         limits=limits,
         use_llm=use_llm,
         llm_provider_factory=llm_provider_factory,
+        extra_tables=extra_tables,
     )
     final = _AGENT_GRAPH.invoke(initial)
     store: EvidenceStore = final.get("evidence_store") or EvidenceStore()
@@ -522,6 +603,7 @@ def run_agent_turn(
         "validation_ok": bool(final.get("validation_ok", True)),
         "evidence": store.to_list(),
         "charts": final.get("charts") or [],
+        "workspace_results": payload.get("workspace_results") or {},
         "used_fallback": bool(final.get("used_fallback", True)),
         "fallback_reason": final.get("fallback_reason"),
         "provider": final.get("provider", "deterministic"),
@@ -541,6 +623,7 @@ def stream_agent_live(
     limits: AgentLimits | None = None,
     use_llm: bool = False,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
+    extra_tables: dict[str, AnalyticsTable] | None = None,
 ) -> Iterator[str]:
     """Stream SSE events directly as each LangGraph node finishes."""
     initial = _build_initial_state(
@@ -550,6 +633,7 @@ def stream_agent_live(
         limits=limits,
         use_llm=use_llm,
         llm_provider_factory=llm_provider_factory,
+        extra_tables=extra_tables,
     )
     rows = len(table.rows)
     cols = len(table.columns)

@@ -192,6 +192,141 @@ def handle_charts(
     return f"Built {len(charts)} inline chart(s) (limit: {max_charts})."
 
 
+def _record_ws(ctx: ToolContext, key: str, payload: dict[str, Any]) -> None:
+    results = ctx.setdefault("workspace_results", {})
+    results[key] = payload
+
+
+def handle_filter(
+    table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
+) -> str:
+    from aae.analytics.workspace_tools import filter_rows
+
+    res = filter_rows(
+        table,
+        column=str(params["column"]),
+        op=str(params["op"]),
+        value=params["value"],
+        limit=int(params.get("limit", 50)),
+    )
+    _record_ws(ctx, "filter", res)
+    return f"Filtered {res['total_matched']:,} matching row(s) on '{res['column']}'."
+
+
+def handle_group_agg(
+    table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
+) -> str:
+    from aae.analytics.workspace_tools import group_aggregate
+
+    res = group_aggregate(
+        table,
+        group_by=str(params["group_by"]),
+        metric=str(params["metric"]),
+        agg=str(params.get("agg", "mean")),
+        limit=int(params.get("limit", 25)),
+    )
+    _record_ws(ctx, "group_agg", res)
+    return (
+        f"Aggregated {res['agg']}({res['metric']}) across "
+        f"{res['total_groups']} group(s) by '{res['group_by']}'."
+    )
+
+
+def handle_distribution(
+    table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
+) -> str:
+    from aae.analytics.workspace_tools import compute_distribution
+
+    res = compute_distribution(
+        table,
+        column=str(params["column"]),
+        bins=int(params.get("bins", 8)),
+    )
+    _record_ws(ctx, "distribution", res)
+    return (
+        f"Computed distribution for '{res['column']}' "
+        f"(mean={res['mean']:.3f}, bins={len(res['bins'])})."
+    )
+
+
+def handle_correlation_matrix(
+    table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
+) -> str:
+    from aae.analytics.workspace_tools import compute_correlation_matrix
+
+    res = compute_correlation_matrix(
+        table,
+        numeric_columns=params.get("columns"),
+    )
+    _record_ws(ctx, "correlation_matrix", res)
+    return f"Built {len(res['columns'])}x{len(res['columns'])} correlation matrix."
+
+
+def handle_segment_compare(
+    table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
+) -> str:
+    from aae.analytics.workspace_tools import compare_segments
+
+    res = compare_segments(
+        table,
+        segment_column=str(params["segment_column"]),
+        metric_column=str(params["metric_column"]),
+    )
+    _record_ws(ctx, "segment_compare", res)
+    return (
+        f"Compared {len(res['segments'])} segment(s) on '{res['metric_column']}'."
+    )
+
+
+def handle_linear_regression(
+    table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
+) -> str:
+    from aae.analytics.workspace_tools import simple_linear_regression
+
+    res = simple_linear_regression(
+        table,
+        x_column=str(params["x_column"]),
+        y_column=str(params["y_column"]),
+    )
+    _record_ws(ctx, "linear_regression", res)
+    return (
+        f"Linear regression {res['y_column']} ~ {res['x_column']}: "
+        f"slope={res['slope']:.4f}, R2={res['r_squared']:.4f}."
+    )
+
+
+def handle_time_series(
+    table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
+) -> str:
+    from aae.analytics.workspace_tools import analyze_time_series
+
+    res = analyze_time_series(
+        table,
+        time_column=str(params["time_column"]),
+        metric_column=str(params["metric_column"]),
+        limit=int(params.get("limit", 100)),
+    )
+    _record_ws(ctx, "time_series", res)
+    return (
+        f"Analyzed {res['periods']} period(s) for '{res['metric_column']}' "
+        f"(trend: {res['trend']}, {res['pct_change']:+.2f}%)."
+    )
+
+
+def handle_sql_query(
+    table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
+) -> str:
+    from aae.warehouse import WarehouseSession
+
+    extra_tables = ctx.get("warehouse_tables")
+    tables_map = dict(extra_tables) if isinstance(extra_tables, dict) else {}
+    tables_map.setdefault("dataset", table)
+    session = WarehouseSession(tables_map)
+    res = session.query(str(params["sql"]), max_rows=int(params.get("max_rows", 200)))
+    _record_ws(ctx, "sql_query", res.to_dict())
+    return f"Executed {res.engine.upper()} SQL returning {res.row_count} row(s)."
+
+
 TOOL_HANDLERS: dict[str, ToolHandler] = {
     "profile": handle_profile,
     "ab": handle_ab,
@@ -200,4 +335,12 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "correlations": handle_correlations,
     "chart": handle_charts,
     "charts": handle_charts,
+    "filter": handle_filter,
+    "group_agg": handle_group_agg,
+    "distribution": handle_distribution,
+    "correlation_matrix": handle_correlation_matrix,
+    "segment_compare": handle_segment_compare,
+    "linear_regression": handle_linear_regression,
+    "time_series": handle_time_series,
+    "sql_query": handle_sql_query,
 }

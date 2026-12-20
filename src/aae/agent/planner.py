@@ -65,6 +65,7 @@ def plan_with_llm(
     message: str,
     columns: list[str],
     history: list[dict[str, str]],
+    tables: dict[str, list[str]] | None = None,
     prior_errors: list[str] | None = None,
     timeout_s: float = 30.0,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
@@ -89,6 +90,10 @@ def plan_with_llm(
             for name, meta in TOOL_SCHEMAS.items()
         },
     }
+    if tables:
+        payload["available_tables"] = {
+            name: cols[:50] for name, cols in list(tables.items())[:10]
+        }
     if prior_errors:
         payload["validation_errors_to_fix"] = prior_errors[:5]
 

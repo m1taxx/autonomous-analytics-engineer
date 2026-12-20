@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from aae import __version__
 from aae.agent import run_agent_turn, stream_agent_live
 from aae.analytics import (
+    AnalyticsTable,
     compute_cohort_retention,
     compute_retention_from_flags,
     evaluate_ab_experiment,
@@ -49,8 +50,16 @@ from aae.reporting import (
     retention_to_dict,
     validation_report_to_dict,
 )
-from aae.sql import SQLiteReadOnlyEngine
+from aae.sql import SQLiteReadOnlyEngine, SQLValidationError
 from aae.validation import schema_from_dict, validate_table_schema
+from aae.warehouse import (
+    WarehouseDependencyError,
+    WarehouseSession,
+    WarehouseTimeoutError,
+    get_warehouse_status,
+    load_parquet_rows,
+)
+from aae.warehouse.engine import sanitize_table_name
 
 
 class SQLQueryRequest(BaseModel):
@@ -61,6 +70,32 @@ class SQLQueryRequest(BaseModel):
     max_rows: int = Field(default=100, ge=1, le=DEFAULT_MAX_SQL_ROWS)
 
 
+class WarehouseDatasetPayload(BaseModel):
+    """Named dataset registered into an isolated multi-table warehouse session."""
+
+    name: str = Field(..., min_length=1, max_length=128)
+    columns: list[str] = Field(..., min_length=1)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WarehouseQueryRequest(BaseModel):
+    """Request body for isolated read-only multi-table DuckDB/SQLite SQL."""
+
+    datasets: list[WarehouseDatasetPayload] = Field(..., min_length=1)
+    sql: str = Field(..., min_length=1, max_length=20_000)
+    max_rows: int = Field(default=200, ge=1, le=1000)
+    timeout_s: float = Field(default=10.0, gt=0.0, le=60.0)
+
+
+class WorkspaceToolRequest(BaseModel):
+    """Request body for deterministic Data Analyst workspace tools."""
+
+    tool: str = Field(..., min_length=1, max_length=64)
+    columns: list[str] = Field(..., min_length=1)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 def _profile_uploaded_file(path_str: str, suffix: str, sheet: str | None) -> Any:
     if suffix == ".xlsx":
         return profile_excel(path_str, sheet_name=parse_sheet_arg(sheet))
@@ -68,6 +103,10 @@ def _profile_uploaded_file(path_str: str, suffix: str, sheet: str | None) -> Any
 
 
 def _load_uploaded_table(path_str: str, sheet: str | None) -> Any:
+    path = Path(path_str)
+    if path.suffix.lower() == ".parquet":
+        cols, rows = load_parquet_rows(path)
+        return AnalyticsTable(columns=cols, rows=rows)
     return load_analytics_table(path_str, sheet_name=parse_sheet_arg(sheet))
 
 
@@ -433,6 +472,7 @@ def create_app(
         history_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
+        extra_files: list[UploadFile] = File(default=[]),  # noqa: B008
     ) -> dict[str, Any]:
         try:
             history = _parse_chat_history(history_json)
@@ -440,13 +480,28 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
-                return run_agent_turn(
-                    table,
-                    message,
-                    history=history,
-                    use_llm=use_llm,
-                    llm_provider_factory=resolved_llm_factory,
-                )
+            extra_tables: dict[str, AnalyticsTable] = {
+                sanitize_table_name(file.filename or "dataset"): table
+            }
+            for idx, extra in enumerate(extra_files[:10]):
+                async with save_upload_tempfile(
+                    extra, max_upload_bytes=max_upload_bytes
+                ) as extra_path:
+                    extra_tbl = _load_uploaded_table(str(extra_path), None)
+                alias = sanitize_table_name(extra.filename or f"table_{idx + 1}")
+                if alias in extra_tables:
+                    alias = f"{alias}_{idx + 1}"
+                extra_tables[alias] = extra_tbl
+            return run_agent_turn(
+                table,
+                message,
+                history=history,
+                use_llm=use_llm,
+                llm_provider_factory=resolved_llm_factory,
+                extra_tables=extra_tables,
+            )
+        except WarehouseDependencyError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -457,6 +512,7 @@ def create_app(
         history_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
+        extra_files: list[UploadFile] = File(default=[]),  # noqa: B008
     ) -> StreamingResponse:
         try:
             history = _parse_chat_history(history_json)
@@ -464,6 +520,20 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
+            extra_tables: dict[str, AnalyticsTable] = {
+                sanitize_table_name(file.filename or "dataset"): table
+            }
+            for idx, extra in enumerate(extra_files[:10]):
+                async with save_upload_tempfile(
+                    extra, max_upload_bytes=max_upload_bytes
+                ) as extra_path:
+                    extra_tbl = _load_uploaded_table(str(extra_path), None)
+                alias = sanitize_table_name(extra.filename or f"table_{idx + 1}")
+                if alias in extra_tables:
+                    alias = f"{alias}_{idx + 1}"
+                extra_tables[alias] = extra_tbl
+        except WarehouseDependencyError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -474,10 +544,109 @@ def create_app(
                 history=history,
                 use_llm=use_llm,
                 llm_provider_factory=resolved_llm_factory,
+                extra_tables=extra_tables,
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @application.get("/api/v1/warehouse/status")
+    def warehouse_status() -> dict[str, Any]:
+        return get_warehouse_status()
+
+    @application.post("/api/v1/warehouse/query")
+    def warehouse_query(payload: WarehouseQueryRequest) -> dict[str, Any]:
+        tables = {
+            ds.name: AnalyticsTable(
+                columns=tuple(ds.columns),
+                rows=tuple(ds.rows),
+            )
+            for ds in payload.datasets
+        }
+        session = WarehouseSession(tables)
+        try:
+            result = session.query(
+                payload.sql,
+                max_rows=payload.max_rows,
+                timeout_s=payload.timeout_s,
+            )
+        except WarehouseTimeoutError as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except SQLValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except WarehouseDependencyError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return result.to_dict()
+
+    @application.post("/api/v1/workspace/tools")
+    def workspace_tool(payload: WorkspaceToolRequest) -> dict[str, Any]:
+        from aae.analytics import workspace_tools as wt
+
+        table = AnalyticsTable(
+            columns=tuple(payload.columns),
+            rows=tuple(payload.rows),
+        )
+        p = payload.params
+        try:
+            tool = payload.tool.strip().lower()
+            if tool == "filter":
+                res = wt.filter_rows(
+                    table,
+                    column=str(p["column"]),
+                    op=str(p["op"]),
+                    value=p["value"],
+                    limit=int(p.get("limit", 50)),
+                )
+            elif tool == "group_agg":
+                res = wt.group_aggregate(
+                    table,
+                    group_by=str(p["group_by"]),
+                    metric=str(p["metric"]),
+                    agg=str(p.get("agg", "mean")),
+                    limit=int(p.get("limit", 25)),
+                )
+            elif tool == "distribution":
+                res = wt.compute_distribution(
+                    table,
+                    column=str(p["column"]),
+                    bins=int(p.get("bins", 8)),
+                )
+            elif tool == "correlation_matrix":
+                res = wt.compute_correlation_matrix(
+                    table,
+                    numeric_columns=p.get("columns"),
+                )
+            elif tool == "segment_compare":
+                res = wt.compare_segments(
+                    table,
+                    segment_column=str(p["segment_column"]),
+                    metric_column=str(p["metric_column"]),
+                )
+            elif tool == "linear_regression":
+                res = wt.simple_linear_regression(
+                    table,
+                    x_column=str(p["x_column"]),
+                    y_column=str(p["y_column"]),
+                )
+            elif tool == "time_series":
+                res = wt.analyze_time_series(
+                    table,
+                    time_column=str(p["time_column"]),
+                    metric_column=str(p["metric_column"]),
+                    limit=int(p.get("limit", 100)),
+                )
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unsupported workspace tool '{payload.tool}'.",
+                )
+        except HTTPException:
+            raise
+        except (KeyError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"tool": tool, "result": res}
 
     dist_dir = (
         Path(frontend_dist_dir).resolve()

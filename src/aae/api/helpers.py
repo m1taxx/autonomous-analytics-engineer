@@ -13,7 +13,7 @@ from aae.cli_helpers import summary_to_dict
 from aae.llm import DisabledProvider, LLMGateway, LLMProvider, OllamaProvider
 from aae.llm.ollama import DEFAULT_OLLAMA_MODEL
 
-ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".csv", ".xlsx"})
+ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".csv", ".xlsx", ".parquet"})
 DB_EXTENSIONS: frozenset[str] = frozenset({".db", ".sqlite", ".sqlite3"})
 DEFAULT_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 DEFAULT_MAX_SQL_ROWS = 500
@@ -21,7 +21,7 @@ _READ_CHUNK_BYTES = 1024 * 1024
 
 
 def validate_upload_extension(filename: str | None) -> str:
-    """Return the lowercased allowed extension (.csv or .xlsx) or raise 400."""
+    """Return the lowercased allowed extension (.csv, .xlsx, .parquet) or raise 400."""
     if not filename:
         raise HTTPException(status_code=400, detail="Uploaded file must have a name.")
     suffix = Path(filename).suffix.lower()

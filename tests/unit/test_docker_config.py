@@ -15,7 +15,7 @@ def test_dockerfile_hardening_and_healthcheck() -> None:
     content = _read_text("Dockerfile")
     assert "FROM python:3.12-slim" in content
     assert "--no-cache-dir" in content
-    assert '".[api,orchestrator,viz,mcp]"' in content
+    assert '".[api,orchestrator,viz,mcp,warehouse]"' in content
     assert "curl" not in content.lower()
     assert "HEALTHCHECK" in content
     assert "urllib.request" in content

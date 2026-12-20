@@ -12,7 +12,8 @@ FORBIDDEN_KEYWORDS: frozenset[str] = frozenset(
     {
         "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "ATTACH", "DETACH",
         "CREATE", "REPLACE", "PRAGMA", "VACUUM", "COPY", "GRANT", "REVOKE",
-        "TRUNCATE", "MERGE", "EXEC", "EXECUTE",
+        "TRUNCATE", "MERGE", "EXEC", "EXECUTE", "INSTALL", "LOAD", "EXPORT",
+        "IMPORT", "CALL", "RESET",
     }
 )
 
@@ -34,9 +35,23 @@ FORBIDDEN_FUNCTIONS: frozenset[str] = frozenset(
         "LO_IMPORT",
         "LO_EXPORT",
         "SET_CONFIG",
+        "CURRENT_SETTING",
         "DBLINK",
         "DBLINK_CONNECT",
         "PG_SLEEP",
+        "READ_CSV",
+        "READ_CSV_AUTO",
+        "READ_PARQUET",
+        "READ_JSON",
+        "READ_JSON_AUTO",
+        "READ_TEXT",
+        "READ_BLOB",
+        "GLOB",
+        "DUCKDB_SETTINGS",
+        "DUCKDB_EXTENSIONS",
+        "DUCKDB_SECRETS",
+        "HTTP_GET",
+        "HTTP_POST",
     }
 )
 

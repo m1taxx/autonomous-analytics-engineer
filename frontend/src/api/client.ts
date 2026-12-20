@@ -166,6 +166,7 @@ export async function runAutonomous(
 
 export interface ChatRequestParams {
   file: File;
+  extraFiles?: File[];
   message: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
   sheet?: string;
@@ -274,6 +275,9 @@ export async function streamAgent(
   form.append("history_json", JSON.stringify(params.history.slice(-20)));
   form.append("use_llm", params.useLlm ? "true" : "false");
   if (params.sheet?.trim()) form.append("sheet", params.sheet.trim());
+  for (const extra of params.extraFiles ?? []) {
+    form.append("extra_files", extra);
+  }
 
   const res = await fetch("/api/v1/agent/stream", {
     method: "POST",
