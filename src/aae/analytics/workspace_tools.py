@@ -4,9 +4,19 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from aae.analytics import AnalyticsTable
+
+
+def _iter_rows(table: AnalyticsTable) -> Iterator[tuple[Any, ...]]:
+    """Normalize legacy mapping rows without copying tuple-backed tables."""
+    for row in table.rows:
+        if isinstance(row, Mapping):
+            yield tuple(row.get(column) for column in table.columns)
+        else:
+            yield row
 
 
 def _to_float(value: Any) -> float | None:
@@ -39,7 +49,7 @@ def filter_rows(
     matched: list[dict[str, Any]] = []
     num_target = _to_float(value)
 
-    for row in table.rows:
+    for row in _iter_rows(table):
         cell = row[index]
         keep = False
         if op == "eq":
@@ -101,7 +111,7 @@ def group_aggregate(
     metric_index = table.columns.index(metric)
     buckets: dict[str, list[float]] = {}
     counts: dict[str, int] = {}
-    for row in table.rows:
+    for row in _iter_rows(table):
         raw_key = row[group_index]
         key = "(null)" if raw_key is None else str(raw_key)
         counts[key] = counts.get(key, 0) + 1
@@ -160,7 +170,7 @@ def compute_distribution(
         raise ValueError(f"Column '{column}' not found.")
 
     index = table.columns.index(column)
-    values = [v for r in table.rows if (v := _to_float(r[index])) is not None]
+    values = [v for r in _iter_rows(table) if (v := _to_float(r[index])) is not None]
     if not values:
         raise ValueError(f"Column '{column}' has no numeric values.")
 
@@ -224,7 +234,7 @@ def compute_correlation_matrix(
         else [
             c
             for c in table.columns
-            if sum(1 for r in table.rows if _to_float(r[indexes[c]]) is not None) >= 2
+            if sum(1 for r in _iter_rows(table) if _to_float(r[indexes[c]]) is not None) >= 2
         ]
     )
     matrix: dict[str, dict[str, float | None]] = {}
@@ -236,7 +246,7 @@ def compute_correlation_matrix(
                 continue
             xs: list[float] = []
             ys: list[float] = []
-            for row in table.rows:
+            for row in _iter_rows(table):
                 vx = _to_float(row[indexes[col_a]])
                 vy = _to_float(row[indexes[col_b]])
                 if vx is not None and vy is not None:
@@ -261,7 +271,7 @@ def compare_segments(
     metric_index = table.columns.index(metric_column)
     all_vals: list[float] = []
     buckets: dict[str, list[float]] = {}
-    for row in table.rows:
+    for row in _iter_rows(table):
         raw_seg = row[segment_index]
         seg = "(null)" if raw_seg is None else str(raw_seg)
         val = _to_float(row[metric_index])
@@ -316,7 +326,7 @@ def simple_linear_regression(
     y_index = table.columns.index(y_column)
     xs: list[float] = []
     ys: list[float] = []
-    for row in table.rows:
+    for row in _iter_rows(table):
         vx = _to_float(row[x_index])
         vy = _to_float(row[y_index])
         if vx is not None and vy is not None:
@@ -366,7 +376,7 @@ def analyze_time_series(
     time_index = table.columns.index(time_column)
     metric_index = table.columns.index(metric_column)
     buckets: dict[str, list[float]] = {}
-    for row in table.rows:
+    for row in _iter_rows(table):
         t = row[time_index]
         val = _to_float(row[metric_index])
         if t is not None and val is not None:

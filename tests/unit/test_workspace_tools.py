@@ -2,7 +2,7 @@
 
 import pytest
 
-from aae.analytics import table_from_mappings
+from aae.analytics import AnalyticsTable, table_from_mappings
 from aae.analytics.workspace_tools import (
     analyze_time_series,
     compare_segments,
@@ -14,14 +14,17 @@ from aae.analytics.workspace_tools import (
 )
 
 
-@pytest.fixture
-def table():
-    return table_from_mappings([
+@pytest.fixture(params=["tuple", "mapping"])
+def table(request):
+    rows = [
         {"group": "a", "x": 1, "y": 2, "day": "2026-01-01"},
         {"group": "a", "x": 2, "y": 4, "day": "2026-01-02"},
         {"group": "b", "x": 3, "y": 6, "day": "2026-01-03"},
         {"group": "b", "x": 4, "y": 8, "day": "2026-01-04"},
-    ])
+    ]
+    if request.param == "mapping":
+        return AnalyticsTable(columns=tuple(rows[0]), rows=tuple(rows))
+    return table_from_mappings(rows)
 
 
 def test_group_aggregate_tuple_rows(table):
