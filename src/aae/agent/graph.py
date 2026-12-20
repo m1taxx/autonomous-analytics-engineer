@@ -36,7 +36,6 @@ from aae.chat.service import (
 from aae.llm import DisabledProvider, LLMGateway, LLMProvider
 from aae.llm.sanitizer import _safe_text
 
-
 logger = logging.getLogger(__name__)
 
 
