@@ -25,13 +25,13 @@ describe("AAE Web Dashboard", () => {
       }
       return {
         ok: true,
-        json: async () => ({ status: "ok", version: "0.4.0b0" }),
+        json: async () => ({ status: "ok", version: "1.0.0" }),
       } as Response;
     });
 
     render(<App />);
 
-    expect(await screen.findByText("API v0.4.0b0")).toBeInTheDocument();
+    expect(await screen.findByText("API v1.0.0")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Dataset Profile" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "A/B Experiment" }));

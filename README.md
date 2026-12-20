@@ -6,7 +6,9 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-**`v0.4.0-beta`** (`0.4.0b0` Python/API, `0.4.0-beta` frontend) ships deferred Plotly startup performance, Playwright browser E2E checks, reproducible 100k/1M-row benchmarks, MCP resource limits, complete Markdown/clipboard exports, and neutral graphite UI polish with self-hosted Manrope typography. See [`CHANGELOG.md`](CHANGELOG.md) for release notes. CI covers Ubuntu and Windows, frontend typechecking/tests/build, and AMD64/ARM64 Docker builds.
+**`v1.0.0`** (stable release; maintenance mode) combines deterministic Data Profiling, Schema Validation, A/B Testing, Retention, Read-only SQL, **Autonomous Analysis** (Auto-EDA, anomalies, test selection, LangGraph orchestration), and **Workspace & Reporting** (local-first history, report comparison, JSON/Markdown/PDF exports) in a hardened Docker package. CI covers Ubuntu and Windows, frontend typechecking/tests/build, Playwright E2E, and AMD64/ARM64 Docker builds (including native macOS Apple Silicon support).
+
+- **Docs:** [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`SECURITY.md`](SECURITY.md) · [`BENCHMARKS.md`](BENCHMARKS.md) · [`DEMO.md`](DEMO.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CHANGELOG.md`](CHANGELOG.md)
 
 ## Dashboard preview
 

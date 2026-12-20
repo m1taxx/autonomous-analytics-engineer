@@ -533,7 +533,7 @@ def test_sql_editor_allowlist_and_ai_insights_e2e(
     default_client = TestClient(create_app())
     health = default_client.get("/health")
     assert health.status_code == 200
-    assert health.json() == {"status": "ok", "version": "0.4.0b0"}
+    assert health.json() == {"status": "ok", "version": "1.0.0"}
     assert default_client.get("/api/v1/sql/databases").json() == {"databases": []}
     assert (
         default_client.post(
