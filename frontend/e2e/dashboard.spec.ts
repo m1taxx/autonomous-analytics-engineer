@@ -484,7 +484,7 @@ test.describe("AAE Web Dashboard E2E", () => {
     await expect(page.locator("strong").filter({ hasText: /^50%$/ })).toBeVisible();
     await expect(page.getByText("Evidence (1)")).toBeVisible();
     await page.getByText("Evidence (1)").click();
-    await expect(page.getByText("Joined rows", { exact: true })).toBeVisible();
+    await expect(page.locator(".aae-rich-evidence dt").filter({ hasText: "Joined rows" })).toBeVisible();
     await expect(page.locator(".aae-plot-surface .barlayer .point path").first()).toBeVisible();
     await page.evaluate(async () => { await document.fonts.ready; });
     await page.mouse.move(0, 0);
