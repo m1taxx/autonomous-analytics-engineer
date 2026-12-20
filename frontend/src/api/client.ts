@@ -135,3 +135,23 @@ export async function runRetention(
   const res = await fetch("/api/v1/retention", { method: "POST", body: form });
   return handleJsonResponse<RetentionResponse>(res);
 }
+
+export interface AutonomousRequestParams {
+  file: File;
+  question?: string;
+  sheet?: string;
+  summarize?: boolean;
+}
+
+export async function runAutonomous(
+  params: AutonomousRequestParams,
+): Promise<import("../types/api").AutonomousResponse> {
+  const form = new FormData();
+  form.append("file", params.file);
+  if (params.question?.trim()) form.append("question", params.question.trim());
+  if (params.sheet?.trim()) form.append("sheet", params.sheet.trim());
+  form.append("summarize", params.summarize ? "true" : "false");
+
+  const res = await fetch("/api/v1/autonomous", { method: "POST", body: form });
+  return handleJsonResponse<import("../types/api").AutonomousResponse>(res);
+}

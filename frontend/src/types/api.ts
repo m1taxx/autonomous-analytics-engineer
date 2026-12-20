@@ -193,3 +193,61 @@ export interface RetentionResponse {
     retention?: PlotlyFigure;
   };
 }
+
+export interface AutonomousQualityFinding {
+  code: string;
+  severity: "low" | "medium" | "high";
+  column: string | null;
+  message: string;
+  metric_value: number | null;
+}
+
+export interface AutonomousAnomalyFinding {
+  column: string;
+  total_numeric: number;
+  iqr_outlier_count: number;
+  iqr_outlier_ratio: number | null;
+  zscore_outlier_count: number;
+  lower_fence: number | null;
+  upper_fence: number | null;
+  mean: number | null;
+  std: number | null;
+  sample_values: number[];
+  severity: "low" | "medium" | "high";
+}
+
+export interface AutonomousCorrelationFinding {
+  column_a: string;
+  column_b: string;
+  pearson_r: number | null;
+  sample_size: number;
+  strength: "moderate" | "strong";
+}
+
+export interface AutonomousRecommendedTest {
+  test_id: string;
+  name: string;
+  priority: number;
+  status: "executed" | "recommended";
+  rationale: string;
+  columns: string[];
+}
+
+export interface AutonomousResponse {
+  source_name: string;
+  question: string | null;
+  rows: number;
+  columns: number;
+  duplicate_rows: number;
+  numeric_columns: string[];
+  categorical_columns: string[];
+  binary_columns: string[];
+  quality_findings: AutonomousQualityFinding[];
+  anomalies: AutonomousAnomalyFinding[];
+  correlations: AutonomousCorrelationFinding[];
+  selected_tests: AutonomousRecommendedTest[];
+  ab_report: ABResponse | null;
+  retention_report: RetentionResponse | null;
+  execution_notes: string[];
+  summary?: SummaryResult;
+}

@@ -11,6 +11,7 @@ from aae.analytics import (
     compute_retention_from_flags,
     evaluate_ab_experiment,
     load_analytics_table,
+    run_autonomous_eda,
 )
 from aae.cli_helpers import summary_to_dict
 from aae.data import profile_csv, profile_excel
@@ -18,6 +19,7 @@ from aae.llm import DisabledProvider, LLMGateway, LLMProvider
 from aae.orchestrator.state import VALID_TASKS, WorkflowState
 from aae.reporting import (
     ab_report_to_dict,
+    autonomous_report_to_dict,
     profile_to_dict,
     retention_to_dict,
     validation_report_to_dict,
@@ -162,12 +164,32 @@ def _route_after_validate(state: WorkflowState) -> str:
     return _route_to_task_or_summary(state)
 
 
+def _autonomous_node(state: WorkflowState) -> dict[str, Any]:
+    steps = _append_step(state, "autonomous")
+    try:
+        table = load_analytics_table(
+            state["file_path"], sheet_name=state.get("sheet_name")
+        )
+        report = run_autonomous_eda(table, question=state.get("question"))
+        return {
+            "autonomous_report": autonomous_report_to_dict(report),
+            "executed_steps": steps,
+        }
+    except Exception as exc:
+        return {
+            "errors": _append_error(state, "autonomous", exc),
+            "executed_steps": steps,
+        }
+
+
 def _route_to_task_or_summary(state: WorkflowState) -> str:
     task = state.get("task", "profile")
     if task == "ab":
         return "ab"
     if task == "retention":
         return "retention"
+    if task == "autonomous":
+        return "autonomous"
     if state.get("summarize"):
         return "summarize"
     return END
@@ -196,7 +218,11 @@ def build_analytics_graph(
                 else DisabledProvider()
             )
             gateway = LLMGateway(provider)
-            if state.get("ab_report") is not None:
+            if state.get("autonomous_report") is not None:
+                result = gateway.generate_autonomous_summary(
+                    state["autonomous_report"]
+                )
+            elif state.get("ab_report") is not None:
                 result = gateway.generate_ab_summary(state["ab_report"])
             elif state.get("retention_report") is not None:
                 result = gateway.generate_retention_summary(state["retention_report"])
@@ -217,6 +243,7 @@ def build_analytics_graph(
     builder.add_node("validate", _validate_node)
     builder.add_node("ab", _ab_node)
     builder.add_node("retention", _retention_node)
+    builder.add_node("autonomous", _autonomous_node)
     builder.add_node("summarize", _summarize_node)
 
     builder.add_edge(START, "profile")
@@ -227,6 +254,7 @@ def build_analytics_graph(
             "validate": "validate",
             "ab": "ab",
             "retention": "retention",
+            "autonomous": "autonomous",
             "summarize": "summarize",
             END: END,
         },
@@ -237,6 +265,7 @@ def build_analytics_graph(
         {
             "ab": "ab",
             "retention": "retention",
+            "autonomous": "autonomous",
             "summarize": "summarize",
             END: END,
         },
@@ -251,6 +280,11 @@ def build_analytics_graph(
         _route_after_analytics,
         {"summarize": "summarize", END: END},
     )
+    builder.add_conditional_edges(
+        "autonomous",
+        _route_after_analytics,
+        {"summarize": "summarize", END: END},
+    )
     builder.add_edge("summarize", END)
     return builder.compile()
 
@@ -260,6 +294,7 @@ def run_analytics_workflow(
     *,
     task: str = "profile",
     sheet_name: str | int | None = None,
+    question: str | None = None,
     schema: dict[str, Any] | None = None,
     ab_params: dict[str, Any] | None = None,
     retention_params: dict[str, Any] | None = None,
@@ -272,6 +307,7 @@ def run_analytics_workflow(
         "file_path": str(file_path),
         "sheet_name": sheet_name,
         "task": task,
+        "question": question,
         "schema": schema,
         "ab_params": ab_params,
         "retention_params": retention_params,
@@ -280,8 +316,30 @@ def run_analytics_workflow(
         "validation_report": None,
         "ab_report": None,
         "retention_report": None,
+        "autonomous_report": None,
         "summary": None,
         "errors": [],
         "executed_steps": [],
     }
     return graph.invoke(initial_state)
+
+
+def run_autonomous_workflow(
+    file_path: str | Path,
+    *,
+    question: str | None = None,
+    sheet_name: str | int | None = None,
+    schema: dict[str, Any] | None = None,
+    summarize: bool = False,
+    llm_provider_factory: Callable[[], LLMProvider] | None = None,
+) -> WorkflowState:
+    """Execute the autonomous EDA workflow through LangGraph."""
+    return run_analytics_workflow(
+        file_path,
+        task="autonomous",
+        sheet_name=sheet_name,
+        question=question,
+        schema=schema,
+        summarize=summarize,
+        llm_provider_factory=llm_provider_factory,
+    )

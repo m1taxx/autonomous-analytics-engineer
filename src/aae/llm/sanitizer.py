@@ -12,25 +12,59 @@ _NUMERIC_STATS_KEYS = ("min", "max", "mean", "median", "std")
 _ISSUE_KEYS = ("code", "severity", "column")
 
 _AB_TOP_KEYS = (
-    "source_name", "group_column", "control_group", "treatment_group",
-    "alpha", "correction_method", "flags",
+    "source_name",
+    "group_column",
+    "control_group",
+    "treatment_group",
+    "alpha",
+    "correction_method",
+    "flags",
 )
 _SRM_KEYS = (
-    "status", "is_borderline", "is_mismatch", "srm_alpha", "borderline_alpha",
-    "chi_square", "p_value", "expected_ratio",
+    "status",
+    "is_borderline",
+    "is_mismatch",
+    "srm_alpha",
+    "borderline_alpha",
+    "chi_square",
+    "p_value",
+    "expected_ratio",
 )
 _SRM_GROUP_KEYS = ("group", "count", "share")
 _PROP_TEST_KEYS = (
-    "metric", "control_group", "treatment_group", "control_size",
-    "treatment_size", "control_rate", "treatment_rate", "absolute_diff",
-    "relative_diff", "z_stat", "p_value", "adjusted_p_value", "significant",
+    "metric",
+    "control_group",
+    "treatment_group",
+    "control_size",
+    "treatment_size",
+    "control_rate",
+    "treatment_rate",
+    "absolute_diff",
+    "relative_diff",
+    "z_stat",
+    "p_value",
+    "adjusted_p_value",
+    "significant",
     "flags",
 )
 _MW_TEST_KEYS = (
-    "metric", "control_group", "treatment_group", "control_size",
-    "treatment_size", "control_median", "treatment_median", "control_mean",
-    "treatment_mean", "u_stat", "z_stat", "p_value", "adjusted_p_value",
-    "significant", "outlier_count", "outlier_max", "flags",
+    "metric",
+    "control_group",
+    "treatment_group",
+    "control_size",
+    "treatment_size",
+    "control_median",
+    "treatment_median",
+    "control_mean",
+    "treatment_mean",
+    "u_stat",
+    "z_stat",
+    "p_value",
+    "adjusted_p_value",
+    "significant",
+    "outlier_count",
+    "outlier_max",
+    "flags",
 )
 _RETENTION_TOP_KEYS = ("source_name", "total_users")
 _RETENTION_WINDOW_KEYS = ("label", "cohort_size", "retained_count", "rate")
@@ -46,8 +80,7 @@ _PATH_RE = re.compile(r"(?i)(?:[a-z]:[\\/][^\s]+|/(?:[^\s/]+/)+[^\s]*)")
 def _safe_text(value: str, *, source_name: bool = False) -> str:
     """Normalize untrusted text, redact obvious identifiers, and cap its size."""
     text = "".join(
-        " " if ord(char) < 32 or ord(char) == 127 else char
-        for char in value
+        " " if ord(char) < 32 or ord(char) == 127 else char for char in value
     )
     text = " ".join(text.split())
     if source_name:
@@ -92,9 +125,7 @@ def _pick_keys(source: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, An
     return result
 
 
-def _pick_mapping_list(
-    raw_items: Any, keys: tuple[str, ...]
-) -> list[dict[str, Any]]:
+def _pick_mapping_list(raw_items: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
     if not isinstance(raw_items, (list, tuple)):
         return []
     return [
@@ -241,9 +272,7 @@ def build_deterministic_ab_summary(sanitized_report: Mapping[str, Any]) -> str:
         t_rate = _fmt_pct(test.get("treatment_rate"))
         p_adj = _fmt_p(test.get("adjusted_p_value"))
         sig = "significant" if test.get("significant") else "not significant"
-        lines.append(
-            f"- {metric}: {c_rate} vs {t_rate}, adj_p={p_adj} ({sig})."
-        )
+        lines.append(f"- {metric}: {c_rate} vs {t_rate}, adj_p={p_adj} ({sig}).")
 
     for test in sanitized_report.get("continuous_tests", []):
         metric = test.get("metric", "metric")
@@ -278,5 +307,112 @@ def build_deterministic_retention_summary(
         retained = window.get("retained_count", 0)
         size = window.get("cohort_size", 0)
         lines.append(f"- {label}: {rate} ({retained}/{size}).")
+
+    return "\n".join(lines)
+
+
+def sanitize_autonomous_payload(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Allowlist-sanitize an autonomous analysis report before LLM summarization."""
+    quality_keys = ("code", "severity", "column", "message", "metric_value")
+    anomaly_keys = (
+        "column",
+        "total_numeric",
+        "iqr_outlier_count",
+        "iqr_outlier_ratio",
+        "zscore_outlier_count",
+        "severity",
+    )
+    corr_keys = ("column_a", "column_b", "pearson_r", "sample_size", "strength")
+    test_keys = ("test_id", "name", "priority", "status", "rationale")
+
+    sanitized: dict[str, Any] = {
+        "source_name": _safe_text(
+            str(report.get("source_name", "dataset")), source_name=True
+        ),
+        "rows": int(report.get("rows", 0) or 0),
+        "columns": int(report.get("columns", 0) or 0),
+        "duplicate_rows": int(report.get("duplicate_rows", 0) or 0),
+        "quality_findings": _pick_mapping_list(
+            report.get("quality_findings"), quality_keys
+        )[:15],
+        "anomalies": _pick_mapping_list(report.get("anomalies"), anomaly_keys)[:10],
+        "correlations": _pick_mapping_list(report.get("correlations"), corr_keys)[:10],
+        "selected_tests": _pick_mapping_list(report.get("selected_tests"), test_keys)[
+            :10
+        ],
+    }
+    raw_question = report.get("question")
+    if isinstance(raw_question, str) and raw_question.strip():
+        sanitized["question"] = _safe_text(raw_question.strip()[:240])
+    if isinstance(report.get("ab_report"), Mapping):
+        sanitized["ab_summary"] = build_deterministic_ab_summary(
+            sanitize_ab_payload(report["ab_report"])
+        )
+    if isinstance(report.get("retention_report"), Mapping):
+        sanitized["retention_summary"] = build_deterministic_retention_summary(
+            sanitize_retention_payload(report["retention_report"])
+        )
+    return sanitized
+
+
+def build_deterministic_autonomous_summary(
+    sanitized_report: Mapping[str, Any],
+) -> str:
+    """Build a deterministic autonomous EDA summary from sanitized aggregate facts."""
+    source_name = sanitized_report.get("source_name", "dataset")
+    rows = sanitized_report.get("rows", 0)
+    columns = sanitized_report.get("columns", 0)
+    duplicates = sanitized_report.get("duplicate_rows", 0)
+    quality = sanitized_report.get("quality_findings", [])
+    anomalies = sanitized_report.get("anomalies", [])
+    correlations = sanitized_report.get("correlations", [])
+    tests = sanitized_report.get("selected_tests", [])
+
+    lines = [
+        (
+            f"Autonomous analysis of '{source_name}': {rows} row(s), "
+            f"{columns} column(s), {duplicates} duplicate row(s)."
+        )
+    ]
+    if sanitized_report.get("question"):
+        lines.append(f"Business question: {sanitized_report['question']}")
+
+    executed = [t for t in tests if t.get("status") == "executed"]
+    lines.append(
+        f"Selected {len(tests)} statistical/diagnostic step(s) "
+        f"({len(executed)} executed automatically)."
+    )
+
+    if quality:
+        high_q = sum(1 for q in quality if q.get("severity") == "high")
+        lines.append(
+            f"Data quality: {len(quality)} finding(s) ({high_q} high severity)."
+        )
+    else:
+        lines.append("Data quality: no major issues flagged.")
+
+    if anomalies:
+        top = anomalies[0]
+        lines.append(
+            f"Anomalies: {len(anomalies)} numeric column(s) flagged "
+            f"(top: {top.get('column')} with "
+            f"{top.get('iqr_outlier_count')} IQR outlier(s))."
+        )
+    else:
+        lines.append("Anomalies: no significant numeric outliers detected.")
+
+    if correlations:
+        top_corr = correlations[0]
+        r_val = top_corr.get("pearson_r")
+        r_str = f"{float(r_val):.3f}" if r_val is not None else "n/a"
+        lines.append(
+            f"Strongest correlation: {top_corr.get('column_a')} vs "
+            f"{top_corr.get('column_b')} (r={r_str}, {top_corr.get('strength')})."
+        )
+
+    if sanitized_report.get("ab_summary"):
+        lines.append(sanitized_report["ab_summary"])
+    if sanitized_report.get("retention_summary"):
+        lines.append(sanitized_report["retention_summary"])
 
     return "\n".join(lines)

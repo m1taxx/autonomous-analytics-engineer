@@ -8,9 +8,11 @@ from typing import Any, Protocol
 from aae.llm.models import LLMRequest, LLMResponse, SummaryResult, UsageRecord
 from aae.llm.sanitizer import (
     build_deterministic_ab_summary,
+    build_deterministic_autonomous_summary,
     build_deterministic_retention_summary,
     build_deterministic_summary,
     sanitize_ab_payload,
+    sanitize_autonomous_payload,
     sanitize_report_payload,
     sanitize_retention_payload,
 )
@@ -33,6 +35,11 @@ _UNTRUSTED_PAYLOAD_NOTE = (
 _RETENTION_SUMMARY_PROMPT = (
     "Summarize overall and cohort retention rates, highlighting empty cohorts "
     "and drop-offs using only the provided aggregate facts."
+)
+_AUTONOMOUS_SUMMARY_PROMPT = (
+    "Summarize the autonomous EDA findings, data-quality risks, numeric anomalies, "
+    "correlations, selected tests, and any executed A/B or retention metrics using "
+    "only the provided aggregate facts."
 )
 
 
@@ -211,6 +218,24 @@ class LLMGateway:
             prompt=_RETENTION_SUMMARY_PROMPT,
             sanitizer=sanitize_retention_payload,
             fallback_builder=build_deterministic_retention_summary,
+            allow_external=allow_external,
+            timeout_s=timeout_s,
+        )
+
+    def generate_autonomous_summary(
+        self,
+        report: Mapping[str, Any],
+        *,
+        allow_external: bool = False,
+        timeout_s: float = 30.0,
+    ) -> SummaryResult:
+        """Summarize an autonomous analysis report with gating and fallback."""
+        return self._execute_summary(
+            report,
+            task_type="autonomous_summary",
+            prompt=_AUTONOMOUS_SUMMARY_PROMPT,
+            sanitizer=sanitize_autonomous_payload,
+            fallback_builder=build_deterministic_autonomous_summary,
             allow_external=allow_external,
             timeout_s=timeout_s,
         )
