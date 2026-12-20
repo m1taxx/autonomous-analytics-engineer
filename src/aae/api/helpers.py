@@ -1,7 +1,9 @@
 """Shared upload safety, parsing, allowlist, and LLM helpers for AAE API."""
 
+import json
 import os
 import tempfile
+import urllib.request
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -79,6 +81,31 @@ def build_server_llm_provider_factory() -> Callable[[], LLMProvider]:
         return DisabledProvider
     model = os.environ.get("AAE_OLLAMA_MODEL", "").strip() or DEFAULT_OLLAMA_MODEL
     return lambda: OllamaProvider(base_url=ollama_url, model=model)
+
+
+def local_llm_status(factory: Callable[[], LLMProvider]) -> dict[str, Any]:
+    """Probe only the configured local provider without generating or exposing URLs."""
+    provider = factory()
+    result = {"provider": provider.name, "model": provider.model, "status": "unknown"}
+    if isinstance(provider, DisabledProvider):
+        return {**result, "status": "disabled"}
+    if not isinstance(provider, OllamaProvider):
+        return result
+    try:
+        with urllib.request.urlopen(
+            f"{provider.base_url}/api/tags", timeout=3
+        ) as response:
+            payload = json.loads(response.read(1_048_576))
+        model_names = {
+            item.get("name") for item in payload.get("models", [])
+            if isinstance(item, dict)
+        }
+        available = provider.model in model_names or (
+            ":" not in provider.model and f"{provider.model}:latest" in model_names
+        )
+        return {**result, "status": "ready" if available else "model_missing"}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {**result, "status": "unreachable"}
 
 
 @asynccontextmanager

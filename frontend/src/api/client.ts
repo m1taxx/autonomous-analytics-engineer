@@ -3,6 +3,7 @@ import type {
   AgentEvidenceRef,
   AgentMessageMeta,
   AgentPlanEvent,
+  AgentPhaseEvent,
   AgentValidationCheck,
   AutonomousResponse,
   ChatChartItem,
@@ -255,6 +256,7 @@ export async function streamChat(
 }
 
 export interface AgentStreamHandlers {
+  onPhase?: (phase: AgentPhaseEvent) => void;
   onPlan?: (plan: AgentPlanEvent) => void;
   onTool?: (tool: ChatToolCall) => void;
   onValidation?: (check: AgentValidationCheck) => void;
@@ -303,6 +305,7 @@ export async function streamAgent(
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
+  let finished = false;
 
   const dispatch = (rawBlock: string) => {
     let eventName = "message";
@@ -316,7 +319,8 @@ export async function streamAgent(
     }
     if (dataLines.length === 0) return;
     const payload = JSON.parse(dataLines.join("\n")) as unknown;
-    if (eventName === "plan") handlers.onPlan?.(payload as AgentPlanEvent);
+    if (eventName === "phase") handlers.onPhase?.(payload as AgentPhaseEvent);
+    else if (eventName === "plan") handlers.onPlan?.(payload as AgentPlanEvent);
     else if (eventName === "tool") handlers.onTool?.(payload as ChatToolCall);
     else if (eventName === "validation") {
       handlers.onValidation?.(payload as AgentValidationCheck);
@@ -329,22 +333,31 @@ export async function streamAgent(
     } else if (eventName === "token") {
       handlers.onToken?.((payload as { text?: string }).text ?? "");
     } else if (eventName === "done") {
+      finished = true;
       handlers.onDone?.(payload as AgentMessageMeta);
     }
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let splitIdx = buffer.indexOf("\n\n");
-    while (splitIdx !== -1) {
-      const block = buffer.slice(0, splitIdx).trim();
-      buffer = buffer.slice(splitIdx + 2);
-      if (block) dispatch(block);
-      splitIdx = buffer.indexOf("\n\n");
+  try {
+    while (!finished) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let splitIdx = buffer.indexOf("\n\n");
+      while (splitIdx !== -1 && !finished) {
+        const block = buffer.slice(0, splitIdx).trim();
+        buffer = buffer.slice(splitIdx + 2);
+        if (block) dispatch(block);
+        splitIdx = buffer.indexOf("\n\n");
+      }
     }
+    if (!finished) {
+      buffer += decoder.decode();
+      if (buffer.trim()) dispatch(buffer.trim());
+    }
+    if (!finished) throw new Error("Agent connection closed before completion.");
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
-  const trailing = buffer.trim();
-  if (trailing) dispatch(trailing);
 }

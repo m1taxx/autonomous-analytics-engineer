@@ -6,14 +6,15 @@ import {
   CheckCircle2,
   Database,
   FileSpreadsheet,
-  Loader2,
   MessageSquarePlus,
   Plus,
   ShieldCheck,
+  Square,
   Table2,
   Trash2,
 } from "lucide-react";
 import { streamAgent } from "../api/client";
+import { AgentProgress, AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
 import { PlotlyChart } from "../components/PlotlyChart";
 import { ErrorBanner } from "../components/StatusBanner";
 import type {
@@ -128,6 +129,8 @@ function saveSessions(sessions: WorkspaceChatSession[]): void {
         content: m.content,
         createdAt: m.createdAt,
         plan: m.plan,
+        phases: m.phases,
+        interrupted: m.interrupted,
         tools: m.tools,
         validation: m.validation,
         evidence: m.evidence,
@@ -188,6 +191,7 @@ export function AnalyticsWorkspaceView({
   );
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [activeResponseId, setActiveResponseId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [warehouseStatus, setWarehouseStatus] = useState<WarehouseStatus | null>(
     null,
@@ -195,6 +199,8 @@ export function AnalyticsWorkspaceView({
   const [showEvidenceId, setShowEvidenceId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
     saveSessions(sessions);
@@ -307,6 +313,7 @@ export function AnalyticsWorkspaceView({
       createdAt: new Date().toISOString(),
     };
     const assistantId = makeId("assistant");
+    setActiveResponseId(assistantId);
     const assistantMsg: AgentChatMessage = {
       id: assistantId,
       role: "assistant",
@@ -370,6 +377,7 @@ export function AnalyticsWorkspaceView({
           useLlm,
         },
         {
+          onPhase: (phase) => patchAssistant((m) => ({ ...m, phases: [...(m.phases ?? []), phase] })),
           onPlan: (plan: AgentPlanEvent) =>
             patchAssistant((m) => ({ ...m, plan })),
           onTool: (tool: ChatToolCall) =>
@@ -402,11 +410,13 @@ export function AnalyticsWorkspaceView({
         controller.signal,
       );
     } catch (err) {
+      patchAssistant((m) => ({ ...m, interrupted: true }));
       if ((err as { name?: string })?.name !== "AbortError") {
         setError(err instanceof Error ? err.message : "Agent request failed.");
       }
     } finally {
       setSending(false);
+      setActiveResponseId(null);
       abortRef.current = null;
     }
   }
@@ -434,6 +444,7 @@ export function AnalyticsWorkspaceView({
           >
             {useLlm ? "Ollama" : "Deterministic"}
           </button>
+          <AgentRuntimeStatus enabled={useLlm} />
         </div>
       </div>
 
@@ -667,6 +678,8 @@ export function AnalyticsWorkspaceView({
                       </div>
                     ) : null}
 
+                    <AgentProgress message={msg} active={sending && msg.id === activeResponseId} />
+
                     {showEvidenceId === msg.id && (msg.evidence ?? []).length > 0 ? (
                       <div className="rounded-xl border border-[var(--aae-border)] bg-white/[0.02] p-3 text-xs">
                         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -719,13 +732,14 @@ export function AnalyticsWorkspaceView({
               className="w-full bg-transparent px-2 text-sm text-[var(--aae-text)] placeholder:text-[var(--aae-muted)] focus:outline-none"
             />
             <button
-              type="submit"
-              disabled={sending || !input.trim()}
-              aria-label="Send message"
+              type={sending ? "button" : "submit"}
+              onClick={sending ? () => abortRef.current?.abort() : undefined}
+              disabled={!sending && !input.trim()}
+              aria-label={sending ? "Stop response" : "Send message"}
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-violet-400/50 bg-violet-500/20 text-violet-200 transition hover:bg-violet-500/35 disabled:opacity-40"
             >
               {sending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Square className="h-4 w-4" />
               ) : (
                 <ArrowUp className="h-4 w-4" />
               )}

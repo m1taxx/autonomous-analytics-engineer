@@ -8,6 +8,8 @@ services:
     environment:
       AAE_OLLAMA_URL: "${AAE_OLLAMA_URL:-}"
       AAE_OLLAMA_MODEL: "${AAE_OLLAMA_MODEL:-qwen2.5:7b}"
+      AAE_LLM_TIMEOUT_S: "${AAE_LLM_TIMEOUT_S:-120}"
+      AAE_AGENT_TIMEOUT_S: "${AAE_AGENT_TIMEOUT_S:-300}"
     read_only: true
     tmpfs:
       - /tmp
