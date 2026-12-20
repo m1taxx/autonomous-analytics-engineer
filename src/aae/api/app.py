@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from aae import __version__
-from aae.agent import run_agent_turn, stream_agent_live
+from aae.agent import AgentLimits, run_agent_turn, stream_agent_live
 from aae.analytics import (
     AnalyticsTable,
     compute_cohort_retention,
@@ -28,6 +28,7 @@ from aae.api.helpers import (
     DEFAULT_MAX_UPLOAD_BYTES,
     attach_optional_summary,
     build_server_llm_provider_factory,
+    local_llm_status,
     normalize_allowed_dbs,
     parse_allowed_dbs,
     save_upload_tempfile,
@@ -159,6 +160,18 @@ def create_app(
         else build_server_llm_provider_factory()
     )
 
+    def runtime_limit(name: str, default: float, maximum: float) -> float:
+        raw = os.environ.get(name, str(default))
+        value = float(raw)
+        if not math.isfinite(value) or not 1 <= value <= maximum:
+            raise ValueError(f"{name} must be between 1 and {maximum:g} seconds.")
+        return value
+
+    agent_limits = AgentLimits(
+        timeout_s=runtime_limit("AAE_AGENT_TIMEOUT_S", 300.0, 900.0),
+        llm_timeout_s=runtime_limit("AAE_LLM_TIMEOUT_S", 120.0, 600.0),
+    )
+
     application = FastAPI(
         title="Autonomous Analytics Engineer API",
         version=__version__,
@@ -167,6 +180,10 @@ def create_app(
     @application.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    @application.get("/api/v1/llm/status")
+    def llm_status() -> dict[str, Any]:
+        return local_llm_status(resolved_llm_factory)
 
     @application.get("/api/v1/sql/databases")
     def api_sql_databases() -> dict[str, list[dict[str, str]]]:
@@ -498,6 +515,7 @@ def create_app(
                 history=history,
                 use_llm=use_llm,
                 llm_provider_factory=resolved_llm_factory,
+                limits=agent_limits,
                 extra_tables=extra_tables,
             )
         except WarehouseDependencyError as exc:
@@ -544,6 +562,7 @@ def create_app(
                 history=history,
                 use_llm=use_llm,
                 llm_provider_factory=resolved_llm_factory,
+                limits=agent_limits,
                 extra_tables=extra_tables,
             ),
             media_type="text/event-stream",
