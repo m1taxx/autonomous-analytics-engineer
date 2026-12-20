@@ -1,6 +1,10 @@
-# Frontend performance
+# frontend-performance Specification
 
-## ADDED Requirements
+## Purpose
+
+TBD - created by archiving change frontend-performance. Update Purpose after archive.
+
+## Requirements
 
 ### Requirement: Deferred chart library
 The web dashboard SHALL exclude Plotly from its static startup import graph and only load the local chart module when a figure is mounted in the active view.
@@ -18,3 +22,7 @@ Chart failures SHALL leave the report data and exports usable; stale asynchronou
 
 ### Requirement: Startup budget
 The frontend CI SHALL reject a production build whose static startup JavaScript exceeds 300 KiB or includes Plotly.
+
+#### Scenario: Oversized startup bundle
+- **WHEN** the production manifest includes a static startup chunk above 300 KiB or referencing Plotly
+- **THEN** the startup budget script exits non-zero and fails the CI job.
