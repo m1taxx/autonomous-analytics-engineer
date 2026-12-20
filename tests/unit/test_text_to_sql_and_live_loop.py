@@ -112,7 +112,11 @@ def test_live_api_agent_runs_multistep_research_loop() -> None:
     resp = client.post(
         "/api/v1/agent",
         files={"file": ("orders.csv", csv_bytes, "text/csv")},
-        data={"message": "Analyze revenue distribution", "use_llm": "true"},
+        data={
+            "message": "Analyze revenue distribution",
+            "use_llm": "true",
+            "research_mode": "deep",
+        },
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -134,7 +138,11 @@ def test_live_api_agent_stream_keeps_intermediate_steps_unverified() -> None:
     resp = client.post(
         "/api/v1/agent/stream",
         files={"file": ("orders.csv", csv_bytes, "text/csv")},
-        data={"message": "Profile orders", "use_llm": "true"},
+        data={
+            "message": "Profile orders",
+            "use_llm": "true",
+            "research_mode": "deep",
+        },
     )
     assert resp.status_code == 200
     text = resp.text
@@ -169,7 +177,11 @@ def test_live_api_research_loop_runs_text_to_sql_with_structured_obs() -> None:
     resp = client.post(
         "/api/v1/agent",
         files={"file": ("orders.csv", csv_bytes, "text/csv")},
-        data={"message": "Show total revenue by category", "use_llm": "true"},
+        data={
+            "message": "Show total revenue by category",
+            "use_llm": "true",
+            "research_mode": "deep",
+        },
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -210,7 +222,11 @@ def test_research_loop_passes_structured_tool_results_to_llm() -> None:
     resp = client.post(
         "/api/v1/agent",
         files={"file": ("orders.csv", csv_bytes, "text/csv")},
-        data={"message": "Sum revenue by category", "use_llm": "true"},
+        data={
+            "message": "Sum revenue by category",
+            "use_llm": "true",
+            "research_mode": "deep",
+        },
     )
     assert resp.status_code == 200
     final_obs = provider.payloads[2]["observations"]

@@ -24,6 +24,10 @@ class LLMRequest:
     prompt: str
     payload: dict[str, Any]
     timeout_s: float
+    num_predict: int | None = None
+    num_ctx: int | None = None
+    keep_alive: str | None = None
+    cancel_event: Any = None
 
 
 @dataclass(frozen=True)

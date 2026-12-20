@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -192,6 +191,7 @@ def run_research_loop(
     warehouse_tables: dict[str, AnalyticsTable] | None = None,
     history: Sequence[dict[str, str]] | None = None,
     limits: AgentLimits | None = None,
+    budget: Any = None,
     memory: Any = None,
     on_tool_event: ToolEventCallback | None = None,
 ) -> ResearchLoopResult:
@@ -201,7 +201,10 @@ def run_research_loop(
     ``verified=False``; only an independent post-execution validator may mark
     findings as verified.
     """
+    from aae.agent.models import ExecutionBudget
+
     cfg = limits or AgentLimits()
+    active_budget = budget or ExecutionBudget(timeout_s=cfg.timeout_s)
     if isinstance(provider, DisabledProvider):
         return ResearchLoopResult(
             plan_mode="deterministic_fallback",
@@ -225,7 +228,6 @@ def run_research_loop(
     seen_signatures: set[str] = set()
     prior_errors: list[str] = []
 
-    started_at = time.monotonic()
     iterations = 0
     retries = 0
     duplicates_blocked = 0
@@ -235,10 +237,22 @@ def run_research_loop(
         iterations < cfg.max_iterations
         and tool_calls_used < cfg.max_tool_calls
     ):
-        elapsed = time.monotonic() - started_at
-        if elapsed >= cfg.timeout_s:
+        if active_budget.is_cancelled():
             return ResearchLoopResult(
-                plan_mode="llm_research_timeout",
+                plan_mode="cancelled",
+                iterations=iterations,
+                executed_tools=executed_tools,
+                tool_records=tool_records,
+                observations=observations,
+                ctx=ctx,
+                used_fallback=False,
+                fallback_reason="Research loop cancelled by user.",
+                duplicates_blocked=duplicates_blocked,
+                retries=retries,
+            )
+        if active_budget.is_exhausted():
+            return ResearchLoopResult(
+                plan_mode="budget_exhausted",
                 iterations=iterations,
                 executed_tools=executed_tools,
                 tool_records=tool_records,
@@ -246,14 +260,14 @@ def run_research_loop(
                 ctx=ctx,
                 used_fallback=not executed_tools,
                 fallback_reason=(
-                    f"Research loop reached timeout_s={cfg.timeout_s:.1f}s."
+                    f"Global budget ({active_budget.timeout_s:.1f}s) exhausted."
                 ),
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
             )
 
         iterations += 1
-        step_timeout = min(cfg.llm_timeout_s, max(1.0, cfg.timeout_s - elapsed))
+        step_timeout = max(0.5, active_budget.step_timeout(cfg.llm_timeout_s))
         decision, err = decide_next_research_step(
             provider,
             message=message,
@@ -263,7 +277,21 @@ def run_research_loop(
             history=history_list,
             prior_errors=prior_errors or None,
             timeout_s=step_timeout,
+            cancel_event=active_budget.cancel_event,
         )
+        if active_budget.is_cancelled():
+            return ResearchLoopResult(
+                plan_mode="cancelled",
+                iterations=iterations,
+                executed_tools=executed_tools,
+                tool_records=tool_records,
+                observations=observations,
+                ctx=ctx,
+                used_fallback=False,
+                fallback_reason="Research loop cancelled by user.",
+                duplicates_blocked=duplicates_blocked,
+                retries=retries,
+            )
 
         if decision is None:
             prior_errors.append(err or "Invalid research decision.")
@@ -339,7 +367,10 @@ def run_research_loop(
         if planned.tool == "text_to_sql":
             seen_signatures.add(sig)
             tool_calls_used += 1
-            remaining_s = max(1.0, cfg.timeout_s - (time.monotonic() - started_at))
+            step_sql_timeout = max(0.5, active_budget.step_timeout(10.0))
+            step_llm_timeout = max(
+                0.5, active_budget.step_timeout(cfg.llm_timeout_s)
+            )
             sql_res = run_text_to_sql(
                 provider,
                 question=str(planned.params["question"]),
@@ -347,8 +378,9 @@ def run_research_loop(
                 history=history_list,
                 max_retries=int(planned.params.get("max_retries", 2)),
                 max_rows=int(planned.params.get("max_rows", 200)),
-                timeout_s=min(10.0, remaining_s),
-                llm_timeout_s=min(cfg.llm_timeout_s, remaining_s),
+                timeout_s=step_sql_timeout,
+                llm_timeout_s=step_llm_timeout,
+                budget=active_budget,
             )
             ws = ctx.setdefault("workspace_results", {})
             ws["text_to_sql"] = sql_res.to_dict()
@@ -378,7 +410,8 @@ def run_research_loop(
             tool_calls_used += 1
             cached_hit = False
             cache_key: str | None = None
-            if memory is not None and hasattr(memory, "key"):
+            cacheable = planned.tool not in {"chart", "charts", "text_to_sql"}
+            if cacheable and memory is not None and hasattr(memory, "key"):
                 try:
                     cache_key = memory.key(
                         planned.tool, planned.params, [bool(history_list)]
@@ -386,8 +419,10 @@ def run_research_loop(
                     cached = memory.cache.get(cache_key)
                 except Exception:
                     cached = None
-                if isinstance(cached, dict) and isinstance(
-                    cached.get("summary"), str
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("validated") is True
+                    and isinstance(cached.get("summary"), str)
                 ):
                     summary = f"{cached['summary']} (cached)"
                     saved_ctx = cached.get("ctx")
@@ -403,15 +438,25 @@ def run_research_loop(
                 try:
                     summary = handler(table, planned.params, ctx)
                     status = "ok"
-                    if memory is not None and cache_key is not None:
+                    if (
+                        cacheable
+                        and memory is not None
+                        and cache_key is not None
+                        and not active_budget.is_cancelled()
+                    ):
                         saved_ctx = _snapshot_tool_ctx(planned.tool, ctx)
-                        try:
-                            memory.cache.put(
-                                cache_key,
-                                {"summary": summary, "ctx": saved_ctx},
-                            )
-                        except Exception:
-                            pass
+                        if saved_ctx:
+                            try:
+                                memory.cache.put(
+                                    cache_key,
+                                    {
+                                        "validated": True,
+                                        "summary": summary,
+                                        "ctx": saved_ctx,
+                                    },
+                                )
+                            except Exception:
+                                pass
                 except Exception as exc:
                     summary = f"Tool '{planned.tool}' failed: {exc}"
                     status = "error"

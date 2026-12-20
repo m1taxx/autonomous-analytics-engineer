@@ -160,6 +160,7 @@ export function AnalyticsWorkspaceView({
   const [sending, setSending] = useState(false);
   const [activeResponseId, setActiveResponseId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [researchMode, setResearchMode] = useState<"fast" | "deep">("fast");
   const [warehouseStatus, setWarehouseStatus] = useState<WarehouseStatus | null>(
     null,
   );
@@ -348,6 +349,7 @@ export function AnalyticsWorkspaceView({
           conversationId: scope.id,
           sheet,
           useLlm,
+          researchMode,
         },
         {
           onPhase: (phase) => patchAssistant((m) => ({ ...m, phases: [...(m.phases ?? []), phase] })),
@@ -377,6 +379,8 @@ export function AnalyticsWorkspaceView({
             })),
           onToken: (delta: string) =>
             patchAssistant((m) => ({ ...m, content: m.content + delta })),
+          onReplace: ({ text }: { text: string; verified?: boolean }) =>
+            patchAssistant((m) => ({ ...m, content: text })),
           onDone: (meta: AgentMessageMeta) =>
             patchAssistant((m) => ({ ...m, meta })),
         },
@@ -417,6 +421,38 @@ export function AnalyticsWorkspaceView({
           >
             {useLlm ? "Ollama" : "Deterministic"}
           </button>
+          {useLlm ? (
+            <div
+              role="group"
+              aria-label="Research mode"
+              className="inline-flex items-center rounded-full border border-[var(--aae-border)] bg-black/20 p-0.5 text-xs"
+            >
+              <button
+                type="button"
+                aria-pressed={researchMode === "fast"}
+                onClick={() => setResearchMode("fast")}
+                className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                  researchMode === "fast"
+                    ? "bg-emerald-500/20 text-emerald-200"
+                    : "text-[var(--aae-muted)] hover:text-[var(--aae-text)]"
+                }`}
+              >
+                Fast
+              </button>
+              <button
+                type="button"
+                aria-pressed={researchMode === "deep"}
+                onClick={() => setResearchMode("deep")}
+                className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                  researchMode === "deep"
+                    ? "bg-violet-500/20 text-violet-200"
+                    : "text-[var(--aae-muted)] hover:text-[var(--aae-text)]"
+                }`}
+              >
+                Deep
+              </button>
+            </div>
+          ) : null}
           <AgentRuntimeStatus enabled={useLlm} />
         </div>
       </div>

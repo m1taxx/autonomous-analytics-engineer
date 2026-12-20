@@ -1,19 +1,44 @@
-"""Live API adapter connecting the LLM-first research loop to /api/v1/agent*."""
+"""Live API adapter connecting Fast deterministic + Deep LLM-first loops."""
 
 from __future__ import annotations
 
 import json
+import queue
+import re
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 from aae.agent.evidence import EvidenceStore, populate_evidence_from_payload
-from aae.agent.graph import run_agent_turn, stream_agent_live
-from aae.agent.models import AgentLimits, ValidationCheck
-from aae.agent.research_runner import ResearchLoopResult, run_research_loop
+from aae.agent.graph import (
+    _deterministic_plan,
+    run_agent_turn,
+    stream_agent_live,
+)
+from aae.agent.handlers import TOOL_HANDLERS
+from aae.agent.models import (
+    AgentLimits,
+    ExecutionBudget,
+    ToolExecutionRecord,
+    ValidationCheck,
+    normalize_research_mode,
+    research_mode_limits,
+)
+from aae.agent.research_runner import (
+    ResearchLoopResult,
+    _snapshot_tool_ctx,
+    extract_structured_observation,
+    run_research_loop,
+)
 from aae.agent.synthesis import synthesize_research_answer
+from aae.agent.tools import validate_tool_call
 from aae.agent.validator import validate_agent_results
 from aae.analytics import AnalyticsTable
+from aae.chat import normalize_history
 from aae.llm import DisabledProvider, LLMProvider
+
+HEARTBEAT_INTERVAL_S = 5.0
+_CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -59,14 +84,175 @@ def _build_research_payload(
     }
 
 
-def _format_research_reply(result: ResearchLoopResult) -> str:
-    if result.clarifying_question:
-        return result.clarifying_question
-    lines = [
-        f"- **{r.tool}** ({r.status}): {r.summary}"
-        for r in result.tool_records
-    ]
-    return "\n".join(lines) if lines else "No analytical steps were executed."
+def _needs_deep_research_hint(result: ResearchLoopResult) -> bool:
+    if not result.executed_tools:
+        return True
+    for rec in result.tool_records:
+        if rec.status == "error" or rec.summary.startswith("Skipped "):
+            return True
+    return False
+
+
+def _deep_research_hint_text(question: str) -> str:
+    if _CYRILLIC_RE.search(question):
+        return (
+            "\n\nДанных или стандартных инструментов оказалось недостаточно "
+            "для полного ответа — попробуйте режим **Deep Research** "
+            "для многошагового исследования и SQL."
+        )
+    return (
+        "\n\nStandard tools did not have enough coverage for a complete answer — "
+        "try **Deep Research** mode for multi-step investigation and SQL."
+    )
+
+
+def run_deterministic_fast_tools(
+    table: AnalyticsTable,
+    message: str,
+    *,
+    warehouse_tables: dict[str, AnalyticsTable] | None = None,
+    history: Sequence[dict[str, str]] | None = None,
+    budget: ExecutionBudget | None = None,
+    memory: Any = None,
+    on_tool_event: Callable[[dict[str, Any]], None] | None = None,
+) -> ResearchLoopResult:
+    """Collect analytical tool results deterministically for Fast Mode.
+
+    Makes ZERO LLM calls, respects ``budget.cancel_event``, reuses validated
+    ``AnalysisCache`` entries, and attaches compact structured observations for
+    the single follow-up conversational synthesis call.
+    """
+    active_budget = budget or ExecutionBudget(timeout_s=60.0)
+    tables_map = dict(warehouse_tables) if warehouse_tables else {}
+    tables_map.setdefault("dataset", table)
+    ctx: dict[str, Any] = {
+        "source_name": table.source_name,
+        "warehouse_tables": tables_map,
+        "question": message,
+    }
+    history_msgs = normalize_history(list(history) if history else None)
+    planned_raw = _deterministic_plan(message, history_msgs, tables_map)
+    if not planned_raw:
+        planned_raw = [{"tool": "profile", "params": {}}]
+
+    observations: list[dict[str, Any]] = []
+    executed_tools: list[str] = []
+    tool_records: list[ToolExecutionRecord] = []
+
+    for step in planned_raw:
+        if active_budget.is_cancelled():
+            return ResearchLoopResult(
+                plan_mode="cancelled",
+                iterations=1,
+                executed_tools=executed_tools,
+                tool_records=tool_records,
+                observations=observations,
+                ctx=ctx,
+                fallback_reason="Fast mode cancelled by user.",
+            )
+        if active_budget.is_exhausted():
+            return ResearchLoopResult(
+                plan_mode="budget_exhausted",
+                iterations=1,
+                executed_tools=executed_tools,
+                tool_records=tool_records,
+                observations=observations,
+                ctx=ctx,
+                fallback_reason=(
+                    f"Global budget ({active_budget.timeout_s:.1f}s) exhausted."
+                ),
+            )
+        planned, val_err = validate_tool_call(
+            str(step.get("tool", "")), step.get("params") or {}
+        )
+        if val_err is not None or planned is None:
+            continue
+        handler = TOOL_HANDLERS.get(planned.tool)
+        if handler is None:
+            continue
+
+        cached_hit = False
+        cache_key: str | None = None
+        cacheable = planned.tool not in {"chart", "charts", "text_to_sql"}
+        if cacheable and memory is not None and hasattr(memory, "key"):
+            try:
+                cache_key = memory.key(
+                    planned.tool, planned.params, [bool(history_msgs)]
+                )
+                cached = memory.cache.get(cache_key)
+            except Exception:
+                cached = None
+            if (
+                isinstance(cached, dict)
+                and cached.get("validated") is True
+                and isinstance(cached.get("summary"), str)
+            ):
+                summary = f"{cached['summary']} (cached)"
+                saved_ctx = cached.get("ctx")
+                if isinstance(saved_ctx, dict):
+                    for k, v in saved_ctx.items():
+                        if k == "workspace_results" and isinstance(v, dict):
+                            ctx.setdefault("workspace_results", {}).update(v)
+                        else:
+                            ctx[k] = v
+                status = "ok"
+                cached_hit = True
+
+        if not cached_hit:
+            try:
+                summary = handler(table, planned.params, ctx)
+                status = "ok"
+                if (
+                    cacheable
+                    and memory is not None
+                    and cache_key is not None
+                    and not active_budget.is_cancelled()
+                ):
+                    saved_ctx = _snapshot_tool_ctx(planned.tool, ctx)
+                    if saved_ctx:
+                        try:
+                            memory.cache.put(
+                                cache_key,
+                                {
+                                    "validated": True,
+                                    "summary": summary,
+                                    "ctx": saved_ctx,
+                                },
+                            )
+                        except Exception:
+                            pass
+            except Exception as exc:
+                summary = f"Tool '{planned.tool}' failed: {exc}"
+                status = "error"
+
+        rec = ToolExecutionRecord(tool=planned.tool, status=status, summary=summary)
+        tool_records.append(rec)
+        if status == "ok":
+            executed_tools.append(planned.tool)
+
+        obs: dict[str, Any] = {
+            "step": len(observations) + 1,
+            "tool": planned.tool,
+            "params": planned.params,
+            "status": status,
+            "summary": summary,
+            "verified": False,
+        }
+        structured = extract_structured_observation(planned.tool, ctx)
+        if structured is not None:
+            obs["data"] = structured
+        observations.append(obs)
+        if on_tool_event is not None:
+            on_tool_event(obs)
+
+    return ResearchLoopResult(
+        plan_mode="fast_deterministic",
+        iterations=1,
+        executed_tools=executed_tools,
+        tool_records=tool_records,
+        observations=observations,
+        ctx=ctx,
+    )
 
 
 def run_live_research_turn(
@@ -76,18 +262,28 @@ def run_live_research_turn(
     history: Sequence[dict[str, str]] | None = None,
     limits: AgentLimits | None = None,
     use_llm: bool = True,
-    research_mode: bool = True,
+    research_mode: bool | str = "fast",
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
     extra_tables: dict[str, AnalyticsTable] | None = None,
     memory: Any = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Run LLM-first research loop on /api/v1/agent with safe fallback."""
+    """Run Fast (deterministic tools + max 1 LLM call) or Deep LLM-first mode."""
+    mode_enabled = bool(research_mode)
+    mode_name = normalize_research_mode(
+        research_mode if isinstance(research_mode, str) else "fast"
+    )
+    active_limits = research_mode_limits(mode_name, base=limits)
+    budget = ExecutionBudget(
+        timeout_s=active_limits.timeout_s,
+        cancel_event=cancel_event or threading.Event(),
+    )
     provider = (
         _resolve_local_provider(
             use_llm=use_llm,
             llm_provider_factory=llm_provider_factory,
         )
-        if research_mode
+        if mode_enabled
         else None
     )
     if provider is None:
@@ -95,28 +291,44 @@ def run_live_research_turn(
             table,
             message,
             history=history,
-            limits=limits,
+            limits=active_limits,
             use_llm=use_llm,
             llm_provider_factory=llm_provider_factory,
             extra_tables=extra_tables,
             memory=memory,
         )
 
-    result = run_research_loop(
-        table,
-        message,
-        provider=provider,
-        warehouse_tables=extra_tables,
-        history=history,
-        limits=limits,
-        memory=memory,
-    )
-    if result.used_fallback and not result.clarifying_question:
+    if mode_name == "fast":
+        result = run_deterministic_fast_tools(
+            table,
+            message,
+            warehouse_tables=extra_tables,
+            history=history,
+            budget=budget,
+            memory=memory,
+        )
+        max_repairs = 0
+    else:
+        result = run_research_loop(
+            table,
+            message,
+            provider=provider,
+            warehouse_tables=extra_tables,
+            history=history,
+            limits=active_limits,
+            budget=budget,
+            memory=memory,
+        )
+        max_repairs = 1
+
+    if result.used_fallback and not result.clarifying_question and (
+        result.plan_mode not in {"cancelled", "budget_exhausted"}
+    ):
         return run_agent_turn(
             table,
             message,
             history=history,
-            limits=limits,
+            limits=active_limits,
             use_llm=False,
             llm_provider_factory=llm_provider_factory,
             extra_tables=extra_tables,
@@ -134,24 +346,42 @@ def run_live_research_turn(
         )
 
     synthesis = synthesize_research_answer(
-        provider if (validation_ok and not result.clarifying_question) else None,
+        provider
+        if (
+            validation_ok
+            and not result.clarifying_question
+            and result.plan_mode != "cancelled"
+        )
+        else None,
         question=message,
         result=result,
         store=store,
         history=history,
-        timeout_s=(limits or AgentLimits()).llm_timeout_s,
+        timeout_s=active_limits.llm_timeout_s,
+        max_repair_attempts=max_repairs,
+        budget=budget,
     )
     checks.extend(synthesis.checks)
+    reply_text = synthesis.text
+    suggest_deep = mode_name == "fast" and _needs_deep_research_hint(result)
+    if suggest_deep:
+        reply_text += _deep_research_hint_text(message)
+
     is_verified = bool(
-        validation_ok and synthesis.verified and not result.clarifying_question
+        validation_ok
+        and synthesis.verified
+        and not result.clarifying_question
+        and result.plan_mode != "cancelled"
     )
 
     return {
-        "reply": synthesis.text,
+        "reply": reply_text,
         "source_name": table.source_name,
         "rows": payload["rows"],
         "columns": payload["columns"],
         "plan_mode": result.plan_mode,
+        "research_mode": mode_name,
+        "suggest_deep_research": suggest_deep,
         "synthesis_mode": synthesis.mode,
         "synthesis_repaired": synthesis.used_repair,
         "iterations": result.iterations,
@@ -164,12 +394,14 @@ def run_live_research_turn(
         "validation": [c.to_dict() for c in checks],
         "validation_ok": validation_ok,
         "verified": is_verified,
+        "cancelled": result.plan_mode == "cancelled",
         "clarifying_question": result.clarifying_question,
         "evidence": store.to_list(),
         "charts": result.ctx.get("charts") or [],
         "workspace_results": payload["workspace_results"],
         "used_fallback": result.used_fallback or synthesis.used_fallback,
         "fallback_reason": result.fallback_reason,
+        "elapsed_s": round(budget.elapsed(), 3),
         "provider": getattr(provider, "provider_name", "ollama"),
         "model": getattr(provider, "model", "local"),
     }
@@ -182,22 +414,29 @@ def stream_live_research(
     history: Sequence[dict[str, str]] | None = None,
     limits: AgentLimits | None = None,
     use_llm: bool = True,
-    research_mode: bool = True,
+    research_mode: bool | str = "fast",
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
     extra_tables: dict[str, AnalyticsTable] | None = None,
     memory: Any = None,
+    cancel_event: threading.Event | None = None,
+    heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
 ) -> Iterator[str]:
-    """Stream SSE events from the live LLM-first research loop.
-
-    Intermediate ``tool`` events always carry ``verified: false``. Only after
-    independent validation succeeds does ``done`` carry ``verified: true``.
-    """
+    """Stream non-buffered SSE events for Fast (60s) or Deep (120s) mode."""
+    mode_enabled = bool(research_mode)
+    mode_name = normalize_research_mode(
+        research_mode if isinstance(research_mode, str) else "fast"
+    )
+    active_limits = research_mode_limits(mode_name, base=limits)
+    budget = ExecutionBudget(
+        timeout_s=active_limits.timeout_s,
+        cancel_event=cancel_event or threading.Event(),
+    )
     provider = (
         _resolve_local_provider(
             use_llm=use_llm,
             llm_provider_factory=llm_provider_factory,
         )
-        if research_mode
+        if mode_enabled
         else None
     )
     if provider is None:
@@ -205,7 +444,7 @@ def stream_live_research(
             table,
             message,
             history=history,
-            limits=limits,
+            limits=active_limits,
             use_llm=use_llm,
             llm_provider_factory=llm_provider_factory,
             extra_tables=extra_tables,
@@ -213,10 +452,13 @@ def stream_live_research(
         )
         return
 
+    yield _sse("phase", {"phase": "planning", "label": "Planning"})
     yield _sse(
         "plan",
         {
-            "mode": "llm_research",
+            "mode": "fast_deterministic" if mode_name == "fast" else "llm_research",
+            "research_mode": mode_name,
+            "timeout_s": active_limits.timeout_s,
             "iterations": 0,
             "retries": 0,
             "tool_calls_used": 0,
@@ -224,90 +466,236 @@ def stream_live_research(
         },
     )
 
-    emitted_events: list[dict[str, Any]] = []
-    result = run_research_loop(
-        table,
-        message,
-        provider=provider,
-        warehouse_tables=extra_tables,
-        history=history,
-        limits=limits,
-        memory=memory,
-        on_tool_event=emitted_events.append,
-    )
+    events_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+    holder: dict[str, ResearchLoopResult] = {}
 
-    if result.used_fallback and not result.clarifying_question:
-        yield from stream_agent_live(
-            table,
-            message,
-            history=history,
-            limits=limits,
-            use_llm=False,
-            llm_provider_factory=llm_provider_factory,
-            extra_tables=extra_tables,
-            memory=memory,
+    def _on_tool(obs: dict[str, Any]) -> None:
+        tool_name = str(obs.get("tool", ""))
+        phase_label = (
+            "Querying data"
+            if tool_name in {"sql_query", "text_to_sql"}
+            else "Executing tools"
         )
-        return
-
-    for event in emitted_events:
-        yield _sse(
-            "tool",
-            {
-                "tool": event["tool"],
-                "status": event["status"],
-                "summary": event["summary"],
-                "verified": False,
-            },
+        events_q.put(("phase", {"phase": "tool", "label": phase_label}))
+        events_q.put(
+            (
+                "tool",
+                {
+                    "tool": tool_name,
+                    "status": obs.get("status", "ok"),
+                    "summary": obs.get("summary", ""),
+                    "verified": False,
+                },
+            )
         )
 
-    payload = _build_research_payload(table, result)
-    store = EvidenceStore()
-    populate_evidence_from_payload(store, payload, result.executed_tools)
-    if store.all():
-        yield _sse("evidence", {"items": store.to_list()})
+    def _run_worker() -> None:
+        try:
+            if mode_name == "fast":
+                res = run_deterministic_fast_tools(
+                    table,
+                    message,
+                    warehouse_tables=extra_tables,
+                    history=history,
+                    budget=budget,
+                    memory=memory,
+                    on_tool_event=_on_tool,
+                )
+            else:
+                res = run_research_loop(
+                    table,
+                    message,
+                    provider=provider,
+                    warehouse_tables=extra_tables,
+                    history=history,
+                    limits=active_limits,
+                    budget=budget,
+                    memory=memory,
+                    on_tool_event=_on_tool,
+                )
+            holder["result"] = res
+        except Exception as exc:
+            events_q.put(("error", {"message": str(exc)}))
+        finally:
+            events_q.put(("__loop_done__", None))
 
-    checks: list[ValidationCheck] = []
-    validation_ok = False
-    if result.executed_tools:
-        checks, validation_ok = validate_agent_results(
-            payload, result.executed_tools, store
-        )
-        for check in checks:
+    worker = threading.Thread(target=_run_worker, daemon=True)
+    worker.start()
+
+    try:
+        while True:
+            try:
+                kind, data = events_q.get(timeout=max(0.05, heartbeat_interval_s))
+            except queue.Empty:
+                if budget.is_cancelled():
+                    break
+                yield _sse(
+                    "heartbeat",
+                    {"elapsed_s": round(budget.elapsed(), 2)},
+                )
+                continue
+            if kind == "__loop_done__":
+                break
+            if kind == "error":
+                yield _sse("error", data)
+                return
+            yield _sse(kind, data)
+
+        result = holder.get("result")
+        if result is None or budget.is_cancelled() or result.plan_mode == "cancelled":
+            yield _sse(
+                "done",
+                {
+                    "source_name": table.source_name,
+                    "plan_mode": "cancelled",
+                    "research_mode": mode_name,
+                    "cancelled": True,
+                    "verified": False,
+                    "validation_ok": False,
+                    "elapsed_s": round(budget.elapsed(), 3),
+                },
+            )
+            return
+
+        if result.used_fallback and not result.clarifying_question and (
+            result.plan_mode != "budget_exhausted"
+        ):
+            yield from stream_agent_live(
+                table,
+                message,
+                history=history,
+                limits=active_limits,
+                use_llm=False,
+                llm_provider_factory=llm_provider_factory,
+                extra_tables=extra_tables,
+                memory=memory,
+            )
+            return
+
+        yield _sse("phase", {"phase": "validating", "label": "Validating results"})
+        payload = _build_research_payload(table, result)
+        store = EvidenceStore()
+        populate_evidence_from_payload(store, payload, result.executed_tools)
+        if store.all():
+            yield _sse("evidence", {"items": store.to_list()})
+
+        checks: list[ValidationCheck] = []
+        validation_ok = False
+        if result.executed_tools:
+            checks, validation_ok = validate_agent_results(
+                payload, result.executed_tools, store
+            )
+            for check in checks:
+                yield _sse("validation", check.to_dict())
+
+        yield _sse("phase", {"phase": "generating", "label": "Generating answer"})
+        synth_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        synth_holder: dict[str, Any] = {}
+        max_repairs = 0 if mode_name == "fast" else 1
+
+        def _on_token(delta: str) -> None:
+            synth_q.put(("token", {"text": delta, "verified": False}))
+
+        def _run_synth() -> None:
+            try:
+                synth_holder["result"] = synthesize_research_answer(
+                    provider
+                    if (validation_ok and not result.clarifying_question)
+                    else None,
+                    question=message,
+                    result=result,
+                    store=store,
+                    history=history,
+                    timeout_s=active_limits.llm_timeout_s,
+                    max_repair_attempts=max_repairs,
+                    budget=budget,
+                    on_token=_on_token,
+                )
+            finally:
+                synth_q.put(("__synth_done__", None))
+
+        synth_thread = threading.Thread(target=_run_synth, daemon=True)
+        synth_thread.start()
+
+        while True:
+            try:
+                kind, data = synth_q.get(timeout=max(0.05, heartbeat_interval_s))
+            except queue.Empty:
+                if budget.is_cancelled():
+                    break
+                yield _sse("heartbeat", {"elapsed_s": round(budget.elapsed(), 2)})
+                continue
+            if kind == "__synth_done__":
+                break
+            yield _sse(kind, data)
+
+        synthesis = synth_holder.get("result")
+        if synthesis is None or budget.is_cancelled():
+            yield _sse(
+                "done",
+                {
+                    "source_name": table.source_name,
+                    "plan_mode": "cancelled",
+                    "research_mode": mode_name,
+                    "cancelled": True,
+                    "verified": False,
+                    "validation_ok": False,
+                    "elapsed_s": round(budget.elapsed(), 3),
+                },
+            )
+            return
+
+        for check in synthesis.checks:
             yield _sse("validation", check.to_dict())
 
-    synthesis = synthesize_research_answer(
-        provider if (validation_ok and not result.clarifying_question) else None,
-        question=message,
-        result=result,
-        store=store,
-        history=history,
-        timeout_s=(limits or AgentLimits()).llm_timeout_s,
-    )
-    for check in synthesis.checks:
-        yield _sse("validation", check.to_dict())
+        final_text = synthesis.text
+        suggest_deep = mode_name == "fast" and _needs_deep_research_hint(result)
+        if suggest_deep:
+            final_text += _deep_research_hint_text(message)
 
-    yield _sse("token", {"text": synthesis.text})
-    yield _sse(
-        "done",
-        {
-            "source_name": table.source_name,
-            "rows": payload["rows"],
-            "columns": payload["columns"],
-            "plan_mode": result.plan_mode,
-            "synthesis_mode": synthesis.mode,
-            "synthesis_repaired": synthesis.used_repair,
-            "iterations": result.iterations,
-            "retries": result.retries,
-            "tool_calls_used": len(result.tool_records),
-            "validation_ok": validation_ok,
-            "verified": bool(
-                validation_ok
-                and synthesis.verified
-                and not result.clarifying_question
-            ),
-            "used_fallback": result.used_fallback or synthesis.used_fallback,
-            "fallback_reason": result.fallback_reason,
-            "provider": getattr(provider, "provider_name", "ollama"),
-            "model": getattr(provider, "model", "local"),
-        },
-    )
+        is_verified = bool(
+            validation_ok
+            and synthesis.verified
+            and not result.clarifying_question
+        )
+        if synthesis.streamed_preliminary:
+            if (
+                synthesis.used_repair
+                or synthesis.used_fallback
+                or not is_verified
+                or suggest_deep
+            ):
+                yield _sse(
+                    "replace",
+                    {"text": final_text, "verified": is_verified},
+                )
+        else:
+            yield _sse("token", {"text": final_text, "verified": is_verified})
+
+        yield _sse(
+            "done",
+            {
+                "source_name": table.source_name,
+                "rows": payload["rows"],
+                "columns": payload["columns"],
+                "plan_mode": result.plan_mode,
+                "research_mode": mode_name,
+                "suggest_deep_research": suggest_deep,
+                "synthesis_mode": synthesis.mode,
+                "synthesis_repaired": synthesis.used_repair,
+                "iterations": result.iterations,
+                "retries": result.retries,
+                "tool_calls_used": len(result.tool_records),
+                "validation_ok": validation_ok,
+                "verified": is_verified,
+                "cancelled": False,
+                "used_fallback": result.used_fallback or synthesis.used_fallback,
+                "fallback_reason": result.fallback_reason,
+                "elapsed_s": round(budget.elapsed(), 3),
+                "provider": getattr(provider, "provider_name", "ollama"),
+                "model": getattr(provider, "model", "local"),
+            },
+        )
+    except GeneratorExit:
+        budget.cancel()
+        raise

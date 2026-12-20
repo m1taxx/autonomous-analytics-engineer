@@ -1,8 +1,8 @@
-"""Conversational synthesis with context-aware verification and self-repair."""
+"""Conversational synthesis with streaming, verification, and self-repair."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -41,6 +41,7 @@ class SynthesisResult:
     issues: list[str] = field(default_factory=list)
     used_repair: bool = False
     used_fallback: bool = False
+    streamed_preliminary: bool = False
 
 
 def _deterministic_summary(result: ResearchLoopResult) -> str:
@@ -75,6 +76,8 @@ def synthesize_research_answer(
     history: Sequence[dict[str, str]] | None = None,
     timeout_s: float = 30.0,
     max_repair_attempts: int = 1,
+    budget: Any = None,
+    on_token: Callable[[str], None] | None = None,
 ) -> SynthesisResult:
     """Generate a natural, verified answer from research observations."""
     fallback_text = _deterministic_summary(result)
@@ -82,6 +85,12 @@ def synthesize_research_answer(
         return SynthesisResult(
             text=result.clarifying_question,
             mode="clarify",
+            verified=False,
+        )
+    if budget is not None and budget.is_cancelled():
+        return SynthesisResult(
+            text=fallback_text,
+            mode="cancelled",
             verified=False,
         )
     if (
@@ -95,31 +104,65 @@ def synthesize_research_answer(
             verified=True,
             used_fallback=True,
         )
+    if budget is not None and budget.is_exhausted():
+        return SynthesisResult(
+            text=fallback_text,
+            mode="budget_exhausted",
+            verified=bool(result.executed_tools),
+            used_fallback=True,
+            checks=[
+                ValidationCheck(
+                    name="execution_budget",
+                    status="warn",
+                    message=(
+                        "Global budget exhausted before synthesis; "
+                        "returned verified tool summary."
+                    ),
+                )
+            ],
+        )
 
-    compact_evidence = store.to_list()[:40]
+    compact_evidence = store.to_list()[:32]
     payload: dict[str, Any] = {
-        "question": question,
-        "history": list(history or [])[-6:],
-        "observations": result.observations[-10:],
+        "question": question[:600],
+        "history": list(history or [])[-4:],
+        "observations": result.observations[-6:],
         "evidence": compact_evidence,
     }
+    step_timeout = (
+        max(0.5, budget.step_timeout(timeout_s)) if budget is not None else timeout_s
+    )
+    cancel_event = getattr(budget, "cancel_event", None) if budget is not None else None
+    streamed = False
+
+    req = LLMRequest(
+        task_type="conversational_synthesis",
+        prompt=_SYNTHESIS_PROMPT,
+        payload=payload,
+        timeout_s=step_timeout,
+        num_predict=512,
+        num_ctx=4096,
+        keep_alive="10m",
+        cancel_event=cancel_event,
+    )
 
     try:
-        resp = provider.generate(
-            LLMRequest(
-                task_type="conversational_synthesis",
-                prompt=_SYNTHESIS_PROMPT,
-                payload=payload,
-                timeout_s=timeout_s,
-            )
-        )
+        stream_fn = getattr(provider, "generate_stream", None)
+        if on_token is not None and callable(stream_fn):
+            streamed = True
+            resp = stream_fn(req, on_token=on_token, cancel_event=cancel_event)
+        else:
+            resp = provider.generate(req)
         draft = resp.text.strip()
     except Exception:
         return SynthesisResult(
             text=fallback_text,
-            mode="deterministic_fallback",
+            mode="cancelled"
+            if (budget is not None and budget.is_cancelled())
+            else "deterministic_fallback",
             verified=False,
             used_fallback=True,
+            streamed_preliminary=streamed,
             checks=[
                 ValidationCheck(
                     name="synthesis_error",
@@ -135,6 +178,7 @@ def synthesize_research_answer(
             mode="deterministic_fallback",
             verified=False,
             used_fallback=True,
+            streamed_preliminary=streamed,
         )
 
     resolved, checks, issues, ok = _check_draft(draft, store)
@@ -144,17 +188,24 @@ def synthesize_research_answer(
             mode="llm_synthesis",
             verified=True,
             checks=checks,
+            streamed_preliminary=streamed,
         )
 
-    # Targeted self-repair loop for unverified / mismatched claims.
     repaired_text = resolved
     used_repair = False
     for _ in range(max(0, max_repair_attempts)):
+        if budget is not None and (budget.is_cancelled() or budget.is_exhausted()):
+            break
         used_repair = True
+        repair_timeout = (
+            max(0.5, budget.step_timeout(timeout_s))
+            if budget is not None
+            else timeout_s
+        )
         repair_payload: dict[str, Any] = {
-            "question": question,
+            "question": question[:600],
             "draft_answer": repaired_text,
-            "issues_to_fix": issues[:8],
+            "issues_to_fix": issues[:6],
             "evidence": compact_evidence,
         }
         try:
@@ -163,7 +214,11 @@ def synthesize_research_answer(
                     task_type="conversational_synthesis_repair",
                     prompt=_REPAIR_PROMPT,
                     payload=repair_payload,
-                    timeout_s=timeout_s,
+                    timeout_s=repair_timeout,
+                    num_predict=512,
+                    num_ctx=4096,
+                    keep_alive="10m",
+                    cancel_event=cancel_event,
                 )
             )
             candidate = repair_resp.text.strip()
@@ -179,6 +234,7 @@ def synthesize_research_answer(
                 verified=True,
                 checks=checks,
                 used_repair=True,
+                streamed_preliminary=streamed,
             )
 
     return SynthesisResult(
@@ -189,4 +245,5 @@ def synthesize_research_answer(
         issues=issues,
         used_repair=used_repair,
         used_fallback=True,
+        streamed_preliminary=streamed,
     )

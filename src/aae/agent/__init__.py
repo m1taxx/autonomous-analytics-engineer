@@ -16,9 +16,12 @@ from aae.agent.live_research import run_live_research_turn, stream_live_research
 from aae.agent.models import (
     AgentLimits,
     EvidenceRef,
+    ExecutionBudget,
     PlannedToolCall,
     ToolExecutionRecord,
     ValidationCheck,
+    normalize_research_mode,
+    research_mode_limits,
 )
 from aae.agent.planner import parse_llm_tool_plan, plan_with_llm
 from aae.agent.research import (
@@ -49,6 +52,7 @@ __all__ = [
     "AgentLimits",
     "EvidenceRef",
     "EvidenceStore",
+    "ExecutionBudget",
     "PlannedToolCall",
     "ResearchLoopResult",
     "SynthesisResult",
@@ -63,10 +67,12 @@ __all__ = [
     "call_signature",
     "decide_next_research_step",
     "extract_sql_text",
+    "normalize_research_mode",
     "parse_llm_tool_plan",
     "parse_research_step",
     "plan_with_llm",
     "populate_evidence_from_payload",
+    "research_mode_limits",
     "resolve_evidence_refs",
     "run_agent_turn",
     "run_live_research_turn",

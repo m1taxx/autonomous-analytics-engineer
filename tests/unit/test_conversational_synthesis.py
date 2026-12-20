@@ -221,6 +221,7 @@ def test_live_api_runs_research_sql_evidence_and_conversational_synthesis() -> N
         data={
             "message": "Which category leads revenue?",
             "use_llm": "true",
+            "research_mode": "deep",
             "history": json.dumps(
                 [{"role": "user", "content": "Analyze my orders table."}]
             ),

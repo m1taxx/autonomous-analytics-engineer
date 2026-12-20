@@ -1,7 +1,9 @@
 """Frozen contracts and configurable autonomy limits for the AAE agent."""
 
 import math
-from dataclasses import dataclass
+import threading
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -29,6 +31,76 @@ class AgentLimits:
                 raise ValueError(f"{name} must be finite and > 0.")
         if self.max_history < 0:
             raise ValueError("max_history must be >= 0.")
+
+
+def normalize_research_mode(mode: str | None) -> str:
+    """Normalize research mode to 'fast' (default) or 'deep'."""
+    if mode and str(mode).strip().lower() == "deep":
+        return "deep"
+    return "fast"
+
+
+def research_mode_limits(
+    mode: str | None, base: AgentLimits | None = None
+) -> AgentLimits:
+    """Return AgentLimits tuned for Fast Mode (30s) or Deep Research (120s)."""
+    normalized = normalize_research_mode(mode)
+    if normalized == "deep":
+        timeout_s = min(base.timeout_s, 120.0) if base else 120.0
+        llm_timeout_s = min(base.llm_timeout_s, 35.0) if base else 35.0
+        return AgentLimits(
+            max_iterations=5,
+            max_tool_calls=10,
+            max_plan_retries=2,
+            timeout_s=timeout_s,
+            max_history=12,
+            llm_timeout_s=llm_timeout_s,
+        )
+    timeout_s = min(base.timeout_s, 60.0) if base else 60.0
+    llm_timeout_s = min(base.llm_timeout_s, 45.0) if base else 45.0
+    return AgentLimits(
+        max_iterations=1,
+        max_tool_calls=4,
+        max_plan_retries=0,
+        timeout_s=timeout_s,
+        max_history=6,
+        llm_timeout_s=llm_timeout_s,
+    )
+
+
+@dataclass
+class ExecutionBudget:
+    """Single global deadline and cancellation signal shared across an agent turn."""
+
+    timeout_s: float
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    started_at: float = field(default_factory=time.monotonic)
+
+    @property
+    def deadline(self) -> float:
+        return self.started_at + max(0.0, float(self.timeout_s))
+
+    def elapsed(self) -> float:
+        return max(0.0, time.monotonic() - self.started_at)
+
+    def remaining(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
+
+    def is_cancelled(self) -> bool:
+        return self.cancel_event.is_set()
+
+    def is_exhausted(self) -> bool:
+        return self.remaining() <= 0.0
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+
+    def step_timeout(self, cap_s: float) -> float:
+        """Return bounded timeout for the next nested step."""
+        rem = self.remaining()
+        if rem <= 0.0:
+            return 0.0
+        return min(float(cap_s), rem)
 
 
 @dataclass(frozen=True)
