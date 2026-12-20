@@ -21,7 +21,8 @@ _GROUP_COLUMN_HINTS = (
     "split",
 )
 _RETENTION_FLAG_PATTERN = re.compile(
-    r"^(?:d|day)[_\-\s]?(\d+)(?:_?retained)?$", re.IGNORECASE
+    r"^(?:d|day|retention(?:[_\-\s]?d(?:ay)?)?)[_\-\s]?(\d+)(?:_?retained)?$",
+    re.IGNORECASE,
 )
 _COHORT_COLUMN_HINTS = (
     "cohort",
