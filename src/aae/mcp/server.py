@@ -1,5 +1,6 @@
 """Strictly scoped stdio MCP server exposing AAE's deterministic core."""
 
+import json
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -29,12 +30,22 @@ DB_EXTENSIONS: frozenset[str] = frozenset({".db", ".sqlite", ".sqlite3"})
 DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024
 DEFAULT_MAX_SQL_ROWS = 500
 DEFAULT_SQL_TIMEOUT_S = 10.0
+DEFAULT_MAX_RESPONSE_BYTES = 1_048_576
+DEFAULT_MAX_TABLE_ROWS = 200_000
+DEFAULT_MAX_SQL_LENGTH = 20_000
+
+
+def _validate_positive_int(value: Any, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer.")
 
 
 def _strict_json_safe(value: Any) -> Any:
     """Recursively convert values to strict JSON-compatible plain Python types."""
     if value is None or isinstance(value, (bool, str)):
         return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "0x" + bytes(value).hex()
     if isinstance(value, int):
         return int(value)
     if isinstance(value, float):
@@ -48,6 +59,45 @@ def _strict_json_safe(value: Any) -> Any:
     if hasattr(value, "item"):
         return _strict_json_safe(value.item())
     return str(value)
+
+
+def _enforce_response_size(
+    payload: dict[str, Any],
+    *,
+    max_response_bytes: int,
+    tool_name: str,
+) -> dict[str, Any]:
+    """Ensure compact UTF-8 JSON payload stays within ``max_response_bytes``."""
+    encoded_size = len(
+        json.dumps(
+            payload,
+            allow_nan=False,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    )
+    if encoded_size > max_response_bytes:
+        raise ValueError(
+            f"Tool '{tool_name}' response exceeds maximum allowed size "
+            f"({encoded_size} > {max_response_bytes} bytes). Narrow the query, "
+            "reduce max_rows, or request fewer columns/cohorts."
+        )
+    return payload
+
+
+def _enforce_table_row_limit(
+    table: Any,
+    *,
+    max_table_rows: int,
+    tool_name: str,
+) -> None:
+    """Reject in-memory analytics tables exceeding ``max_table_rows``."""
+    row_count = len(table.rows)
+    if row_count > max_table_rows:
+        raise ValueError(
+            f"Tool '{tool_name}' dataset exceeds maximum allowed rows "
+            f"({row_count} > {max_table_rows})."
+        )
 
 
 def resolve_allowed_path(
@@ -69,12 +119,7 @@ def resolve_allowed_path(
         )
     if not isinstance(raw_path, (str, Path)) or not str(raw_path).strip():
         raise ValueError("File path must be a non-empty string.")
-    if (
-        isinstance(max_file_bytes, bool)
-        or not isinstance(max_file_bytes, int)
-        or max_file_bytes <= 0
-    ):
-        raise ValueError("max_file_bytes must be a positive integer.")
+    _validate_positive_int(max_file_bytes, "max_file_bytes")
 
     canonical_roots: list[Path] = []
     for root in allowed_roots:
@@ -121,14 +166,16 @@ def create_mcp_server(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_sql_rows: int = DEFAULT_MAX_SQL_ROWS,
     sql_timeout_s: float = DEFAULT_SQL_TIMEOUT_S,
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    max_table_rows: int = DEFAULT_MAX_TABLE_ROWS,
+    max_sql_length: int = DEFAULT_MAX_SQL_LENGTH,
 ) -> MCPServer:
     """Create a stdio MCP server exposing 5 deterministic read-only AAE tools."""
-    if (
-        isinstance(max_sql_rows, bool)
-        or not isinstance(max_sql_rows, int)
-        or max_sql_rows <= 0
-    ):
-        raise ValueError("max_sql_rows must be a positive integer.")
+    _validate_positive_int(max_file_bytes, "max_file_bytes")
+    _validate_positive_int(max_sql_rows, "max_sql_rows")
+    _validate_positive_int(max_response_bytes, "max_response_bytes")
+    _validate_positive_int(max_table_rows, "max_table_rows")
+    _validate_positive_int(max_sql_length, "max_sql_length")
     if (
         isinstance(sql_timeout_s, bool)
         or not isinstance(sql_timeout_s, (int, float))
@@ -163,7 +210,12 @@ def create_mcp_server(
             profile = profile_excel(resolved, sheet_name=sheet)
         else:
             profile = profile_csv(resolved)
-        return _strict_json_safe(profile_to_dict(profile))
+        payload = _strict_json_safe(profile_to_dict(profile))
+        return _enforce_response_size(
+            payload,
+            max_response_bytes=max_response_bytes,
+            tool_name="profile_dataset",
+        )
 
     @server.tool()
     def validate_dataset(
@@ -180,8 +232,18 @@ def create_mcp_server(
         )
         schema = schema_from_dict(schema_dict)
         table = load_analytics_table(resolved, sheet_name=sheet)
+        _enforce_table_row_limit(
+            table,
+            max_table_rows=max_table_rows,
+            tool_name="validate_dataset",
+        )
         report = validate_table_schema(table, schema)
-        return _strict_json_safe(validation_report_to_dict(report))
+        payload = _strict_json_safe(validation_report_to_dict(report))
+        return _enforce_response_size(
+            payload,
+            max_response_bytes=max_response_bytes,
+            tool_name="validate_dataset",
+        )
 
     @server.tool()
     def evaluate_ab(
@@ -204,6 +266,11 @@ def create_mcp_server(
             max_file_bytes=max_file_bytes,
         )
         table = load_analytics_table(resolved, sheet_name=sheet)
+        _enforce_table_row_limit(
+            table,
+            max_table_rows=max_table_rows,
+            tool_name="evaluate_ab",
+        )
         report = evaluate_ab_experiment(
             table,
             group_column=group_column,
@@ -215,7 +282,12 @@ def create_mcp_server(
             alpha=alpha,
             correction_method=correction_method,  # type: ignore[arg-type]
         )
-        return _strict_json_safe(ab_report_to_dict(report))
+        payload = _strict_json_safe(ab_report_to_dict(report))
+        return _enforce_response_size(
+            payload,
+            max_response_bytes=max_response_bytes,
+            tool_name="evaluate_ab",
+        )
 
     @server.tool()
     def compute_retention(
@@ -232,12 +304,22 @@ def create_mcp_server(
             max_file_bytes=max_file_bytes,
         )
         table = load_analytics_table(resolved, sheet_name=sheet)
+        _enforce_table_row_limit(
+            table,
+            max_table_rows=max_table_rows,
+            tool_name="compute_retention",
+        )
         report = compute_retention_from_flags(
             table,
             flag_columns,
             cohort_column=cohort_column,
         )
-        return _strict_json_safe(retention_to_dict(report))
+        payload = _strict_json_safe(retention_to_dict(report))
+        return _enforce_response_size(
+            payload,
+            max_response_bytes=max_response_bytes,
+            tool_name="compute_retention",
+        )
 
     @server.tool()
     def query_sqlite_readonly(
@@ -255,6 +337,10 @@ def create_mcp_server(
             raise ValueError(
                 f"max_rows must be an integer between 1 and {max_sql_rows}."
             )
+        if not isinstance(sql, str) or len(sql) > max_sql_length:
+            raise ValueError(
+                f"SQL query length exceeds maximum allowed limit ({max_sql_length})."
+            )
         resolved = resolve_allowed_path(
             db_path,
             roots,
@@ -270,6 +356,11 @@ def create_mcp_server(
             )
         finally:
             engine.close()
-        return _strict_json_safe(query_result_to_dict(result))
+        payload = _strict_json_safe(query_result_to_dict(result))
+        return _enforce_response_size(
+            payload,
+            max_response_bytes=max_response_bytes,
+            tool_name="query_sqlite_readonly",
+        )
 
     return server
