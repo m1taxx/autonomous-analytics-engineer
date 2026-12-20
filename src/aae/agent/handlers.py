@@ -97,11 +97,34 @@ def handle_retention(
     table: AnalyticsTable, params: dict[str, Any], ctx: ToolContext
 ) -> str:
     """Compute retention rates from detected retention flag columns."""
-    flags, _cohort = _find_retention_flags(table)
+    flags, cohort = _find_retention_flags(table)
     if not flags:
         ctx["retention_report"] = None
         return "Skipped retention: no D1/D7/D30-style flag columns detected."
-    report = compute_retention_from_flags(table, flags)
+    # Prefer the experiment split for group-comparison requests and use a
+    # detected cohort column otherwise. Avoid high-cardinality/PII groupings.
+    split = _find_two_group_column(table)
+    if (
+        ctx.get("compare_retention_groups") and split
+        and not (cohort and ctx.get("prefer_retention_cohort"))
+    ):
+        cohort = split[0]
+    elif cohort is None and split:
+        cohort = split[0]
+    if not params.get("include_cohorts", True) and not ctx.get(
+        "compare_retention_groups"
+    ):
+        cohort = None
+    if cohort is not None:
+        index = table.columns.index(cohort)
+        groups: set[str] = set()
+        for row in table.rows:
+            groups.add("<missing>" if row[index] is None else str(row[index]))
+            if len(groups) > 20:
+                cohort = None
+                break
+    report = compute_retention_from_flags(table, flags, cohort_column=cohort)
+    ctx["retention_group_column"] = cohort
     ctx["retention_report"] = retention_to_dict(report)
     labels = ", ".join(flags.keys())
     return f"Computed retention windows ({labels}) across {report.total_users:,} users."
