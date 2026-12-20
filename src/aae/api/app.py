@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from aae import __version__
+from aae.agent import run_agent_turn, stream_agent_events
 from aae.analytics import (
     compute_cohort_retention,
     compute_retention_from_flags,
@@ -421,6 +422,60 @@ def create_app(
 
         return StreamingResponse(
             stream_chat_events(result),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @application.post("/api/v1/agent")
+    async def agent_turn(
+        file: UploadFile = File(...),  # noqa: B008
+        message: str = Form(...),
+        history_json: str | None = Form(default=None),
+        sheet: str | None = Form(default=None),
+        use_llm: bool = Form(default=True),
+    ) -> dict[str, Any]:
+        try:
+            history = _parse_chat_history(history_json)
+            async with save_upload_tempfile(
+                file, max_upload_bytes=max_upload_bytes
+            ) as temp_path:
+                table = _load_uploaded_table(str(temp_path), sheet)
+                return run_agent_turn(
+                    table,
+                    message,
+                    history=history,
+                    use_llm=use_llm,
+                    llm_provider_factory=resolved_llm_factory,
+                )
+        except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/api/v1/agent/stream")
+    async def agent_stream(
+        file: UploadFile = File(...),  # noqa: B008
+        message: str = Form(...),
+        history_json: str | None = Form(default=None),
+        sheet: str | None = Form(default=None),
+        use_llm: bool = Form(default=True),
+    ) -> StreamingResponse:
+        try:
+            history = _parse_chat_history(history_json)
+            async with save_upload_tempfile(
+                file, max_upload_bytes=max_upload_bytes
+            ) as temp_path:
+                table = _load_uploaded_table(str(temp_path), sheet)
+                result = run_agent_turn(
+                    table,
+                    message,
+                    history=history,
+                    use_llm=use_llm,
+                    llm_provider_factory=resolved_llm_factory,
+                )
+        except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            stream_agent_events(result),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
