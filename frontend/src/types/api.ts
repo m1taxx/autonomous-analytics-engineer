@@ -251,3 +251,41 @@ export interface AutonomousResponse {
   execution_notes: string[];
   summary?: SummaryResult;
 }
+
+export interface ChatToolCall {
+  tool: string;
+  status: string;
+  summary: string;
+}
+
+export interface ChatChartItem {
+  id: string;
+  title: string;
+  figure: PlotlyFigure;
+}
+
+export interface ChatStreamMeta {
+  source_name: string | null;
+  rows: number | null;
+  columns: number | null;
+  used_fallback: boolean;
+  fallback_reason: string | null;
+  provider: string;
+  model: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  tools?: ChatToolCall[];
+  charts?: ChatChartItem[];
+  meta?: ChatStreamMeta;
+}
+
+export interface ChatResponse extends ChatStreamMeta {
+  reply: string;
+  tools: ChatToolCall[];
+  charts: ChatChartItem[];
+}

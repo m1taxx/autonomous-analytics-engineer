@@ -1,5 +1,9 @@
 import type {
   ABResponse,
+  AutonomousResponse,
+  ChatChartItem,
+  ChatStreamMeta,
+  ChatToolCall,
   HealthResponse,
   ProfileResponse,
   RetentionResponse,
@@ -145,7 +149,7 @@ export interface AutonomousRequestParams {
 
 export async function runAutonomous(
   params: AutonomousRequestParams,
-): Promise<import("../types/api").AutonomousResponse> {
+): Promise<AutonomousResponse> {
   const form = new FormData();
   form.append("file", params.file);
   if (params.question?.trim()) form.append("question", params.question.trim());
@@ -153,5 +157,94 @@ export async function runAutonomous(
   form.append("summarize", params.summarize ? "true" : "false");
 
   const res = await fetch("/api/v1/autonomous", { method: "POST", body: form });
-  return handleJsonResponse<import("../types/api").AutonomousResponse>(res);
+  return handleJsonResponse<AutonomousResponse>(res);
+}
+
+export interface ChatRequestParams {
+  file: File;
+  message: string;
+  history: Array<{ role: "user" | "assistant"; content: string }>;
+  sheet?: string;
+  useLlm?: boolean;
+}
+
+export interface ChatStreamHandlers {
+  onTool?: (tool: ChatToolCall) => void;
+  onChart?: (chart: ChatChartItem) => void;
+  onToken?: (text: string) => void;
+  onDone?: (meta: ChatStreamMeta) => void;
+}
+
+export async function streamChat(
+  params: ChatRequestParams,
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const form = new FormData();
+  form.append("file", params.file);
+  form.append("message", params.message);
+  form.append("history_json", JSON.stringify(params.history.slice(-20)));
+  form.append("use_llm", params.useLlm ? "true" : "false");
+  if (params.sheet?.trim()) form.append("sheet", params.sheet.trim());
+
+  const res = await fetch("/api/v1/chat/stream", {
+    method: "POST",
+    body: form,
+    signal,
+  });
+
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      // keep default message
+    }
+    throw new Error(detail);
+  }
+
+  if (!res.body) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  const dispatch = (rawBlock: string) => {
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of rawBlock.split("\n")) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const payload = JSON.parse(dataLines.join("\n")) as unknown;
+    if (eventName === "tool") handlers.onTool?.(payload as ChatToolCall);
+    else if (eventName === "chart") handlers.onChart?.(payload as ChatChartItem);
+    else if (eventName === "token") {
+      handlers.onToken?.((payload as { text?: string }).text ?? "");
+    } else if (eventName === "done") {
+      handlers.onDone?.(payload as ChatStreamMeta);
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let splitIdx = buffer.indexOf("\n\n");
+    while (splitIdx !== -1) {
+      const block = buffer.slice(0, splitIdx).trim();
+      buffer = buffer.slice(splitIdx + 2);
+      if (block) dispatch(block);
+      splitIdx = buffer.indexOf("\n\n");
+    }
+  }
+  const trailing = buffer.trim();
+  if (trailing) dispatch(trailing);
 }
