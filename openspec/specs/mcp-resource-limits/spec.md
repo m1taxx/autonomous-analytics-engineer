@@ -2,11 +2,11 @@
 
 ## Purpose
 
-TBD - created by archiving change mcp-resource-limits. Update Purpose after archive.
+Bound successful MCP tool payloads, loaded analytics table rows and SQL query length, while maintaining strict JSON compatibility. These are application-level checks, not OS process memory or MCP wire-size limits.
 
 ## Requirements
 
-### Requirement: Global Serialized Response Size Cap
+### Requirement: Serialized Tool Payload Size Cap
 All 5 MCP tools SHALL enforce `max_response_bytes` (default 1 MiB UTF-8 compact JSON) before returning a response and raise a descriptive error when exceeded.
 
 #### Scenario: Response exceeds max_response_bytes
