@@ -35,6 +35,50 @@ class ChartsParams(_StrictToolParams):
     max_charts: int = Field(default=3, ge=1, le=5)
 
 
+class FilterParams(_StrictToolParams):
+    column: str = Field(min_length=1)
+    op: str = Field(pattern=r"^(eq|ne|gt|gte|lt|lte|contains)$")
+    value: Any
+    limit: int = Field(default=50, ge=1, le=500)
+
+
+class GroupAggParams(_StrictToolParams):
+    group_by: str = Field(min_length=1)
+    metric: str = Field(min_length=1)
+    agg: str = Field(default="mean", pattern=r"^(count|sum|mean|median|min|max)$")
+    limit: int = Field(default=25, ge=1, le=200)
+
+
+class DistributionParams(_StrictToolParams):
+    column: str = Field(min_length=1)
+    bins: int = Field(default=8, ge=2, le=30)
+
+
+class CorrelationMatrixParams(_StrictToolParams):
+    columns: list[str] | None = None
+
+
+class SegmentCompareParams(_StrictToolParams):
+    segment_column: str = Field(min_length=1)
+    metric_column: str = Field(min_length=1)
+
+
+class LinearRegressionParams(_StrictToolParams):
+    x_column: str = Field(min_length=1)
+    y_column: str = Field(min_length=1)
+
+
+class TimeSeriesParams(_StrictToolParams):
+    time_column: str = Field(min_length=1)
+    metric_column: str = Field(min_length=1)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class SQLQueryParams(_StrictToolParams):
+    sql: str = Field(min_length=1)
+    max_rows: int = Field(default=200, ge=1, le=1000)
+
+
 TOOL_MODELS: dict[str, type[_StrictToolParams]] = {
     "profile": ProfileParams,
     "ab": ABParams,
@@ -43,6 +87,14 @@ TOOL_MODELS: dict[str, type[_StrictToolParams]] = {
     "correlations": CorrelationsParams,
     "chart": ChartsParams,
     "charts": ChartsParams,
+    "filter": FilterParams,
+    "group_agg": GroupAggParams,
+    "distribution": DistributionParams,
+    "correlation_matrix": CorrelationMatrixParams,
+    "segment_compare": SegmentCompareParams,
+    "linear_regression": LinearRegressionParams,
+    "time_series": TimeSeriesParams,
+    "sql_query": SQLQueryParams,
 }
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
@@ -53,6 +105,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "correlations": "Pairwise Pearson correlation scan across numeric columns.",
     "chart": "Build inline Plotly visualizations for computed analyses.",
     "charts": "Build inline Plotly visualizations for computed analyses.",
+    "filter": "Filter rows using an explicit comparison operator.",
+    "group_agg": "Group rows by a category and aggregate a numeric metric.",
+    "distribution": "Histogram bins and summary statistics for a numeric column.",
+    "correlation_matrix": "Full pairwise Pearson correlation matrix.",
+    "segment_compare": "Compare mean, median, std, and lift across segments.",
+    "linear_regression": "Simple OLS linear regression (slope, intercept, R2, RMSE).",
+    "time_series": "Time-ordered metric aggregation, moving average, and trend.",
+    "sql_query": "Controlled read-only SQL across registered tables (JOIN/window).",
 }
 
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {

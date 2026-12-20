@@ -69,8 +69,14 @@ const WorkspaceView = lazy(() =>
 const AiAnalystView = lazy(() =>
   import("./views/AiAnalystView").then((m) => ({ default: m.AiAnalystView })),
 );
+const AnalyticsWorkspaceView = lazy(() =>
+  import("./views/AnalyticsWorkspaceView").then((m) => ({
+    default: m.AnalyticsWorkspaceView,
+  })),
+);
 
 type TabId =
+  | "analytics_workspace"
   | "profile"
   | "validate"
   | "ab"
@@ -81,6 +87,7 @@ type TabId =
   | "sql";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
+  { id: "analytics_workspace", label: "Analytics Workspace", icon: Sparkles },
   { id: "profile", label: "Dataset Profile", icon: BarChart3 },
   { id: "validate", label: "Schema Validation", icon: ShieldCheck },
   { id: "ab", label: "A/B Experiment", icon: FlaskConical },
@@ -463,13 +470,29 @@ export default function App() {
         </header>
 
         <main className="aae-main mx-auto w-full max-w-[1440px] flex-1 space-y-6 p-4 md:p-7 lg:p-9">
-          {activeTab !== "sql" && activeTab !== "workspace" ? (
+          {activeTab !== "sql" &&
+          activeTab !== "workspace" &&
+          activeTab !== "analytics_workspace" ? (
             <FileDropzone
               file={file}
               sheet={sheet}
               onFileChange={handleFileChange}
               onSheetChange={setSheet}
             />
+          ) : null}
+
+          {activeTab === "analytics_workspace" ? (
+            <Suspense
+              fallback={<LoadingBanner label="Loading Analytics Workspace..." />}
+            >
+              <AnalyticsWorkspaceView
+                initialFile={file}
+                sheet={sheet}
+                dark={dark}
+                useLlm={summarize}
+                onUseLlmChange={setSummarize}
+              />
+            </Suspense>
           ) : null}
 
           {activeTab === "profile" ? (

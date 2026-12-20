@@ -29,6 +29,10 @@ viz = [
 mcp = [
     "mcp>=1.0",
 ]
+warehouse = [
+    "duckdb>=1.2",
+    "pyarrow>=18.0",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
