@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 FAST_BUDGET_CHOICES: tuple[int, ...] = (60, 90, 120)
-DEFAULT_FAST_BUDGET_S = 60.0
+DEFAULT_FAST_BUDGET_S = 90.0
 
 
 def resolve_fast_budget_s(explicit: float | int | None = None) -> float:

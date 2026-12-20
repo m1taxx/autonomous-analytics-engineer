@@ -154,6 +154,18 @@ function fallbackReasonLabel(reason: string): string {
       return "Time budget exhausted — verified summary shown";
     case "provider_error":
       return "Provider error — verified summary shown";
+    case "malformed_evidence_reference":
+      return "Malformed evidence reference";
+    case "unknown_evidence_reference":
+      return "Unknown evidence reference";
+    case "unsupported_number":
+      return "Unsupported number";
+    case "context_mismatch":
+      return "Context / group mismatch";
+    case "unsupported_claim":
+      return "Unsupported claim";
+    case "invalid_statistical_conclusion":
+      return "Invalid statistical conclusion";
     case "unverified_claim":
       return "Unverified claim removed";
     case "empty_response":
@@ -170,6 +182,7 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   const evidence = message.evidence ?? [];
+  const diagnostics = message.meta?.diagnostics ?? [];
   const comparison = retentionComparison(evidence);
   const failed = message.meta?.validation_ok === false || message.meta?.verified === false || message.validation?.some((c) => c.status === "error");
   const warned = message.validation?.some((c) => c.status === "warn");
@@ -208,6 +221,9 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
       Fallback reason: {fallbackReason}
       {message.meta?.partial_preserved ? " (verified partial statements kept)" : ""}
     </small>}
+    {done && message.meta?.has_hypotheses && <small className="aae-rich-note" data-testid="hypothesis-disclaimer">
+      Includes analytical hypotheses — marked assumptions are not proven facts.
+    </small>}
     {(message.tools ?? []).length > 0 && <div className="aae-rich-tools">
       {(message.tools ?? []).map((tool, i) => {
         const state = ["ok", "done"].includes(tool.status) ? "success" : ["error", "failed"].includes(tool.status) ? "error" : "warning";
@@ -231,6 +247,19 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
     {rich && !compact && (message.charts ?? []).map((chart) => <details key={chart.id} className="aae-rich-details" open={!hasRetention}>
       <summary>{chart.title}<ChevronDown size={14}/></summary><PlotlyChart figure={chart.figure} dark={dark} height={280}/>
     </details>)}
+    {!clarification && diagnostics.length > 0 && <details className="aae-rich-details" data-testid="response-details">
+      <summary>Response details ({diagnostics.length})<ChevronDown size={14}/></summary>
+      <dl className="aae-rich-evidence">{diagnostics.map((item, idx) => <div key={idx}>
+        <dt>
+          <span>{item.reason}</span>
+          <small>unverified{item.category ? ` · ${item.category}` : ""}</small>
+        </dt>
+        <dd>
+          {item.claim}
+          {item.expected ? <small> · Expected: {item.expected}</small> : null}
+        </dd>
+      </div>)}</dl>
+    </details>}
     {!clarification && evidence.length > 0 && <details className="aae-rich-details">
       <summary>Evidence ({evidence.length})<ChevronDown size={14}/></summary>
       <dl className="aae-rich-evidence">{evidence.map((ref) => <div key={ref.id}>

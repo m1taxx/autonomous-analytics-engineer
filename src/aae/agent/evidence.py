@@ -378,11 +378,40 @@ def populate_evidence_from_payload(
             )
 
 
+_UNAMBIGUOUS_BAD_REF_RE = re.compile(
+    r"`+\[\[\s*(ev_[a-zA-Z0-9_]+)\s*\]\]`+"
+    r"|`+(ev_[a-zA-Z0-9_]+)`+"
+    r"|\[\[\[\s*(ev_[a-zA-Z0-9_]+)\s*\]\]\]"
+    r"|\[\[\s+(ev_[a-zA-Z0-9_]+)\s*\]\]"
+    r"|\[\[\s*(ev_[a-zA-Z0-9_]+)\s+\]\]"
+    r"|\[\[\s*(ev_[a-zA-Z0-9_]+)\](?!\])"
+    r"|(?<!\[)\[(ev_[a-zA-Z0-9_]+)\]\]"
+    r"|(?<!\[)\[\s*(ev_[a-zA-Z0-9_]+)\s*\](?!\])"
+)
+
+
+def normalize_evidence_refs(text: str, store: EvidenceStore) -> str:
+    """Safely normalize unambiguous bracket typos ONLY for existing Evidence IDs.
+
+    Never invents or allows nonexistent Evidence IDs; unknown IDs remain
+    untouched so strict validation still flags them.
+    """
+
+    def _fix(match: re.Match[str]) -> str:
+        ev_id = next((g for g in match.groups() if g), "")
+        if ev_id and store.get(ev_id) is not None:
+            return f"[[{ev_id}]]"
+        return match.group(0)
+
+    return _UNAMBIGUOUS_BAD_REF_RE.sub(_fix, text)
+
+
 def resolve_evidence_refs(text: str, store: EvidenceStore) -> tuple[str, list[str]]:
     """Replace [[ev_id]] placeholders with exact verified display values.
 
     Returns (resolved_text, unresolved_ids).
     """
+    normalized = normalize_evidence_refs(text, store)
     unresolved: list[str] = []
 
     def _replace(match: re.Match[str]) -> str:
@@ -394,9 +423,9 @@ def resolve_evidence_refs(text: str, store: EvidenceStore) -> tuple[str, list[st
             return f"[unverified:{ev_id}]"
         return ref.display
 
-    # Check the original text so literal bracket sequences in dataset labels
+    # Check the normalized text so literal bracket sequences in dataset labels
     # inserted by substitution are not mistaken for model references.
-    residue = _EVIDENCE_REF_RE.sub("", text)
+    residue = _EVIDENCE_REF_RE.sub("", normalized)
     if re.search(r"\[\[|\]\]|\bev_[a-zA-Z0-9_]+\b", residue):
         unresolved.append("malformed evidence reference")
-    return _EVIDENCE_REF_RE.sub(_replace, text), unresolved
+    return _EVIDENCE_REF_RE.sub(_replace, normalized), unresolved

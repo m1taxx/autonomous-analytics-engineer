@@ -129,7 +129,7 @@ def test_verification_failure_preserves_verified_sentence_and_rich_fallback() ->
     assert provider.calls == 1
     assert synth.verified is False
     assert synth.used_fallback is True
-    assert synth.fallback_reason == "unverified_claim"
+    assert synth.fallback_reason == "unsupported_number"
     assert synth.partial_preserved is True
     assert "Dataset has 100 rows." in synth.text
     assert "999.9%" not in synth.text
@@ -221,7 +221,7 @@ def test_stream_live_research_emits_preliminary_replace_and_reason() -> None:
     )
 
     fast_limits = research_mode_limits("fast")
-    assert fast_limits.timeout_s == 60.0
+    assert fast_limits.timeout_s == 90.0
     assert fast_limits.max_iterations == 1
     assert provider.calls == 1
 
@@ -234,12 +234,12 @@ def test_stream_live_research_emits_preliminary_replace_and_reason() -> None:
     assert len(replaces) == 1
     assert replaces[0]["preliminary"] is False
     assert replaces[0]["verified"] is False
-    assert replaces[0]["fallback_reason"] == "unverified_claim"
+    assert replaces[0]["fallback_reason"] == "unsupported_number"
     assert replaces[0]["partial_preserved"] is True
     assert "Dataset has 4 rows." in replaces[0]["text"]
     assert "777.7%" not in replaces[0]["text"]
     assert len(dones) == 1
-    assert dones[0]["fallback_reason"] == "unverified_claim"
+    assert dones[0]["fallback_reason"] == "unsupported_number"
     assert dones[0]["partial_preserved"] is True
 
 

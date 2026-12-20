@@ -1,5 +1,6 @@
 import type {
   ABResponse,
+  AgentDiagnosticItem,
   AgentEvidenceRef,
   AgentMessageMeta,
   AgentPlanEvent,
@@ -271,6 +272,7 @@ export interface AgentStreamHandlers {
     preliminary?: boolean;
     fallback_reason?: string | null;
     partial_preserved?: boolean;
+    diagnostics?: AgentDiagnosticItem[];
   }) => void;
   onDone?: (meta: AgentMessageMeta) => void;
 }
