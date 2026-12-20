@@ -8,6 +8,7 @@ import {
   FolderOpen,
   LineChart,
   Menu,
+  MessageSquare,
   Moon,
   ShieldCheck,
   Sparkles,
@@ -65,6 +66,9 @@ const SqlEditorView = lazy(() =>
 const WorkspaceView = lazy(() =>
   import("./views/WorkspaceView").then((m) => ({ default: m.WorkspaceView })),
 );
+const AiAnalystView = lazy(() =>
+  import("./views/AiAnalystView").then((m) => ({ default: m.AiAnalystView })),
+);
 
 type TabId =
   | "profile"
@@ -72,6 +76,7 @@ type TabId =
   | "ab"
   | "retention"
   | "autonomous"
+  | "chat"
   | "workspace"
   | "sql";
 
@@ -81,6 +86,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
   { id: "ab", label: "A/B Experiment", icon: FlaskConical },
   { id: "retention", label: "Retention", icon: LineChart },
   { id: "autonomous", label: "Autonomous Analysis", icon: Sparkles },
+  { id: "chat", label: "AI Analyst", icon: MessageSquare },
   { id: "workspace", label: "Workspace", icon: FolderOpen },
   { id: "sql", label: "SQL Editor", icon: Database },
 ];
@@ -535,6 +541,18 @@ export default function App() {
               report={autoReport}
               onRun={() => void handleRunAutonomous()}
             />
+          ) : null}
+
+          {activeTab === "chat" ? (
+            <Suspense fallback={<LoadingBanner label="Loading AI Analyst..." />}>
+              <AiAnalystView
+                file={file}
+                sheet={sheet}
+                dark={dark}
+                useLlm={summarize}
+                onUseLlmChange={setSummarize}
+              />
+            </Suspense>
           ) : null}
 
           {activeTab === "workspace" ? (

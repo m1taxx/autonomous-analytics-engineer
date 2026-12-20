@@ -1,0 +1,455 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  Bot,
+  Loader2,
+  Send,
+  Sparkles,
+  Square,
+  Trash2,
+  User,
+  Wrench,
+} from "lucide-react";
+import { streamChat } from "../api/client";
+import { PlotlyChart } from "../components/PlotlyChart";
+import { ErrorBanner } from "../components/StatusBanner";
+import type {
+  ChatChartItem,
+  ChatMessage,
+  ChatStreamMeta,
+  ChatToolCall,
+} from "../types/api";
+
+const STORAGE_KEY = "aae-chat-history-v1";
+const MAX_STORED_MESSAGES = 40;
+
+const STARTER_PROMPTS = [
+  "Summarize data quality and key anomalies",
+  "Compare A/B groups and check SRM",
+  "Какая группа показала лучший retention?",
+  "Есть ли корреляции и выбросы в данных?",
+];
+
+function loadChatHistory(): ChatMessage[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is ChatMessage =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          (item as ChatMessage).role !== undefined &&
+          typeof (item as ChatMessage).content === "string",
+      )
+      .slice(-MAX_STORED_MESSAGES);
+  } catch {
+    return [];
+  }
+}
+
+function saveChatHistory(messages: ChatMessage[]): void {
+  try {
+    const slim = messages.slice(-MAX_STORED_MESSAGES).map((m) => ({
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      createdAt: m.createdAt,
+      tools: m.tools,
+      meta: m.meta,
+    }));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function renderInlineMarkdown(text: string) {
+  const lines = text.split("\n");
+  return lines.map((line, lineIdx) => {
+    const segments = line.split(/(\*\*[^*]+\*\*)/g);
+    return (
+      <p key={`line-${lineIdx}`} className={lineIdx > 0 ? "mt-1.5" : undefined}>
+        {segments.map((seg, segIdx) =>
+          seg.startsWith("**") && seg.endsWith("**") && seg.length > 4 ? (
+            <strong key={`seg-${segIdx}`} className="font-semibold text-[var(--aae-text)]">
+              {seg.slice(2, -2)}
+            </strong>
+          ) : (
+            <span key={`seg-${segIdx}`}>{seg}</span>
+          ),
+        )}
+      </p>
+    );
+  });
+}
+
+export interface AiAnalystViewProps {
+  file: File | null;
+  sheet: string;
+  dark: boolean;
+  useLlm: boolean;
+  onUseLlmChange: (next: boolean) => void;
+}
+
+export function AiAnalystView({
+  file,
+  sheet,
+  dark,
+  useLlm,
+  onUseLlmChange,
+}: AiAnalystViewProps) {
+  const [messages, setMessages] = useState<ChatMessage[]>(() => loadChatHistory());
+  const [draft, setDraft] = useState("");
+  const [streaming, setStreaming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastMeta, setLastMeta] = useState<ChatStreamMeta | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    saveChatHistory(messages);
+  }, [messages]);
+
+  useEffect(() => {
+    if (typeof endRef.current?.scrollIntoView === "function") {
+      endRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [messages, streaming]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const handleClear = () => {
+    abortRef.current?.abort();
+    setStreaming(false);
+    setError(null);
+    setLastMeta(null);
+    setMessages([]);
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStreaming(false);
+  };
+
+  const sendMessage = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || streaming) return;
+    if (!file) {
+      setError("Upload a CSV or XLSX dataset above to start chatting with AI Analyst.");
+      return;
+    }
+
+    setError(null);
+    setDraft("");
+    const userMsg: ChatMessage = {
+      id: makeId("user"),
+      role: "user",
+      content: text,
+      createdAt: new Date().toISOString(),
+    };
+    const assistantId = makeId("asst");
+    const assistantPlaceholder: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      createdAt: new Date().toISOString(),
+      tools: [],
+      charts: [],
+    };
+
+    const priorHistory = messages.slice(-20).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+    setStreaming(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await streamChat(
+        {
+          file,
+          message: text,
+          history: priorHistory,
+          sheet,
+          useLlm,
+        },
+        {
+          onTool: (tool: ChatToolCall) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, tools: [...(m.tools ?? []), tool] }
+                  : m,
+              ),
+            );
+          },
+          onChart: (chart: ChatChartItem) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, charts: [...(m.charts ?? []), chart] }
+                  : m,
+              ),
+            );
+          },
+          onToken: (piece: string) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, content: `${m.content}${piece}` }
+                  : m,
+              ),
+            );
+          },
+          onDone: (meta: ChatStreamMeta) => {
+            setLastMeta(meta);
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, meta } : m)),
+            );
+          },
+        },
+        controller.signal,
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      setMessages((prev) =>
+        prev.filter((m) => m.id !== assistantId || m.content.trim().length > 0),
+      );
+    } finally {
+      abortRef.current = null;
+      setStreaming(false);
+    }
+  };
+
+  return (
+    <section className="space-y-4">
+      <div className="aae-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-5">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-[var(--aae-text)]">
+              AI Analyst
+            </h1>
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--aae-border)] bg-[var(--aae-bg)] px-2.5 py-0.5 text-xs font-medium text-[var(--aae-text-muted)]">
+              <Sparkles className="h-3 w-3 text-[var(--aae-accent)]" />
+              {lastMeta && !lastMeta.used_fallback
+                ? `Local LLM · ${lastMeta.provider}`
+                : "Tool-grounded · Deterministic"}
+            </span>
+          </div>
+          <p className="text-sm text-[var(--aae-text-muted)]">
+            {file
+              ? `Dataset: ${file.name}${lastMeta?.rows != null ? ` · ${lastMeta.rows.toLocaleString()} rows · ${lastMeta.columns ?? 0} cols` : ""}`
+              : "Attach a CSV or XLSX file above to ask follow-up questions."}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-bg)] px-3 py-1.5 text-xs font-medium text-[var(--aae-text)]">
+            <input
+              type="checkbox"
+              checked={useLlm}
+              onChange={(e) => onUseLlmChange(e.target.checked)}
+              className="accent-[var(--aae-accent)]"
+            />
+            Local LLM (Ollama)
+          </label>
+          <button
+            type="button"
+            onClick={handleClear}
+            disabled={messages.length === 0 && !streaming}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-bg)] px-3 py-1.5 text-xs font-medium text-[var(--aae-text-muted)] hover:text-[var(--aae-text)] disabled:opacity-40"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Clear chat
+          </button>
+        </div>
+      </div>
+
+      {error ? <ErrorBanner message={error} /> : null}
+
+      <div className="aae-glass flex min-h-[420px] flex-col rounded-2xl p-4 sm:p-5">
+        <div className="flex-1 space-y-4 overflow-y-auto pb-4">
+          {messages.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-4 py-12 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--aae-border)] bg-[var(--aae-bg)]">
+                <Bot className="h-6 w-6 text-[var(--aae-accent)]" />
+              </div>
+              <div className="max-w-md space-y-1">
+                <h2 className="text-base font-semibold text-[var(--aae-text)]">
+                  Ask anything about your dataset
+                </h2>
+                <p className="text-sm text-[var(--aae-text-muted)]">
+                  Python computes verified profiling, A/B testing, retention, and
+                  anomaly metrics; the assistant summarizes results and embeds charts.
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2 pt-2">
+                {STARTER_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => void sendMessage(prompt)}
+                    className="rounded-full border border-[var(--aae-border)] bg-[var(--aae-bg)] px-3 py-1.5 text-xs font-medium text-[var(--aae-text)] transition hover:border-[var(--aae-accent)]"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isUser = msg.role === "user";
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}
+                >
+                  {!isUser ? (
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--aae-border)] bg-[var(--aae-bg)]">
+                      <Bot className="h-4 w-4 text-[var(--aae-accent)]" />
+                    </div>
+                  ) : null}
+
+                  <div
+                    className={`max-w-[90%] space-y-3 rounded-2xl px-4 py-3 text-sm sm:max-w-[82%] ${
+                      isUser
+                        ? "bg-[var(--aae-accent)] text-white"
+                        : "border border-[var(--aae-border)] bg-[var(--aae-bg)] text-[var(--aae-text)]"
+                    }`}
+                  >
+                    {!isUser && msg.tools && msg.tools.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {msg.tools.map((tool, idx) => (
+                          <span
+                            key={`${msg.id}-tool-${idx}`}
+                            title={tool.summary}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--aae-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--aae-text-muted)]"
+                          >
+                            <Wrench className="h-3 w-3 text-[var(--aae-accent)]" />
+                            {tool.tool}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    <div className="leading-relaxed">
+                      {msg.content ? (
+                        isUser ? (
+                          <p>{msg.content}</p>
+                        ) : (
+                          renderInlineMarkdown(msg.content)
+                        )
+                      ) : (
+                        <span className="inline-flex items-center gap-2 text-xs text-[var(--aae-text-muted)]">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Running analytical tools...
+                        </span>
+                      )}
+                    </div>
+
+                    {!isUser && msg.charts && msg.charts.length > 0 ? (
+                      <div className="grid gap-3 pt-1">
+                        {msg.charts.map((chart) => (
+                          <div
+                            key={`${msg.id}-${chart.id}`}
+                            className="rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-3"
+                          >
+                            <p className="mb-1 text-xs font-medium text-[var(--aae-text-muted)]">
+                              {chart.title}
+                            </p>
+                            <PlotlyChart
+                              figure={chart.figure}
+                              dark={dark}
+                              height={250}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {!isUser && msg.meta ? (
+                      <p className="text-[11px] text-[var(--aae-text-muted)]">
+                        {msg.meta.provider} · {msg.meta.model}
+                        {msg.meta.used_fallback ? " (fallback)" : ""}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  {isUser ? (
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--aae-border)] bg-[var(--aae-bg)]">
+                      <User className="h-4 w-4 text-[var(--aae-text-muted)]" />
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+          <div ref={endRef} />
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendMessage(draft);
+          }}
+          className="flex items-center gap-2 border-t border-[var(--aae-border)] pt-3"
+        >
+          <input
+            type="text"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Ask anything about your dataset..."
+            aria-label="Chat message"
+            maxLength={1000}
+            className="flex-1 rounded-xl border border-[var(--aae-border)] bg-[var(--aae-bg)] px-3.5 py-2.5 text-sm text-[var(--aae-text)] placeholder:text-[var(--aae-text-muted)] focus:border-[var(--aae-accent)] focus:outline-none"
+          />
+          {streaming ? (
+            <button
+              type="button"
+              onClick={handleStop}
+              aria-label="Stop response"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--aae-border)] bg-[var(--aae-bg)] px-4 py-2.5 text-sm font-medium text-[var(--aae-text)]"
+            >
+              <Square className="h-3.5 w-3.5" />
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!draft.trim()}
+              aria-label="Send message"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aae-accent)] px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40"
+            >
+              <Send className="h-3.5 w-3.5" />
+              Send
+            </button>
+          )}
+        </form>
+      </div>
+    </section>
+  );
+}
