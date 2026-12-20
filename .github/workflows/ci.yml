@@ -40,7 +40,12 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
+      - name: Install package and development dependencies (Linux with warehouse)
+        if: runner.os == 'Linux'
+        run: python -m pip install -e ".[api,orchestrator,viz,mcp,warehouse,dev]"
+
       - name: Install package and development dependencies
+        if: runner.os != 'Linux'
         run: python -m pip install -e ".[api,orchestrator,viz,mcp,dev]"
 
       - name: Ruff

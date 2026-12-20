@@ -324,9 +324,13 @@ export function AnalyticsWorkspaceView({
     };
 
     try {
+      const extraFiles = datasets
+        .filter((d) => d.id !== activeDataset.id && Boolean(d.file))
+        .map((d) => d.file as File);
       await streamAgent(
         {
           file: activeDataset.file,
+          extraFiles,
           message: trimmed,
           history: nextHistory,
           sheet,
@@ -443,7 +447,25 @@ export function AnalyticsWorkspaceView({
                     <li key={ds.id}>
                       <button
                         type="button"
-                        onClick={() => setActiveDatasetId(ds.id)}
+                        onClick={() => {
+                          setActiveDatasetId(ds.id);
+                          const existing = sessions.find(
+                            (s) => s.datasetId === ds.id,
+                          );
+                          if (existing) {
+                            setActiveSessionId(existing.id);
+                          } else {
+                            const fresh: WorkspaceChatSession = {
+                              id: makeId("chat"),
+                              title: `${ds.name.split(".")[0]} analysis`,
+                              datasetId: ds.id,
+                              messages: [],
+                              updatedAt: new Date().toISOString(),
+                            };
+                            setSessions((prev) => [fresh, ...prev]);
+                            setActiveSessionId(fresh.id);
+                          }
+                        }}
                         className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm transition ${
                           active
                             ? "bg-violet-500/20 text-[var(--aae-text)]"

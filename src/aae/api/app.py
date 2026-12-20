@@ -55,6 +55,7 @@ from aae.validation import schema_from_dict, validate_table_schema
 from aae.warehouse import (
     WarehouseDependencyError,
     WarehouseSession,
+    WarehouseTimeoutError,
     get_warehouse_status,
     load_parquet_rows,
 )
@@ -82,6 +83,7 @@ class WarehouseQueryRequest(BaseModel):
     datasets: list[WarehouseDatasetPayload] = Field(..., min_length=1)
     sql: str = Field(..., min_length=1, max_length=20_000)
     max_rows: int = Field(default=200, ge=1, le=1000)
+    timeout_s: float = Field(default=10.0, gt=0.0, le=60.0)
 
 
 class WorkspaceToolRequest(BaseModel):
@@ -469,6 +471,7 @@ def create_app(
         history_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
+        extra_files: list[UploadFile] = File(default=[]),  # noqa: B008
     ) -> dict[str, Any]:
         try:
             history = _parse_chat_history(history_json)
@@ -476,6 +479,7 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
+                _ = extra_files  # Accepted for multi-dataset workspace clients
                 return run_agent_turn(
                     table,
                     message,
@@ -483,6 +487,8 @@ def create_app(
                     use_llm=use_llm,
                     llm_provider_factory=resolved_llm_factory,
                 )
+        except WarehouseDependencyError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -493,6 +499,7 @@ def create_app(
         history_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
+        extra_files: list[UploadFile] = File(default=[]),  # noqa: B008
     ) -> StreamingResponse:
         try:
             history = _parse_chat_history(history_json)
@@ -500,6 +507,9 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
+            _ = extra_files  # Accepted for multi-dataset workspace clients
+        except WarehouseDependencyError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -530,7 +540,13 @@ def create_app(
         }
         session = WarehouseSession(tables)
         try:
-            result = session.query(payload.sql, max_rows=payload.max_rows)
+            result = session.query(
+                payload.sql,
+                max_rows=payload.max_rows,
+                timeout_s=payload.timeout_s,
+            )
+        except WarehouseTimeoutError as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
         except SQLValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except WarehouseDependencyError as exc:

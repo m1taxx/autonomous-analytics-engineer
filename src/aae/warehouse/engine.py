@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import re
 import sqlite3
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,10 @@ _SAFE_TABLE_NAME_RE = re.compile(r"[^a-zA-Z0-9_]+")
 
 class WarehouseDependencyError(RuntimeError):
     """Raised when an optional .[warehouse] dependency is not installed."""
+
+
+class WarehouseTimeoutError(TimeoutError):
+    """Raised when a warehouse SQL query exceeds timeout_s."""
 
 
 @dataclass(frozen=True)
@@ -160,19 +166,41 @@ class WarehouseSession:
     def table_names(self) -> tuple[str, ...]:
         return tuple(self._tables.keys())
 
-    def query(self, sql: str, *, max_rows: int = 200) -> WarehouseQueryResult:
+    def query(
+        self,
+        sql: str,
+        *,
+        max_rows: int = 200,
+        timeout_s: float = 10.0,
+    ) -> WarehouseQueryResult:
         """Validate and run a single read-only SQL query across registered tables."""
         validated_sql = validate_read_only_sql(sql)
         safe_limit = max(1, min(int(max_rows), 1000))
+        safe_timeout = float(timeout_s)
+        if safe_timeout <= 0 or safe_timeout > 60.0:
+            raise ValueError("timeout_s must be between 0 and 60 seconds.")
         if self._engine == "duckdb":
-            return self._run_duckdb(validated_sql, safe_limit)
-        return self._run_sqlite(validated_sql, safe_limit)
+            return self._run_duckdb(validated_sql, safe_limit, safe_timeout)
+        return self._run_sqlite(validated_sql, safe_limit, safe_timeout)
 
-    def _run_duckdb(self, sql: str, max_rows: int) -> WarehouseQueryResult:
+    def _run_duckdb(
+        self, sql: str, max_rows: int, timeout_s: float
+    ) -> WarehouseQueryResult:
         import duckdb  # type: ignore[import-not-found]
         import pandas as pd
 
         conn = duckdb.connect(database=":memory:")
+        timed_out = threading.Event()
+
+        def _interrupt() -> None:
+            timed_out.set()
+            try:
+                conn.interrupt()
+            except Exception:
+                pass
+
+        timer = threading.Timer(timeout_s, _interrupt)
+        timer.daemon = True
         try:
             for name, table in self._tables.items():
                 frame = pd.DataFrame(list(table.rows), columns=list(table.columns))
@@ -192,6 +220,7 @@ class WarehouseSession:
             conn.execute("SET enable_external_access = false")
             conn.execute("SET lock_configuration = true")
 
+            timer.start()
             cursor = conn.execute(sql)
             columns = tuple(desc[0] for desc in (cursor.description or ()))
             fetched = cursor.fetchmany(max_rows + 1)
@@ -206,11 +235,25 @@ class WarehouseSession:
                 row_count=len(rows),
                 truncated=truncated,
             )
+        except Exception as exc:
+            if timed_out.is_set():
+                raise WarehouseTimeoutError(
+                    f"Warehouse SQL query exceeded timeout of {timeout_s:.1f}s."
+                ) from exc
+            raise
         finally:
+            timer.cancel()
             conn.close()
 
-    def _run_sqlite(self, sql: str, max_rows: int) -> WarehouseQueryResult:
+    def _run_sqlite(
+        self, sql: str, max_rows: int, timeout_s: float
+    ) -> WarehouseQueryResult:
         conn = sqlite3.connect(":memory:")
+        deadline = time.monotonic() + timeout_s
+
+        def _check_timeout() -> int:
+            return 1 if time.monotonic() >= deadline else 0
+
         try:
             for name, table in self._tables.items():
                 cols = list(table.columns)
@@ -232,6 +275,7 @@ class WarehouseSession:
                         ],
                     )
 
+            conn.set_progress_handler(_check_timeout, 1000)
             cursor = conn.execute(sql)
             columns = tuple(desc[0] for desc in (cursor.description or ()))
             fetched = cursor.fetchmany(max_rows + 1)
@@ -246,5 +290,12 @@ class WarehouseSession:
                 row_count=len(rows),
                 truncated=truncated,
             )
+        except sqlite3.OperationalError as exc:
+            if "interrupted" in str(exc).lower() or time.monotonic() >= deadline:
+                raise WarehouseTimeoutError(
+                    f"Warehouse SQL query exceeded timeout of {timeout_s:.1f}s."
+                ) from exc
+            raise
         finally:
+            conn.set_progress_handler(None, 0)
             conn.close()

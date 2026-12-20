@@ -18,12 +18,15 @@ from aae.analytics.workspace_tools import (
     simple_linear_regression,
 )
 from aae.api import create_app
+from aae.api.helpers import validate_upload_extension
 from aae.sql.models import SQLValidationError
 from aae.sql.validator import validate_read_only_sql
 from aae.warehouse import (
     WarehouseDependencyError,
     WarehouseSession,
+    WarehouseTimeoutError,
     get_warehouse_status,
+    is_duckdb_available,
     is_parquet_available,
     load_parquet_rows,
 )
@@ -73,6 +76,12 @@ def _sample_tables() -> tuple[AnalyticsTable, AnalyticsTable]:
         ),
     )
     return players, events
+
+
+def test_parquet_upload_extension_allowed() -> None:
+    assert validate_upload_extension("events.parquet") == ".parquet"
+    assert validate_upload_extension("players.csv") == ".csv"
+    assert validate_upload_extension("users.xlsx") == ".xlsx"
 
 
 def test_warehouse_multitable_join_group_and_window() -> None:
@@ -128,6 +137,61 @@ def test_warehouse_multitable_join_group_and_window() -> None:
 def test_sql_guard_blocks_duckdb_external_access(bad_sql: str) -> None:
     with pytest.raises(SQLValidationError):
         validate_read_only_sql(bad_sql)
+
+
+def test_warehouse_timeout_validation_and_enforcement() -> None:
+    players, _ = _sample_tables()
+    session = WarehouseSession({"players": players})
+    with pytest.raises(ValueError, match="timeout_s"):
+        session.query("SELECT * FROM players", timeout_s=0)
+
+    heavy_sql = (
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt "
+        "WHERE x < 50000000) SELECT SUM(x) FROM cnt"
+    )
+    if session.engine == "sqlite":
+        with pytest.raises(WarehouseTimeoutError):
+            session.query(heavy_sql, timeout_s=0.05)
+
+
+@pytest.mark.skipif(
+    not (is_duckdb_available() and is_parquet_available()),
+    reason="Optional .[warehouse] dependencies (duckdb, pyarrow) not installed.",
+)
+def test_real_duckdb_and_parquet_roundtrip(tmp_path: Path) -> None:
+    import pyarrow as pa  # type: ignore[import-not-found]
+    import pyarrow.parquet as pq  # type: ignore[import-not-found]
+
+    parquet_path = tmp_path / "events.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "user_id": [1, 2, 3, 4],
+                "retention_1": [1, 0, 1, 1],
+            }
+        ),
+        str(parquet_path),
+    )
+
+    cols, rows = load_parquet_rows(parquet_path)
+    assert cols == ("user_id", "retention_1")
+    assert len(rows) == 4
+
+    players, _ = _sample_tables()
+    events = AnalyticsTable(columns=cols, rows=rows)
+    session = WarehouseSession(
+        {"players.csv": players, "events.parquet": events},
+        prefer_duckdb=True,
+    )
+    assert session.engine == "duckdb"
+    res = session.query(
+        "SELECT p.variant, AVG(e.retention_1) AS d1_rate "
+        "FROM players p JOIN events e ON p.user_id = e.user_id "
+        "GROUP BY p.variant ORDER BY p.variant"
+    )
+    assert res.engine == "duckdb"
+    assert res.row_count == 2
+    assert res.rows[0]["d1_rate"] == pytest.approx(0.5)
 
 
 def test_parquet_loader_reports_optional_dependency_when_absent() -> None:
@@ -222,6 +286,7 @@ def test_api_warehouse_and_workspace_endpoints() -> None:
                 "JOIN events e ON p.user_id = e.user_id "
                 "GROUP BY p.variant ORDER BY p.variant"
             ),
+            "timeout_s": 5.0,
         },
     )
     assert query_resp.status_code == 200
