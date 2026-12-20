@@ -78,6 +78,7 @@ def run_text_to_sql(
     max_rows: int = 200,
     timeout_s: float = 10.0,
     llm_timeout_s: float = 30.0,
+    budget: Any = None,
 ) -> TextToSQLResult:
     """Generate, validate, execute, and self-correct a read-only analytical query."""
     if isinstance(provider, DisabledProvider):
@@ -101,14 +102,27 @@ def run_text_to_sql(
     last_sql: str | None = None
     attempts = 0
     max_attempts = max(1, int(max_retries) + 1)
+    cancel_event = getattr(budget, "cancel_event", None) if budget is not None else None
 
     while attempts < max_attempts:
+        if budget is not None and budget.is_cancelled():
+            errors.append("SQL generation cancelled.")
+            break
+        if budget is not None and budget.is_exhausted():
+            errors.append("Global execution budget exhausted before SQL retry.")
+            break
+
         attempts += 1
+        step_llm_timeout = (
+            budget.step_timeout(llm_timeout_s)
+            if budget is not None
+            else llm_timeout_s
+        )
         payload: dict[str, Any] = {
-            "question": question,
+            "question": question[:600],
             "dialect": session.engine,
             "tables": schema,
-            "history": (history or [])[-4:],
+            "history": (history or [])[-3:],
         }
         if errors:
             payload["previous_sql"] = last_sql
@@ -120,12 +134,22 @@ def run_text_to_sql(
                     task_type="text_to_sql",
                     prompt=_TEXT_TO_SQL_PROMPT,
                     payload=payload,
-                    timeout_s=llm_timeout_s,
+                    timeout_s=max(0.5, step_llm_timeout),
+                    num_predict=256,
+                    num_ctx=4096,
+                    keep_alive="10m",
+                    cancel_event=cancel_event,
                 )
             )
         except Exception as exc:
             errors.append(f"LLM error ({type(exc).__name__}): {exc}")
+            if budget is not None and budget.is_cancelled():
+                break
             continue
+
+        if budget is not None and budget.is_cancelled():
+            errors.append("SQL execution cancelled.")
+            break
 
         candidate = extract_sql_text(response.text)
         last_sql = candidate
@@ -139,11 +163,18 @@ def run_text_to_sql(
             errors.append(f"SQL validation blocked query: {exc}")
             continue
 
+        step_sql_timeout = (
+            budget.step_timeout(timeout_s) if budget is not None else timeout_s
+        )
+        if step_sql_timeout <= 0:
+            errors.append("Global execution budget exhausted before SQL query.")
+            break
+
         try:
             query_result = session.query(
                 validated_sql,
                 max_rows=max_rows,
-                timeout_s=timeout_s,
+                timeout_s=step_sql_timeout,
             )
             return TextToSQLResult(
                 ok=True,

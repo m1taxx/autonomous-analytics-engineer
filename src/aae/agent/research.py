@@ -110,18 +110,20 @@ def decide_next_research_step(
     history: list[dict[str, str]],
     prior_errors: list[str] | None = None,
     timeout_s: float = 30.0,
+    cancel_event: Any = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Ask the LLM to decide the next step in the multi-step research loop."""
     if isinstance(provider, DisabledProvider):
         return None, "LLM provider is disabled."
     if getattr(provider, "is_external", False):
         return None, "External LLM providers are blocked by default for planning."
+    if cancel_event is not None and cancel_event.is_set():
+        return None, "Research step cancelled."
 
     payload: dict[str, Any] = {
-        "question": message,
-        "schema": schema,
-        "observations": observations[-10:],
-        "history": history[-6:],
+        "question": message[:600],
+        "observations": observations[-6:],
+        "history": history[-4:],
         "available_tools": {
             name: {
                 "description": meta["description"],
@@ -130,10 +132,13 @@ def decide_next_research_step(
             for name, meta in TOOL_SCHEMAS.items()
         },
     }
+    # Avoid duplicating the primary table schema when tables_schema is present.
     if tables_schema:
         payload["available_tables"] = tables_schema
+    else:
+        payload["schema"] = schema
     if prior_errors:
-        payload["errors_to_fix"] = prior_errors[:5]
+        payload["errors_to_fix"] = prior_errors[-3:]
 
     try:
         response = provider.generate(
@@ -142,6 +147,10 @@ def decide_next_research_step(
                 prompt=_RESEARCH_PROMPT,
                 payload=payload,
                 timeout_s=timeout_s,
+                num_predict=256,
+                num_ctx=4096,
+                keep_alive="10m",
+                cancel_event=cancel_event,
             )
         )
     except Exception as exc:
