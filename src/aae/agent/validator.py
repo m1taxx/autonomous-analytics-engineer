@@ -163,49 +163,56 @@ def validate_synthesized_text(
     )
 
 
-def _extract_candidate_numbers(text: str) -> list[tuple[str, float]]:
+def _extract_candidate_numbers(text: str) -> list[tuple[str, float, bool]]:
     import re
 
     stripped = re.sub(r"\bv\d+\.\d+(?:\.\d+)?\b", " ", text, flags=re.IGNORECASE)
     stripped = re.sub(r"\bD\d+\b", " ", stripped)
     stripped = re.sub(r"\[unverified:[^\]]+\]", " ", stripped)
-    matches: list[tuple[str, float]] = []
-    for raw in re.findall(r"(?<![A-Za-z_])(-?\d[\d,]*(?:\.\d+)?%?)", stripped):
-        clean = raw.replace(",", "").rstrip("%")
+    matches: list[tuple[str, float, bool]] = []
+    # Match optional Unicode minus (\u2212) or ASCII minus before digits.
+    pattern = r"(?<![A-Za-z_])([-\u2212+]?\d[\d,]*(?:\.\d+)?%?)"
+    for raw in re.findall(pattern, stripped):
+        is_pct = raw.endswith("%")
+        clean = raw.replace("\u2212", "-").replace(",", "").rstrip("%")
         try:
             val = float(clean)
         except ValueError:
             continue
         if not math.isfinite(val):
             continue
-        if "." in raw or "%" in raw or abs(val) >= 10:
-            matches.append((raw, val))
+        if "." in raw or is_pct or abs(val) >= 10:
+            matches.append((raw, val, is_pct))
     return matches
 
 
-def _store_numeric_pool(store: EvidenceStore) -> list[float]:
-    pool: list[float] = []
+def _store_numeric_pool(store: EvidenceStore) -> tuple[list[float], list[float]]:
+    """Return (percent_values_0_100, plain_numeric_values) with exact signs."""
+    pct_pool: list[float] = []
+    num_pool: list[float] = []
     for ref in store.all():
         val = ref.value
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             fval = float(val)
-            if math.isfinite(fval):
-                pool.append(fval)
-                if 0.0 <= abs(fval) <= 1.0:
-                    pool.append(fval * 100.0)
-    return pool
+            if not math.isfinite(fval):
+                continue
+            if ref.display.endswith("%"):
+                pct_pool.append(fval * 100.0)
+            else:
+                num_pool.append(fval)
+    return pct_pool, num_pool
 
 
 def verify_numeric_claims(
     text: str, store: EvidenceStore, *, rel_tol: float = 0.015, abs_tol: float = 0.02
 ) -> tuple[list[str], ValidationCheck]:
-    """Verify every substantive numeric claim in text against EvidenceStore."""
-    pool = _store_numeric_pool(store)
+    """Verify numeric claims with strict sign and unit-type matching."""
+    pct_pool, num_pool = _store_numeric_pool(store)
     unverified: list[str] = []
-    for raw, val in _extract_candidate_numbers(text):
+    for raw, val, is_pct in _extract_candidate_numbers(text):
+        pool = pct_pool if is_pct else num_pool
         matched = any(
             math.isclose(val, expected, rel_tol=rel_tol, abs_tol=abs_tol)
-            or math.isclose(abs(val), abs(expected), rel_tol=rel_tol, abs_tol=abs_tol)
             for expected in pool
         )
         if not matched and raw not in unverified:
@@ -221,5 +228,5 @@ def verify_numeric_claims(
     return [], ValidationCheck(
         name="numeric_claims_check",
         status="ok",
-        message="All numeric claims match verified tool evidence.",
+        message="All numeric claims match verified tool evidence (sign & unit).",
     )

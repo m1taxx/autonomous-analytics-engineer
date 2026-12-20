@@ -104,6 +104,15 @@ def test_evidence_store_and_numeric_claim_verifier() -> None:
     assert "99.9%" in bad_nums
     assert check.status == "warn"
 
+    # Sign mismatch (-5% vs +5%) and unit mismatch (19.02 plain vs 19.02%) must fail.
+    store.add("ev_lift_neg", "Metric lift", -0.05, "ab", percent=True)
+    sign_bad, sign_check = verify_numeric_claims("Lift was +5.00%.", store)
+    assert "+5.00%" in sign_bad
+    assert sign_check.status == "warn"
+    sign_ok, sign_ok_check = verify_numeric_claims("Lift was -5.00%.", store)
+    assert sign_ok == []
+    assert sign_ok_check.status == "ok"
+
 
 def test_llm_planner_and_individual_tool_handlers() -> None:
     parsed, err = parse_llm_tool_plan(
@@ -135,6 +144,9 @@ def test_llm_planner_and_individual_tool_handlers() -> None:
     assert executed == ["profile", "correlations"]
     assert "ab" not in executed
     assert "retention" not in executed
+    # Unverified AI interpretation MUST be replaced by verified fallback.
+    assert "77.7%" not in result["reply"]
+    assert result["used_fallback"] is True
     num_check = next(
         c for c in result["validation"] if c["name"] == "numeric_claims_check"
     )

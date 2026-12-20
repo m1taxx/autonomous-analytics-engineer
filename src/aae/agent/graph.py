@@ -362,16 +362,45 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
             gateway = LLMGateway(provider)
             summary_result = gateway.generate_autonomous_summary(payload)
             if not summary_result.used_fallback:
-                ai_text, _ = validate_synthesized_text(summary_result.summary, store)
-                final_text = f"{resolved_text}\n\n**AI Interpretation:**\n{ai_text}"
-                used_fallback = False
-                fallback_reason = None
+                ai_text, ai_ref_check = validate_synthesized_text(
+                    summary_result.summary, store
+                )
+                ai_bad_nums, ai_num_check = verify_numeric_claims(ai_text, store)
+                if ai_ref_check.status == "ok" and not ai_bad_nums:
+                    final_text = f"{resolved_text}\n\n**AI Interpretation:**\n{ai_text}"
+                    used_fallback = False
+                    fallback_reason = None
+                else:
+                    reasons: list[str] = []
+                    if ai_bad_nums:
+                        reasons.append(f"unverified numbers: {', '.join(ai_bad_nums)}")
+                    if ai_ref_check.status != "ok":
+                        reasons.append(ai_ref_check.message)
+                    fallback_reason = (
+                        "Replaced AI interpretation with verified deterministic "
+                        f"fallback ({'; '.join(reasons)})."
+                    )
+                    # Keep ai_num_check warning visible for transparency while
+                    # ensuring final_text contains only verified numbers.
+                    checks = [
+                        *(state.get("validation_checks") or []),
+                        grounding_check,
+                        ai_num_check,
+                    ]
+                    return {
+                        "reply": resolved_text,
+                        "validation_checks": checks,
+                        "used_fallback": True,
+                        "fallback_reason": fallback_reason,
+                        "provider": summary_result.usage.provider,
+                        "model": summary_result.usage.model,
+                    }
             else:
                 fallback_reason = summary_result.fallback_reason
             provider_name = summary_result.usage.provider
             model_name = summary_result.usage.model
 
-    # Verify numeric claims across the ENTIRE final response (including AI text).
+    # Verify numeric claims across the final response.
     _, numeric_check = verify_numeric_claims(final_text, store)
     checks = [*(state.get("validation_checks") or []), grounding_check, numeric_check]
 
