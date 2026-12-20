@@ -1,5 +1,6 @@
 """Frozen contracts and configurable autonomy limits for the AAE agent."""
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +14,7 @@ class AgentLimits:
     max_plan_retries: int = 2
     timeout_s: float = 120.0
     max_history: int = 20
+    llm_timeout_s: float = 30.0
 
     def __post_init__(self) -> None:
         if self.max_iterations < 1:
@@ -21,8 +23,10 @@ class AgentLimits:
             raise ValueError("max_tool_calls must be >= 1.")
         if self.max_plan_retries < 0:
             raise ValueError("max_plan_retries must be >= 0.")
-        if self.timeout_s <= 0:
-            raise ValueError("timeout_s must be > 0.")
+        for name in ("timeout_s", "llm_timeout_s"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and > 0.")
         if self.max_history < 0:
             raise ValueError("max_history must be >= 0.")
 
