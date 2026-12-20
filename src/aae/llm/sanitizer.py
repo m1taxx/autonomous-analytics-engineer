@@ -416,3 +416,35 @@ def build_deterministic_autonomous_summary(
         lines.append(sanitized_report["retention_summary"])
 
     return "\n".join(lines)
+
+
+def sanitize_agent_evidence_payload(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Send bounded, verified evidence references, not raw rows or cohort names."""
+    result: dict[str, Any] = {
+        "question": _safe_text(str(report.get("question", ""))),
+        "evidence": [],
+    }
+    raw = report.get("evidence")
+    if not isinstance(raw, (list, tuple)):
+        return result
+    # Include the compact registry rather than duplicating entire report summaries.
+    for item in raw[:60]:
+        if not isinstance(item, Mapping):
+            continue
+        ref_id = item.get("id")
+        if not isinstance(ref_id, str) or not re.fullmatch(
+            r"ev_[A-Za-z0-9_]{1,100}", ref_id
+        ):
+            continue
+        label, display = item.get("label"), item.get("display")
+        if not isinstance(label, str) or not isinstance(display, str):
+            continue
+        if re.fullmatch(r"ev_ret_(?:cohort_\d+_name|win_\d+_best_names)", ref_id):
+            # Names might contain personal identifiers. Resolve only after inference.
+            display = "cohort name (redacted; use the reference)"
+        result["evidence"].append({
+            "id": ref_id,
+            "label": _safe_text(label),
+            "display": _safe_text(display),
+        })
+    return result
