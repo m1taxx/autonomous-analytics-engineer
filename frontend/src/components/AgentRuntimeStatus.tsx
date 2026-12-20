@@ -45,8 +45,8 @@ export function AgentProgress({ message, active }: { message: AgentChatMessage; 
     return () => window.clearInterval(id);
   }, [active, message.createdAt]);
   if (active && !message.meta) {
-    return <p role="status" className="text-xs text-[var(--aae-text-muted)]">
-      {LABELS[stage?.stage ?? "planning"] ?? "Processing"} · {Math.round(elapsed)}s
+    return <p role="status" className="aae-rich-progress text-xs text-[var(--aae-text-muted)]">
+      <span aria-hidden="true" /> {LABELS[stage?.stage ?? "planning"] ?? "Processing"} · {Math.round(elapsed)}s
     </p>;
   }
   if (message.interrupted || !message.meta) {
@@ -56,9 +56,9 @@ export function AgentProgress({ message, active }: { message: AgentChatMessage; 
     <div className="space-y-1 text-xs text-[var(--aae-text-muted)]">
       <p>{message.meta.provider} · {message.meta.model}
         {message.meta.elapsed_ms != null ? ` · ${(message.meta.elapsed_ms / 1000).toFixed(1)}s` : ""}
-        {message.meta.used_fallback ? " · fallback" : ""}
+        {message.meta.used_fallback && message.meta.provider !== "deterministic" ? " · fallback" : ""}
       </p>
-      {message.meta.used_fallback && message.meta.fallback_reason ? <p>{message.meta.fallback_reason}</p> : null}
+      {message.meta.used_fallback && message.meta.fallback_reason ? <details><summary>Response details</summary><p>{message.meta.fallback_reason}</p></details> : null}
       {phases.length > 1 ? <details>
         <summary>Stage timings</summary>
         {phases.slice(1).map((phase, index) => (

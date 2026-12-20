@@ -231,7 +231,10 @@ docker compose exec api python -c "import urllib.request; print(urllib.request.u
 For slower CPU inference, the web agent defaults to 120 seconds per LLM call and
 a 300-second total scheduling budget. Configure `AAE_LLM_TIMEOUT_S` (1–600)
 and `AAE_AGENT_TIMEOUT_S` (1–900) on the server or in the Compose environment.
-Clear retention-by-group questions use deterministic planning, report observed\ncohort rates and ties, and do not infer statistical significance. The local\ninterpreter receives a compact evidence registry with verified counts and\nanonymized cohort-name references, not raw cohort identifiers.\nThe remaining budget caps interpretation requests; provider failures bypass
+Clear retention-by-group questions use deterministic planning and synthesis, report observed
+cohort rates and ties, and do not infer statistical significance. They do not require
+LLM interpretation.
+The remaining budget caps interpretation requests; provider failures bypass
 further LLM attempts. In-flight native tools and model work may not stop
 immediately when a browser disconnects. The chat shows stages, elapsed time,
 fallback reasons and a Stop control. `GET /api/v1/llm/status` checks the
@@ -273,3 +276,14 @@ Stop and remove the container:
 ```bash
 docker compose down
 ```
+
+### Rich analytical chat replies
+
+Both AI Analyst and Analytics Workspace use the same evidence-driven reply renderer:
+retention group comparisons and A/B proportion tables, compact evidence disclosure,
+copy, Markdown export, retry, and reduced-motion-compatible chart animation.
+Group-retention comparisons are synthesized deterministically even with Ollama enabled,
+to avoid contradictory model rankings and unnecessary inference. Other AI interpretation
+is distinguished from validated calculations: numeric checks do not establish semantic
+correctness. Malformed evidence references are rejected. Existing chat records remain
+readable; raw model text is disclosed separately rather than labeled as verified.

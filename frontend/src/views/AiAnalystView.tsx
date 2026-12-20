@@ -1,19 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
   Bot,
-  CheckCircle2,
   Send,
-  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
   User,
-  Wrench,
 } from "lucide-react";
 import { streamAgent } from "../api/client";
-import { AgentProgress, AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
-import { PlotlyChart } from "../components/PlotlyChart";
+import { AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
+import { RichAgentMessage } from "../components/RichAgentMessage";
 import { ErrorBanner } from "../components/StatusBanner";
 import type {
   AgentChatMessage,
@@ -78,29 +74,6 @@ function saveChatHistory(messages: AgentChatMessage[]): void {
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function renderInlineMarkdown(text: string) {
-  const lines = text.split("\n");
-  return lines.map((line, lineIdx) => {
-    const segments = line.split(/(\*\*[^*]+\*\*)/g);
-    return (
-      <p key={`line-${lineIdx}`} className={lineIdx > 0 ? "mt-1.5" : undefined}>
-        {segments.map((seg, segIdx) =>
-          seg.startsWith("**") && seg.endsWith("**") && seg.length > 4 ? (
-            <strong
-              key={`seg-${segIdx}`}
-              className="font-semibold text-[var(--aae-text)]"
-            >
-              {seg.slice(2, -2)}
-            </strong>
-          ) : (
-            <span key={`seg-${segIdx}`}>{seg}</span>
-          ),
-        )}
-      </p>
-    );
-  });
 }
 
 export interface AiAnalystViewProps {
@@ -372,122 +345,20 @@ export function AiAnalystView({
           ) : (
             messages.map((msg) => {
               const isUser = msg.role === "user";
-              const hasWarn = msg.validation?.some((c) => c.status === "warn");
-              const hasErr = msg.validation?.some((c) => c.status === "error");
               return (
                 <div
                   key={msg.id}
                   className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}
                 >
-                  {!isUser ? (
-                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--aae-border)] bg-[var(--aae-bg)]">
-                      <Bot className="h-4 w-4 text-[var(--aae-accent)]" />
-                    </div>
-                  ) : null}
-
-                  <div
-                    className={`max-w-[90%] space-y-3 rounded-2xl px-4 py-3 text-sm sm:max-w-[82%] ${
-                      isUser
-                        ? "bg-[var(--aae-accent)] text-white"
-                        : "border border-[var(--aae-border)] bg-[var(--aae-bg)] text-[var(--aae-text)]"
-                    }`}
-                  >
-                    {!isUser &&
-                    ((msg.tools && msg.tools.length > 0) ||
-                      (msg.validation && msg.validation.length > 0)) ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {(msg.tools ?? []).map((tool, idx) => (
-                          <span
-                            key={`${msg.id}-tool-${idx}`}
-                            title={tool.summary}
-                            className="inline-flex items-center gap-1 rounded-full border border-[var(--aae-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--aae-text-muted)]"
-                          >
-                            <Wrench className="h-3 w-3 text-[var(--aae-accent)]" />
-                            {tool.tool}
-                          </span>
-                        ))}
-                        {msg.validation && msg.validation.length > 0 ? (
-                          <span
-                            title={msg.validation
-                              .map((c) => `${c.name}: ${c.message}`)
-                              .join("\n")}
-                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                              hasErr
-                                ? "border-red-500/40 text-red-400"
-                                : hasWarn
-                                  ? "border-amber-500/40 text-amber-400"
-                                  : "border-emerald-500/40 text-emerald-400"
-                            }`}
-                          >
-                            {hasErr || hasWarn ? (
-                              <AlertTriangle className="h-3 w-3" />
-                            ) : (
-                              <CheckCircle2 className="h-3 w-3" />
-                            )}
-                            {hasErr
-                              ? "Validation error"
-                              : hasWarn
-                                ? "Checks passed (warn)"
-                                : "Verified"}
-                          </span>
-                        ) : null}
-                      </div>
-                    ) : null}
-
-                    <div className="leading-relaxed">
-                      {msg.content ? (
-                        isUser ? (
-                          <p>{msg.content}</p>
-                        ) : (
-                          renderInlineMarkdown(msg.content)
-                        )
-                      ) : (
-                        null
-                      )}
-                    </div>
-
-                    {!isUser && msg.charts && msg.charts.length > 0 ? (
-                      <div className="grid gap-3 pt-1">
-                        {msg.charts.map((chart) => (
-                          <div
-                            key={`${msg.id}-${chart.id}`}
-                            className="rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-3"
-                          >
-                            <p className="mb-1 text-xs font-medium text-[var(--aae-text-muted)]">
-                              {chart.title}
-                            </p>
-                            <PlotlyChart
-                              figure={chart.figure}
-                              dark={dark}
-                              height={250}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-
-                    {!isUser && msg.evidence && msg.evidence.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 border-t border-[var(--aae-border)] pt-2">
-                        {msg.evidence.slice(0, 8).map((ev) => (
-                          <span
-                            key={`${msg.id}-${ev.id}`}
-                            title={`${ev.id} · source: ${ev.source}`}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--aae-border)] bg-[var(--aae-surface)] px-2 py-0.5 text-[11px] text-[var(--aae-text-muted)]"
-                          >
-                            <ShieldCheck className="h-3 w-3 text-[var(--aae-accent)]" />
-                            <span>{ev.label}:</span>
-                            <strong className="font-semibold text-[var(--aae-text)]">
-                              {ev.display}
-                            </strong>
-                          </span>
-                        ))}
-                      </div>
-                    ) : null}
-
-                    {!isUser ? (
-                      <AgentProgress message={msg} active={streaming && msg.id === messages[messages.length - 1]?.id} />
-                    ) : null}
-                  </div>
+                  {isUser ? (
+                    <div className="aae-rich-user max-w-[85%]">{msg.content}</div>
+                  ) : (
+                    <RichAgentMessage message={msg} dark={dark}
+                      active={streaming && msg.id === messages.at(-1)?.id}
+                      onRetry={!streaming && file && msg.id === messages.at(-1)?.id && messages.at(-2)?.role === "user"
+                        ? () => void sendMessage(messages.at(-2)!.content) : undefined}
+                    />
+                  )}
 
                   {isUser ? (
                     <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--aae-border)] bg-[var(--aae-bg)]">

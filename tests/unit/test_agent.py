@@ -281,16 +281,7 @@ def test_llm_status_and_phase_events(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_group_retention_question_returns_verified_comparison(question: str) -> None:
     class EvidenceProvider(_MockLocalProvider):
         def generate(self, request: LLMRequest) -> LLMResponse:
-            self.tasks.append(request.task_type)
-            assert request.payload["question"] == question
-            evidence = {item["id"]: item for item in request.payload["evidence"]}
-            assert evidence["ev_ret_win_1_count"]["display"] == "18"
-            assert evidence["ev_ret_win_1_best_names"]["display"] != "control"
-            assert "control" not in evidence["ev_ret_cohort_0_name"]["display"]
-            return LLMResponse(
-                text="D7: [[ev_ret_win_1_best_names]].",
-                input_tokens=5, output_tokens=5,
-            )
+            raise AssertionError("Group comparisons must not call the model.")
 
     provider = EvidenceProvider({})
     result = run_agent_turn(
@@ -300,7 +291,7 @@ def test_group_retention_question_returns_verified_comparison(question: str) -> 
         llm_provider_factory=lambda: provider,
     )
     evidence = {item["id"]: item for item in result["evidence"]}
-    assert provider.tasks == ["autonomous_summary"]
+    assert provider.tasks == []
     assert [t["tool"] for t in result["tools"]] == ["profile", "retention"]
     assert evidence["ev_ret_win_0_count"]["value"] == 20
     assert evidence["ev_ret_win_1_count"]["value"] == 18
@@ -313,7 +304,8 @@ def test_group_retention_question_returns_verified_comparison(question: str) -> 
     assert "control" in result["reply"]
     assert "treatment" in result["reply"]
     assert result["validation_ok"]
-    assert not result["used_fallback"]
+    assert result["used_fallback"]
+    assert "directly from tool evidence" in result["fallback_reason"]
 
 
 def test_group_retention_reports_insufficient_groups() -> None:
@@ -334,3 +326,15 @@ def test_group_retention_followup_preserves_comparison() -> None:
     )
     assert "highest retention" in result["reply"]
     assert "Descriptive comparison" in result["reply"]
+
+
+@pytest.mark.parametrize("raw", [
+    "[[ev_id,ev_ret_win_0_rate]]",
+    "[[ev_id,ev_ret_win_0_rate],[ev_id,ev_ret_win_1_rate]]",
+    "ev_ret_win_0_rate",
+])
+def test_malformed_evidence_reference_is_rejected(raw: str) -> None:
+    store = EvidenceStore()
+    store.add("ev_ret_win_0_rate", "D1 rate", 0.5, "retention", percent=True)
+    _, unresolved = resolve_evidence_refs(raw, store)
+    assert "malformed evidence reference" in unresolved
