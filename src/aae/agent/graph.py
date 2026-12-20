@@ -103,7 +103,10 @@ def _retention_group_question(question: str, history: Sequence[Any] = ()) -> boo
     if not (group or _choice_followup(question)
             or _significance_followup(question)):
         return False
-    if re.search(r"a/b|experiment|эксперимент|correlat|коррел|\bsql\b|regress|регресс", lower):
+    if re.search(
+        r"a/b|experiment|эксперимент|correlat|коррел|\bsql\b|regress|регресс",
+        lower,
+    ):
         return False
     # Only prior user turns are trusted to establish the analytical topic.
     # Walk back through short follow-ups, stopping at an unrelated request.
