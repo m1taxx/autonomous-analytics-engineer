@@ -7,3 +7,9 @@
 - A/B page leads with SRM status, rate comparison, group allocation and full results tables. Rates and effect values bind to existing API response; visual widths are mapped to a common 0–100% scale. Unlike the concept's sample-specific 0–50% axis, the scale works for arbitrary rates. Differences are labeled in percentage points.
 - Configuration collapses on first report; before evaluation it is open. Interactive Plotly diagnostics remain available beneath results. No values are inferred from the mockup.
 - Existing navigation, exports, AI Insights, read-only SQL and schema validation behavior remain unchanged.
+
+## Optical refinement
+
+The approved glass material now uses an offline procedural WebP displacement map and an SVG refraction filter. Supporting browsers apply SVG displacement to the actual backdrop; other browsers retain the blurred translucent material and a separately refracted local image layer. Pointer-following specular highlights are CSS variables, not React state. Short view, menu, settings and chart entry animations support reduced motion; numerical values, labels, and opaque analytical surfaces are unchanged. No animation loops or runtime dependencies.
+
+Chromium visual QA uses synthetic mocked API responses at desktop and 390px mobile viewport, checks pointer tracking, SVG filter, no page-level overflow, and reduced motion. Native Zen/Firefox rendering still needs user verification.

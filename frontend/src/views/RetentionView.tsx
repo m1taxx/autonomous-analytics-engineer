@@ -46,7 +46,7 @@ export function RetentionView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
+          <label className="aae-glass inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
             <input
               type="checkbox"
               checked={summarize}
@@ -67,7 +67,7 @@ export function RetentionView({
             type="button"
             disabled={!file || loading || !flagCols.trim()}
             onClick={onRun}
-            className="inline-flex items-center gap-2 rounded-lg bg-[var(--aae-accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--aae-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
+            className="aae-glass-action inline-flex items-center gap-2 rounded-lg bg-[var(--aae-accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--aae-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
           >
             <LineChart className="h-4 w-4" />
             Compute Retention

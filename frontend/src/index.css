@@ -50,23 +50,7 @@
 .aae-wordmark { font-family: Georgia, serif; font-size: 35px; font-style: italic; line-height: 1; letter-spacing: -2px; }
 .aae-brand-name { border-left: 1px solid var(--aae-border); padding-left: 10px; font-size: 9px; line-height: 1.45; text-transform: uppercase; letter-spacing: .09em; }
 .aae-page-title { font-family: Georgia, "Times New Roman", serif; font-weight: 400; font-size: clamp(1.9rem, 3.3vw, 3.2rem); line-height: 1.1; letter-spacing: -.025em; }
-.aae-glass, .aae-nav-active {
-  background: color-mix(in srgb, var(--aae-surface) 88%, transparent);
-  border: 1px solid var(--aae-border);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / .14), 0 6px 20px rgb(0 0 0 / .05);
-}
-.dark .aae-glass, .dark .aae-nav-active {
-  background: linear-gradient(145deg, rgb(196 169 231 / .11), transparent 45%), color-mix(in srgb, var(--aae-surface) 88%, transparent);
-  box-shadow: inset 0 1px 1px rgb(239 221 255 / .14), inset 0 -1px 1px rgb(172 136 223 / .13), 0 8px 24px rgb(0 0 0 / .13);
-}
-@supports (backdrop-filter: blur(12px)) {
-  .aae-glass, .aae-nav-active { backdrop-filter: blur(12px); }
-}
 .aae-nav-item { border: 1px solid transparent; }
-.aae-nav-active { border-color: var(--aae-border); }
-.aae-main button.bg-\[var\(--aae-accent\)\] {
-  box-shadow: inset 0 1px 1px rgb(255 255 255 / .34), 0 4px 14px rgb(102 61 141 / .12);
-}
 .aae-glass.aae-dataset-empty, .aae-photo {
   position: relative;
   background-image: linear-gradient(90deg, var(--aae-surface) 28%, color-mix(in srgb, var(--aae-surface) 75%, transparent) 67%, transparent), url("./assets/optical-glass.webp");
@@ -88,4 +72,128 @@
 .aae-config[open] .aae-photo { background-image: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+
+/* Liquid optical material. Only the chrome is refractive; data remains opaque. */
+.aae-optics-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+.aae-shell {
+  --glass-tint: rgb(250 244 250 / .66);
+  --glass-edge: rgb(111 80 130 / .28);
+  --glass-shine: rgb(255 255 255 / .85);
+  --glass-refraction-opacity: .23;
+  position: relative;
+  isolation: isolate;
+}
+.dark .aae-shell {
+  --glass-tint: rgb(34 28 34 / .52);
+  --glass-edge: rgb(209 174 241 / .29);
+  --glass-shine: rgb(244 224 255 / .48);
+  --glass-refraction-opacity: .42;
+}
+.aae-shell::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto auto;
+  width: min(1150px, 100vw);
+  aspect-ratio: 1672 / 941;
+  z-index: -1;
+  pointer-events: none;
+  background: url("./assets/optical-glass.webp") right top / 100% 100% no-repeat;
+  mask-image: linear-gradient(to right, transparent, #000 38%), linear-gradient(to bottom, #000 32%, transparent);
+  mask-composite: intersect;
+  opacity: .09;
+}
+.dark .aae-shell::before { opacity: .16; }
+.aae-glass, .aae-nav-active, .aae-glass-action {
+  --glass-x: 22%;
+  --glass-y: 0%;
+  position: relative;
+  isolation: isolate;
+  border-radius: 14px;
+  border: 1px solid var(--glass-edge);
+  background: var(--aae-surface);
+  box-shadow: inset 0 1px 1px var(--glass-shine), inset 0 -1px 1px rgb(140 100 177 / .25), 0 5px 16px rgb(0 0 0 / .12);
+  transition: box-shadow 180ms ease, border-color 180ms ease, translate 180ms ease;
+}
+.dark .aae-glass, .dark .aae-nav-active {
+  background: var(--aae-surface);
+  box-shadow: inset 0 1px 1px var(--glass-shine), inset 0 -1px 1px rgb(190 147 235 / .29), 0 5px 20px rgb(0 0 0 / .24);
+}
+/* Fixed image coordinates mirror the ambient optical photograph on the shell.
+   Unlike a gradient, this layer actually displaces the image pixels. It also
+   provides a visible refraction fallback if backdrop SVG filters are unsupported. */
+.aae-glass::before, .aae-nav-active::before, .aae-glass-action::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: url("./assets/optical-glass.webp") right top / min(1150px, 100vw) auto fixed no-repeat;
+  filter: url("#aae-liquid-refraction");
+  opacity: var(--glass-refraction-opacity);
+  clip-path: inset(0 round 13px);
+}
+.aae-glass::after, .aae-nav-active::after, .aae-glass-action::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(ellipse 120px 60px at var(--glass-x) var(--glass-y), var(--glass-shine), transparent 85%);
+  mask-image: linear-gradient(#000, transparent 36%, transparent 72%, #000);
+  opacity: .5;
+  transition: opacity 180ms ease;
+}
+.aae-glass[data-glass-tracking]::after, .aae-nav-active[data-glass-tracking]::after, .aae-glass-action[data-glass-tracking]::after { opacity: 1; }
+@supports (backdrop-filter: blur(10px)) {
+  .aae-glass, .aae-nav-active, .dark .aae-glass, .dark .aae-nav-active {
+    background: var(--glass-tint);
+    backdrop-filter: blur(12px) saturate(150%);
+  }
+}
+@supports (backdrop-filter: url("#aae-liquid-refraction")) {
+  .aae-glass, .aae-nav-active, .dark .aae-glass, .dark .aae-nav-active {
+    backdrop-filter: blur(10px) saturate(145%) url("#aae-liquid-refraction");
+  }
+}
+.aae-glass-action, .dark .aae-glass-action {
+  --glass-refraction-opacity: .10;
+  background: color-mix(in srgb, var(--aae-accent) 93%, transparent);
+  box-shadow: inset 0 1px 2px rgb(255 255 255 / .65), inset 0 -2px 4px rgb(88 47 131 / .24), 0 4px 14px rgb(102 61 141 / .20);
+  border-color: var(--glass-shine);
+  border-radius: 14px;
+  color: #fff;
+}
+.dark .aae-glass-action { color: #211723; }
+.aae-glass-action:not(:disabled):hover { background: var(--aae-accent-hover); }
+.aae-glass.aae-dataset-empty {
+  background: linear-gradient(90deg, var(--aae-surface) 15%, color-mix(in srgb, var(--aae-surface) 74%, transparent) 65%, transparent), url("./assets/optical-glass.webp") right center / cover;
+}
+.aae-config[open] { background: var(--aae-surface); }
+.aae-config[open]::before, .aae-config[open]::after { opacity: 0; }
+.aae-config > summary svg:last-child { transition: transform 220ms ease; }
+.aae-config[open] > summary svg:last-child { transform: rotate(180deg); }
+.aae-main > :not(.aae-dataset) { animation: aae-view-in 300ms cubic-bezier(.2,.75,.2,1) both; }
+.aae-config[open] > :not(summary) { animation: aae-view-in 230ms ease-out both; }
+.aae-bar-fill { transform-origin: left center; animation: aae-bar-reveal 650ms cubic-bezier(.18,.8,.2,1) both; transition: width 300ms ease; }
+.aae-mobile-menu { animation: aae-fade-in 180ms ease-out both; }
+.aae-mobile-drawer { animation: aae-drawer-in 250ms cubic-bezier(.2,.8,.2,1) both; }
+@media (hover: hover) and (pointer: fine) {
+  button.aae-glass:not(:disabled):hover, button.aae-glass-action:not(:disabled):hover, .aae-nav-item:hover {
+    translate: 0 -1px;
+    border-color: var(--aae-accent);
+    box-shadow: inset 0 1px 1px var(--glass-shine), 0 7px 22px rgb(96 55 139 / .18);
+  }
+  button.aae-glass:not(:disabled):active, button.aae-glass-action:not(:disabled):active, .aae-nav-item:active { translate: 0 1px; }
+}
+@keyframes aae-view-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes aae-bar-reveal { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes aae-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes aae-drawer-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .aae-main > :not(.aae-dataset), .aae-config[open] > :not(summary), .aae-bar-fill,
+  .aae-mobile-menu, .aae-mobile-drawer { animation: none !important; }
+  .aae-glass, .aae-nav-item, .aae-glass-action, .aae-glass::after, .aae-glass-action::after { transition: none !important; translate: none !important; }
 }

@@ -180,7 +180,7 @@ export function SqlEditorView() {
             type="button"
             disabled={!selectedAlias || !query.trim() || loadingQuery}
             onClick={() => void handleRun()}
-            className="inline-flex items-center gap-2 rounded-lg bg-[var(--aae-accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--aae-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
+            className="aae-glass-action inline-flex items-center gap-2 rounded-lg bg-[var(--aae-accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--aae-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
           >
             <Play className="h-4 w-4" />
             Run Query

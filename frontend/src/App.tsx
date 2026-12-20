@@ -20,6 +20,8 @@ import {
   runValidate,
 } from "./api/client";
 import { FileDropzone } from "./components/FileDropzone";
+import { GlassOptics } from "./components/GlassOptics";
+import { trackGlassLight, releaseGlassLight } from "./components/glassInteraction";
 import type {
   ABResponse,
   HealthResponse,
@@ -237,7 +239,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setDark((prev) => !prev)}
-          className="flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-bg)] px-3 py-2 text-xs font-medium hover:border-[var(--aae-accent)]"
+          className="aae-glass flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-bg)] px-3 py-2 text-xs font-medium hover:border-[var(--aae-accent)]"
         >
           {dark ? (
             <>
@@ -256,14 +258,15 @@ export default function App() {
   );
 
   return (
-    <div className="aae-shell flex min-h-screen text-[var(--aae-text)]">
+    <div className="aae-shell flex min-h-screen text-[var(--aae-text)]" onPointerMove={trackGlassLight} onPointerOut={releaseGlassLight}>
+      <GlassOptics />
       <aside className="aae-sidebar hidden w-60 shrink-0 border-r border-[var(--aae-border)] md:block">
         {sidebarContent}
       </aside>
 
       {mobileMenuOpen ? (
-        <div className="fixed inset-0 z-50 flex md:hidden">
-          <div className="flex w-64 flex-col bg-[var(--aae-surface)] shadow-xl">
+        <div className="aae-mobile-menu fixed inset-0 z-50 flex md:hidden">
+          <div className="aae-mobile-drawer flex w-64 flex-col bg-[var(--aae-surface)] shadow-xl">
             <div className="flex justify-end px-3 pt-3">
               <button
                 type="button"
