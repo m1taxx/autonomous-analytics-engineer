@@ -1,5 +1,6 @@
 """Unit tests for the bounded LangGraph agentic engine and API endpoints."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from aae.agent import (
@@ -226,3 +227,48 @@ def test_api_agent_and_stream_endpoints() -> None:
     text = stream_res.text
     for event_name in ("plan", "tool", "validation", "evidence", "token", "done"):
         assert f"event: {event_name}" in text
+
+
+def test_provider_timeout_skips_retries_and_synthesis() -> None:
+    class TimeoutProvider(_MockLocalProvider):
+        def generate(self, request: LLMRequest) -> LLMResponse:
+            self.tasks.append(request.task_type)
+            assert request.timeout_s == 120.0
+            raise TimeoutError("simulated timeout")
+
+    provider = TimeoutProvider({})
+    result = run_agent_turn(
+        table_from_mappings(_sample_rows(), source_name="players.csv"),
+        "Check A/B experiment",
+        limits=AgentLimits(timeout_s=300, llm_timeout_s=120),
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+    assert provider.tasks == ["agent_planner"]
+    assert result["retries"] == 0
+    assert result["plan_mode"] == "deterministic_fallback"
+    assert result["used_fallback"] is True
+    assert "TimeoutError" in result["fallback_reason"]
+    assert result["rows"] == 40
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), 0, -1])
+def test_invalid_llm_timeout(value: float) -> None:
+    with pytest.raises(ValueError):
+        AgentLimits(llm_timeout_s=value)
+
+
+def test_llm_status_and_phase_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AAE_OLLAMA_URL", raising=False)
+    client = TestClient(create_app())
+    assert client.get("/api/v1/llm/status").json()["status"] == "disabled"
+    response = client.post(
+        "/api/v1/agent/stream",
+        files={"file": ("data.csv", b"a,b\n1,2\n3,4\n", "text/csv")},
+        data={"message": "Overview", "use_llm": "false"},
+    )
+    assert response.status_code == 200
+    assert response.text.startswith("event: phase")
+    for stage in ("planning", "executing_tools", "validating", "interpreting"):
+        assert f'"stage": "{stage}"' in response.text
+    assert '"elapsed_ms":' in response.text
