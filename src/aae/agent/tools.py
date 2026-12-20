@@ -79,6 +79,12 @@ class SQLQueryParams(_StrictToolParams):
     max_rows: int = Field(default=200, ge=1, le=1000)
 
 
+class TextToSQLParams(_StrictToolParams):
+    question: str = Field(min_length=1)
+    max_rows: int = Field(default=200, ge=1, le=1000)
+    max_retries: int = Field(default=2, ge=0, le=3)
+
+
 TOOL_MODELS: dict[str, type[_StrictToolParams]] = {
     "profile": ProfileParams,
     "ab": ABParams,
@@ -95,6 +101,7 @@ TOOL_MODELS: dict[str, type[_StrictToolParams]] = {
     "linear_regression": LinearRegressionParams,
     "time_series": TimeSeriesParams,
     "sql_query": SQLQueryParams,
+    "text_to_sql": TextToSQLParams,
 }
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
@@ -113,6 +120,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "linear_regression": "Simple OLS linear regression (slope, intercept, R2, RMSE).",
     "time_series": "Time-ordered metric aggregation, moving average, and trend.",
     "sql_query": "Controlled read-only SQL across registered tables (JOIN/window).",
+    "text_to_sql": (
+        "Generate, validate, execute, and self-correct read-only SQL from a "
+        "natural-language question across registered tables."
+    ),
 }
 
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {

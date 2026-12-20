@@ -14,7 +14,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from aae import __version__
-from aae.agent import AgentLimits, run_agent_turn, stream_agent_live
+from aae.agent import (
+    AgentLimits,
+    run_live_research_turn,
+    stream_live_research,
+)
 from aae.agent.memory import AnalysisCache, upload_scope
 from aae.analytics import (
     AnalyticsTable,
@@ -516,7 +520,7 @@ def create_app(
                 if alias in extra_tables:
                     alias = f"{alias}_{idx + 1}"
                 extra_tables[alias] = extra_tbl
-            return run_agent_turn(
+            return run_live_research_turn(
                 table,
                 message,
                 history=history,
@@ -568,7 +572,7 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         return StreamingResponse(
-            stream_agent_live(
+            stream_live_research(
                 table,
                 message,
                 history=history,
