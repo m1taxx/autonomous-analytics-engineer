@@ -1,6 +1,7 @@
 """Bounded LangGraph Agentic AI Engine with real LLM planning and live SSE."""
 
 import json
+import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, TypedDict
@@ -67,6 +68,27 @@ class AgentState(TypedDict, total=False):
     llm_provider_factory: Callable[[], LLMProvider] | None
 
 
+def _retention_group_question(question: str, history: Sequence[Any] = ()) -> bool:
+    lower = question.lower()
+    retention = re.search(
+        r"retention|retained|churn|удержан|ретенш|отток|\bd(?:1|7|30)\b",
+        lower,
+    )
+    group = re.search(
+        r"\b(?:groups?|variants?|versions?|cohorts?|segments?|gates?|gate_\d+)\b"
+        r"|групп|вариант|верси|когорт|сегмент",
+        lower,
+    )
+    if not group:
+        return False
+    if retention:
+        return True
+    if re.search(r"a/b|experiment|эксперимент|correlat|коррел", lower):
+        return False
+    previous = next((m for m in reversed(history) if m.role == "user"), None)
+    return bool(previous and _retention_group_question(previous.content))
+
+
 def _build_evidence_reply(
     question: str,
     executed_tools: list[str],
@@ -128,6 +150,67 @@ def _build_evidence_reply(
             )
         else:
             parts.append(f"**Retention** ([[ev_ret_users]] users): {win_bits}.")
+        if payload.get("compare_retention_groups"):
+            cohorts = ret.get("cohorts") or []
+            eligible = [
+                (i, cohort) for i, cohort in enumerate(cohorts)
+                if not cohort.get("is_empty")
+                and cohort.get("cohort_key") != "<missing>"
+            ]
+            if len(eligible) < 2:
+                parts.append(
+                    "Недостаточно групп для сравнения retention." if ru else
+                    "Not enough distinct groups to compare retention."
+                )
+            else:
+                parts.append(
+                    "**Retention по группам:**" if ru else "**Retention by group:**"
+                )
+                for i, cohort in eligible:
+                    bits = ", ".join(
+                        f"{w.get('label')}: [[ev_ret_cohort_{i}_win_{j}_rate]]"
+                        for j, w in enumerate(cohort.get("windows") or [])
+                    )
+                    parts.append(
+                        f"**[[ev_ret_cohort_{i}_name]]** "
+                        f"(n = [[ev_ret_cohort_{i}_size]]): {bits}."
+                    )
+                for j, win in enumerate(wins):
+                    ranked = [
+                        (i, cohort["windows"][j]["rate"])
+                        for i, cohort in eligible
+                        if len(cohort.get("windows") or []) > j
+                        and cohort["windows"][j].get("rate") is not None
+                    ]
+                    if len(ranked) < 2:
+                        continue
+                    best_rate = max(rate for _, rate in ranked)
+                    best = [i for i, rate in ranked if rate == best_rate]
+                    names = ", ".join(
+                        f"[[ev_ret_cohort_{i}_name]]" for i in best
+                    )
+                    label = win.get("label")
+                    if len(best) > 1:
+                        parts.append(
+                            f"{label}: равный retention — {names}." if ru else
+                            f"{label}: tied retention — {names}."
+                        )
+                    else:
+                        parts.append(
+                            f"{label}: лучший retention — {names}." if ru else
+                            f"{label}: highest retention — {names}."
+                        )
+                parts.append(
+                    "Сравнение описательное; значимость требует отдельного теста."
+                    if ru else
+                    "Descriptive comparison; statistical significance needs a test."
+                )
+
+    elif payload.get("compare_retention_groups"):
+        parts.append(
+            "Нет подходящих retention-колонок для сравнения." if ru else
+            "No suitable retention flag columns to compare groups."
+        )
 
     if "anomalies" in executed_tools:
         anomalies = payload.get("anomalies") or []
@@ -245,6 +328,17 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
             "plan_error": "Autonomy limit reached; used deterministic fallback plan.",
         }
 
+    # A clear retention-by-group request needs no expensive LLM tool selection.
+    # Preserve the planner for mixed or ambiguous analytical requests.
+    if _retention_group_question(state["message"], history_msgs) and set(
+        select_chat_tools(state["message"], history_msgs)
+    ) <= {"profile", "retention"}:
+        return {
+            "iteration": iteration,
+            "planned_raw": [{"tool": "retention", "params": {}}],
+            "plan_mode": "deterministic",
+            "plan_error": None,
+        }
     factory = state.get("llm_provider_factory")
     if state.get("use_llm") and factory is not None:
         provider = factory()
@@ -363,12 +457,21 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
     if not any(c.tool == "profile" for c in calls):
         calls = [PlannedToolCall(tool="profile", params={}), *calls]
 
+    compare_retention = _retention_group_question(
+        state["message"], normalize_history(state.get("history"))
+    )
+    if compare_retention and not any(c.tool == "retention" for c in calls):
+        calls = [calls[0], PlannedToolCall(tool="retention", params={}), *calls[1:]]
     bounded = calls[: limits.max_tool_calls]
     table = state["table"]
     warehouse_tables = state.get("warehouse_tables") or {}
     ctx: dict[str, Any] = {
         "source_name": table.source_name,
         "warehouse_tables": warehouse_tables,
+        "compare_retention_groups": compare_retention,
+        "prefer_retention_cohort": bool(
+            re.search(r"\bcohorts?\b|когорт", state["message"].lower())
+        ),
     }
     records: list[ToolExecutionRecord] = []
     executed_names: list[str] = []
@@ -410,6 +513,7 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
         "selected_tests": [],
         "ab_report": ctx.get("ab_report"),
         "retention_report": ctx.get("retention_report"),
+        "compare_retention_groups": compare_retention,
         "workspace_results": ctx.get("workspace_results", {}),
         "execution_notes": [r.summary for r in records],
     }
@@ -472,9 +576,17 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
         provider = factory()
         if not isinstance(provider, DisabledProvider):
             gateway = LLMGateway(provider)
-            summary_result = gateway.generate_autonomous_summary(
-                payload, timeout_s=min(limits.llm_timeout_s, remaining)
-            )
+            call_timeout = min(limits.llm_timeout_s, remaining)
+            if payload.get("compare_retention_groups"):
+                summary_result = gateway.generate_agent_summary(
+                    {"question": state["message"], "evidence": store.to_list()},
+                    timeout_s=call_timeout,
+                )
+            else:
+                summary_result = gateway.generate_autonomous_summary(
+                    {**payload, "question": state["message"]},
+                    timeout_s=call_timeout,
+                )
             if not summary_result.used_fallback:
                 ai_text, ai_ref_check = validate_synthesized_text(
                     summary_result.summary, store
