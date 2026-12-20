@@ -57,9 +57,26 @@ python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both --num-ct
 | Run 2 | `fast` (30s, LLM planning) | `2048` | — | `30.02–30.06s` | Hit 30s budget → fallback (`timeout_rate: 0.833`) |
 | Run 2 | `deep` (120s, LLM-first) | `2048` | `39.89–43.68s` | `110.54–120.02s` | Slower first tool (~+15s) than `num_ctx=4096`; `marketing` returned verified summary at budget |
 
-**Key architectural finding:** Shrinking `num_ctx` from `4096` to `2048` did **not** speed up CPU `qwen2.5:7b` (it increased first-tool latency from ~25–27s to ~40–44s). Therefore `num_ctx=4096` is retained as the default rather than pinning `2048`, and **Fast Mode** was redesigned to run deterministic tool collection + **at most 1 LLM synthesis call** within a **60s global budget** (while **Deep Research** keeps the full LLM-first multi-step loop and 120s budget).
+**Key architectural finding:** Shrinking `num_ctx` from `4096` to `2048` did **not** speed up CPU `qwen2.5:7b` (it increased first-tool latency from ~25–27s to ~40–44s in Deep Mode). Therefore `num_ctx=4096` is retained as the default rather than pinning `2048`, and **Fast Mode** was redesigned to run deterministic tool collection + **at most 1 LLM synthesis call** within a **60s global budget** (while **Deep Research** keeps the full LLM-first multi-step loop and 120s budget).
 
-Re-run the commands above locally after pulling this commit to record post-redesign `fast` metrics before tagging `v2.0.0`.
+### Measured CPU-only `qwen2.5:7b` Post-Redesign Fast Mode (Option #2, `4b761b3`)
+
+Controlled comparison under identical conditions (`mode=fast`, `max_iterations=1`, `timeout_s=60.0`):
+
+| `num_ctx` | Case | Start | First tool | TTFT | Total | Verified | Outcome |
+| ---: | --- | --- | ---: | ---: | ---: | --- | --- |
+| `4096` | `ecommerce` | cold | `0.001s` | `17.045s` | `25.935s` | `True` | `llm_synthesis` |
+| `4096` | `product` | warm | `0.005s` | `40.193s` | `72.860s` | `False` | `deterministic_fallback` (`50.00` unverified) |
+| `4096` | `marketing` | warm | `0.001s` | `3.089s` | `10.775s` | `True` | `llm_synthesis` |
+| `2048` | `ecommerce` | cold | `0.001s` | `17.263s` | `27.133s` | `True` | `llm_synthesis` |
+| `2048` | `product` | warm | `0.003s` | `19.876s` | `89.581s` | `False` | `deterministic_fallback` (`14, 50` unverified) |
+| `2048` | `marketing` | warm | `0.001s` | `4.833s` | `12.959s` | `True` | `llm_synthesis` |
+
+- Aggregate metrics for both `4096` and `2048`: **`success_rate: 0.667`**, **`timeout_rate: 0.333`**, **`fallback_rate: 0.333`**.
+- `num_ctx=4096` was strictly faster on every case (`-1.2s` ecommerce, `-2.2s` marketing, `-16.7s` product), confirming `4096` as the default.
+- Post-benchmark fixes applied:
+  1. `OllamaProvider.generate_stream()` now checks a wall-clock deadline (`time.monotonic() + request.timeout_s`) on each streamed NDJSON line so active token streaming cannot bypass the `60s` global budget via per-read socket timeout resets.
+  2. `scripts/benchmark_ollama_agent.py` tracks `event: replace` separately from `self_repaired` (`synthesis_repaired`), since `replace` also fires for `suggest_deep_research` hints and deterministic fallbacks.
 
 ## Methodology & Limitations
 

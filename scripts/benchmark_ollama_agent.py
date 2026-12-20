@@ -72,7 +72,7 @@ def _run_case(
     tools = 0
     done_meta: dict[str, Any] = {}
     validation_issues: list[str] = []
-    repaired = False
+    replaced = False
 
     for chunk in stream_live_research(
         table,
@@ -94,7 +94,7 @@ def _run_case(
         if chunk.startswith("event: token") and ttft is None:
             ttft = elapsed
         if chunk.startswith("event: replace"):
-            repaired = True
+            replaced = True
         if chunk.startswith("event: validation"):
             for line in chunk.splitlines():
                 if line.startswith("data:"):
@@ -138,7 +138,8 @@ def _run_case(
         "total_latency_s": round(total, 3),
         "tools": tools,
         "verified": bool(done_meta.get("verified", False)),
-        "self_repaired": repaired or bool(done_meta.get("synthesis_repaired", False)),
+        "self_repaired": bool(done_meta.get("synthesis_repaired", False)),
+        "replaced": replaced,
         "used_fallback": used_fallback,
         "timed_out": timed_out,
         "plan_mode": plan_mode,

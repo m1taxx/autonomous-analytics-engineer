@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -151,6 +152,7 @@ class OllamaProvider:
         chunks: list[str] = []
         input_tokens = 0
         output_tokens = 0
+        deadline = time.monotonic() + max(0.1, float(request.timeout_s))
 
         try:
             with urllib.request.urlopen(
@@ -159,6 +161,11 @@ class OllamaProvider:
                 for raw_line in resp:
                     if _is_cancelled(active_cancel):
                         raise OllamaCancelledError("Ollama stream cancelled.")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            "Ollama stream exceeded deadline "
+                            f"({request.timeout_s:.1f}s)."
+                        )
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
