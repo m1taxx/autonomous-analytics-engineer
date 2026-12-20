@@ -2,10 +2,10 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AiAnalystView } from "./AiAnalystView";
 
-const mockStreamChat = vi.fn();
+const mockStreamAgent = vi.fn();
 
 vi.mock("../api/client", () => ({
-  streamChat: (...args: unknown[]) => mockStreamChat(...args),
+  streamAgent: (...args: unknown[]) => mockStreamAgent(...args),
 }));
 
 vi.mock("../components/PlotlyChart", () => ({
@@ -15,7 +15,7 @@ vi.mock("../components/PlotlyChart", () => ({
 describe("AiAnalystView", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    mockStreamChat.mockReset();
+    mockStreamAgent.mockReset();
   });
 
   it("renders starter prompts and warns when sending without a dataset", async () => {
@@ -38,12 +38,32 @@ describe("AiAnalystView", () => {
     ).toBeInTheDocument();
   });
 
-  it("streams tool badges, inline charts, and tokens when dataset is attached", async () => {
-    mockStreamChat.mockImplementation(
+  it("streams plan, tool, validation, evidence, chart, and tokens", async () => {
+    mockStreamAgent.mockImplementation(
       async (
         _params: unknown,
         handlers: {
+          onPlan?: (plan: {
+            mode: string;
+            iterations: number;
+            retries: number;
+            tool_calls_used: number;
+          }) => void;
           onTool?: (tool: { tool: string; status: string; summary: string }) => void;
+          onValidation?: (check: {
+            name: string;
+            status: "ok" | "warn" | "error";
+            message: string;
+          }) => void;
+          onEvidence?: (
+            items: Array<{
+              id: string;
+              label: string;
+              value: unknown;
+              display: string;
+              source: string;
+            }>,
+          ) => void;
           onChart?: (chart: {
             id: string;
             title: string;
@@ -54,6 +74,7 @@ describe("AiAnalystView", () => {
             source_name: string;
             rows: number;
             columns: number;
+            validation_ok: boolean;
             used_fallback: boolean;
             fallback_reason: string | null;
             provider: string;
@@ -61,7 +82,27 @@ describe("AiAnalystView", () => {
           }) => void;
         },
       ) => {
+        handlers.onPlan?.({
+          mode: "deterministic",
+          iterations: 1,
+          retries: 0,
+          tool_calls_used: 1,
+        });
         handlers.onTool?.({ tool: "ab", status: "ok", summary: "A/B report ready" });
+        handlers.onValidation?.({
+          name: "ab_srm_check",
+          status: "ok",
+          message: "SRM check passed.",
+        });
+        handlers.onEvidence?.([
+          {
+            id: "ev_rows",
+            label: "Rows",
+            value: 100,
+            display: "100",
+            source: "profile",
+          },
+        ]);
         handlers.onChart?.({
           id: "srm",
           title: "SRM group split",
@@ -72,10 +113,11 @@ describe("AiAnalystView", () => {
           source_name: "players.csv",
           rows: 100,
           columns: 5,
+          validation_ok: true,
           used_fallback: true,
           fallback_reason: "deterministic",
           provider: "deterministic",
-          model: "aae-tools",
+          model: "aae-agent-v1",
         });
       },
     );
@@ -97,9 +139,10 @@ describe("AiAnalystView", () => {
     fireEvent.click(screen.getByLabelText("Send message"));
 
     expect(await screen.findByText("ab")).toBeInTheDocument();
-    expect(screen.getByText("SRM")).toBeInTheDocument();
+    expect(screen.getByText("Verified")).toBeInTheDocument();
+    expect(screen.getByText("Rows:")).toBeInTheDocument();
     expect(screen.getByTestId("mock-plotly-chart")).toBeInTheDocument();
-    expect(screen.getByText(/deterministic · aae-tools/i)).toBeInTheDocument();
+    expect(screen.getByText(/deterministic · aae-agent-v1/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /clear chat/i }));
     expect(screen.getByText("Ask anything about your dataset")).toBeInTheDocument();

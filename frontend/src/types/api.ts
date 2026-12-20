@@ -289,3 +289,35 @@ export interface ChatResponse extends ChatStreamMeta {
   tools: ChatToolCall[];
   charts: ChatChartItem[];
 }
+
+export interface AgentPlanEvent {
+  mode: string;
+  iterations: number;
+  retries: number;
+  tool_calls_used: number;
+}
+
+export interface AgentValidationCheck {
+  name: string;
+  status: "ok" | "warn" | "error";
+  message: string;
+}
+
+export interface AgentEvidenceRef {
+  id: string;
+  label: string;
+  value: unknown;
+  display: string;
+  source: string;
+}
+
+export interface AgentMessageMeta extends ChatStreamMeta {
+  validation_ok?: boolean;
+}
+
+export interface AgentChatMessage extends Omit<ChatMessage, "meta"> {
+  plan?: AgentPlanEvent;
+  validation?: AgentValidationCheck[];
+  evidence?: AgentEvidenceRef[];
+  meta?: AgentMessageMeta;
+}
