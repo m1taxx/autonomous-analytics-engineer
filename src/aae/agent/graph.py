@@ -565,34 +565,42 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
     factory = state.get("llm_provider_factory")
     limits = state["limits"]
     remaining = limits.timeout_s - (time.monotonic() - state["started_at"])
-    if state.get("use_llm") and remaining <= 0:
+    # A cohort winner is a deterministic comparison, not an LLM task.
+    # Numeric membership alone cannot verify the direction of a comparison.
+    group_comparison = bool(payload.get("compare_retention_groups"))
+    if group_comparison:
+        fallback_reason = "Group comparison calculated directly from tool evidence."
+    if state.get("use_llm") and remaining <= 0 and not group_comparison:
         fallback_reason = "Agent time budget exhausted before interpretation."
     if (
         state.get("use_llm")
         and factory is not None
         and not state.get("llm_unavailable")
         and remaining > 0
+        and not group_comparison
     ):
         provider = factory()
         if not isinstance(provider, DisabledProvider):
             gateway = LLMGateway(provider)
             call_timeout = min(limits.llm_timeout_s, remaining)
-            if payload.get("compare_retention_groups"):
-                summary_result = gateway.generate_agent_summary(
-                    {"question": state["message"], "evidence": store.to_list()},
-                    timeout_s=call_timeout,
-                )
-            else:
-                summary_result = gateway.generate_autonomous_summary(
-                    {**payload, "question": state["message"]},
-                    timeout_s=call_timeout,
-                )
+            summary_result = gateway.generate_autonomous_summary(
+                {**payload, "question": state["message"]},
+                timeout_s=call_timeout,
+            )
             if not summary_result.used_fallback:
                 ai_text, ai_ref_check = validate_synthesized_text(
                     summary_result.summary, store
                 )
                 ai_bad_nums, ai_num_check = verify_numeric_claims(ai_text, store)
-                if ai_ref_check.status == "ok" and not ai_bad_nums:
+                language_mismatch = (
+                    _is_cyrillic(state["message"])
+                    and not _is_cyrillic(ai_text)
+                )
+                if (
+                    ai_ref_check.status == "ok"
+                    and not ai_bad_nums
+                    and not language_mismatch
+                ):
                     final_text = f"{resolved_text}\n\n**AI Interpretation:**\n{ai_text}"
                     used_fallback = False
                     fallback_reason = None
@@ -602,6 +610,8 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
                         reasons.append(f"unverified numbers: {', '.join(ai_bad_nums)}")
                     if ai_ref_check.status != "ok":
                         reasons.append(ai_ref_check.message)
+                    if language_mismatch:
+                        reasons.append("response language mismatch")
                     fallback_reason = (
                         "Replaced AI interpretation with verified deterministic "
                         f"fallback ({'; '.join(reasons)})."

@@ -1,21 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   ArrowUp,
-  CircleX,
-  CheckCircle2,
   Database,
   FileSpreadsheet,
   MessageSquarePlus,
   Plus,
-  ShieldCheck,
   Square,
   Table2,
   Trash2,
 } from "lucide-react";
 import { streamAgent } from "../api/client";
-import { AgentProgress, AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
-import { PlotlyChart } from "../components/PlotlyChart";
+import { AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
+import { RichAgentMessage } from "../components/RichAgentMessage";
 import { ErrorBanner } from "../components/StatusBanner";
 import type {
   AgentChatMessage,
@@ -56,37 +52,6 @@ interface WarehouseStatus {
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function renderInlineMarkdown(text: string) {
-  return text.split("\n").map((line, lineIndex) => (
-    <p key={lineIndex} className={lineIndex > 0 ? "mt-1.5" : undefined}>
-      {line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((segment, index) =>
-        segment.startsWith("**") && segment.endsWith("**") && segment.length > 4 ? (
-          <strong key={index}>{segment.slice(2, -2)}</strong>
-        ) : segment.startsWith("`") && segment.endsWith("`") && segment.length > 2 ? (
-          <code key={index} className="font-mono">{segment.slice(1, -1)}</code>
-        ) : (
-          <span key={index}>{segment}</span>
-        ),
-      )}
-    </p>
-  ));
-}
-
-function toolState(status: string): "success" | "error" | "warning" {
-  if (status === "ok" || status === "done") return "success";
-  if (status === "error" || status === "failed") return "error";
-  return "warning";
-}
-
-function validationState(msg: AgentChatMessage): "error" | "warning" | "success" | null {
-  if (msg.meta?.validation_ok === false || msg.validation?.some((check) => check.status === "error")) {
-    return "error";
-  }
-  if (msg.validation?.some((check) => check.status === "warn")) return "warning";
-  if (msg.meta?.validation_ok === true) return "success";
-  return null;
 }
 
 function detectFormat(name: string): WorkspaceDatasetItem["format"] {
@@ -196,7 +161,6 @@ export function AnalyticsWorkspaceView({
   const [warehouseStatus, setWarehouseStatus] = useState<WarehouseStatus | null>(
     null,
   );
-  const [showEvidenceId, setShowEvidenceId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -294,8 +258,8 @@ export function AnalyticsWorkspaceView({
     });
   }
 
-  async function handleSend() {
-    const trimmed = input.trim();
+  async function handleSend(raw = input) {
+    const trimmed = raw.trim();
     if (!trimmed || sending || !activeSession) return;
     if (!activeDataset?.file) {
       setError("Upload or select a dataset in the Datasets sidebar first.");
@@ -583,7 +547,7 @@ export function AnalyticsWorkspaceView({
           </section>
         </aside>
 
-        <section className="glass-card flex min-h-[540px] flex-col rounded-2xl border border-[var(--aae-border)] p-5">
+        <section className="glass-card flex min-w-0 min-h-[540px] flex-col rounded-2xl border border-[var(--aae-border)] p-5">
           <div className="mb-4 flex items-center justify-between gap-3">
             <h2 className="text-xl font-semibold text-[var(--aae-text)]">
               {activeSession?.title ?? "Analytics Workspace"}
@@ -610,108 +574,16 @@ export function AnalyticsWorkspaceView({
             {activeSession?.messages.map((msg) => (
               <div key={msg.id} className="space-y-2.5">
                 {msg.role === "user" ? (
-                  <div className="ml-auto max-w-[85%] rounded-2xl border border-violet-400/20 bg-violet-500/15 px-4 py-3 text-sm text-[var(--aae-text)]">
+                  <div className="aae-rich-user ml-auto max-w-[85%]">
                     {msg.content}
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(msg.tools ?? []).map((t) => {
-                        const state = toolState(t.status);
-                        const color = state === "success"
-                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                          : state === "error"
-                            ? "border-rose-500/35 bg-rose-500/10 text-rose-300"
-                            : "border-amber-500/35 bg-amber-500/10 text-amber-300";
-                        return (
-                          <span
-                            key={`${msg.id}-${t.tool}`}
-                            data-tool-state={state}
-                            title={`${t.status}: ${t.summary}`}
-                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs ${color}`}
-                          >
-                            {state === "success" ? (
-                              <CheckCircle2 className="h-3 w-3" />
-                            ) : state === "error" ? (
-                              <CircleX className="h-3 w-3" />
-                            ) : (
-                              <AlertTriangle className="h-3 w-3" />
-                            )}
-                            {t.tool}
-                          </span>
-                        );
-                      })}
-                      {validationState(msg) === "success" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-xs text-emerald-300">
-                          <ShieldCheck className="h-3 w-3" />
-                          Validated
-                        </span>
-                      ) : validationState(msg) === "error" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-xs text-rose-300">
-                          <CircleX className="h-3 w-3" />
-                          Validation failed
-                        </span>
-                      ) : validationState(msg) === "warning" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 text-xs text-amber-300">
-                          <AlertTriangle className="h-3 w-3" />
-                          Validation warning
-                        </span>
-                      ) : null}
-                      {(msg.evidence ?? []).length > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setShowEvidenceId(
-                              showEvidenceId === msg.id ? null : msg.id,
-                            )
-                          }
-                          className="rounded-full border border-[var(--aae-border)] px-2.5 py-0.5 text-xs text-[var(--aae-muted)] hover:text-[var(--aae-text)]"
-                        >
-                          Evidence ({msg.evidence?.length ?? 0})
-                        </button>
-                      ) : null}
-                    </div>
-
-                    {msg.content ? (
-                      <div className="rounded-2xl border border-[var(--aae-border)] bg-white/[0.03] px-4 py-3 text-sm leading-relaxed text-[var(--aae-text)]">
-                        {renderInlineMarkdown(msg.content)}
-                      </div>
-                    ) : null}
-
-                    <AgentProgress message={msg} active={sending && msg.id === activeResponseId} />
-
-                    {showEvidenceId === msg.id && (msg.evidence ?? []).length > 0 ? (
-                      <div className="rounded-xl border border-[var(--aae-border)] bg-white/[0.02] p-3 text-xs">
-                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                          {(msg.evidence ?? []).map((ref) => (
-                            <div
-                              key={ref.id}
-                              className="flex items-center justify-between rounded-lg bg-white/[0.03] px-2.5 py-1.5"
-                            >
-                              <span className="text-[var(--aae-muted)]">
-                                {ref.label}
-                              </span>
-                              <span className="font-medium text-[var(--aae-text)]">
-                                {ref.display}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {(msg.charts ?? []).map((chart) => (
-                      <div
-                        key={chart.id}
-                        className="rounded-2xl border border-[var(--aae-border)] bg-white/[0.03] p-4"
-                      >
-                        <p className="mb-2 text-sm font-medium text-[var(--aae-text)]">
-                          {chart.title}
-                        </p>
-                        <PlotlyChart figure={chart.figure} dark={dark} />
-                      </div>
-                    ))}
-                  </div>
+                  <RichAgentMessage message={msg} dark={dark}
+                    active={sending && msg.id === activeResponseId}
+                    onRetry={!sending && activeDataset?.file && activeSession.datasetId === activeDataset.id &&
+                      msg.id === activeSession.messages.at(-1)?.id && activeSession.messages.at(-2)?.role === "user"
+                      ? () => void handleSend(activeSession.messages.at(-2)!.content) : undefined}
+                  />
                 )}
               </div>
             ))}

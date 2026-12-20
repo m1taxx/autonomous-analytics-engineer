@@ -1,0 +1,211 @@
+import { useState } from "react";
+import { AlertTriangle, Bot, CheckCircle2, ChevronDown, Copy, Download, ShieldCheck } from "lucide-react";
+import { AgentProgress } from "./AgentRuntimeStatus";
+import { PlotlyChart } from "./PlotlyChart";
+import type { AgentChatMessage, AgentEvidenceRef } from "../types/api";
+
+type Group = { name: string; size: string; rates: (number | null)[] };
+type Window = { index: number; label: string };
+const percent = (rate: number) => (rate * 100).toFixed(2) + "%";
+const validRate = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+
+export function retentionComparison(evidence: AgentEvidenceRef[]) {
+  const refs = new Map(evidence.map((ref) => [ref.id, ref]));
+  const windows: Window[] = evidence.flatMap((ref) => {
+    const match = /^ev_ret_win_(\d+)_rate$/.exec(ref.id);
+    return match && ref.source === "retention" ? [{
+      index: Number(match[1]), label: ref.label.replace(/ retention rate$/, ""),
+    }] : [];
+  }).sort((a, b) => a.index - b.index);
+  const groups: Group[] = evidence.flatMap((ref) => {
+    const match = /^ev_ret_cohort_(\d+)_name$/.exec(ref.id);
+    if (!match || ref.source !== "retention" || typeof ref.value !== "string" || ref.value === "<missing>") return [];
+    const prefix = "ev_ret_cohort_" + match[1];
+    const size = refs.get(prefix + "_size");
+    if (typeof size?.value !== "number" || !Number.isFinite(size.value) || size.value <= 0) return [];
+    return [{
+      name: ref.value, size: size.display,
+      rates: windows.map((win) => {
+        const rate = refs.get(prefix + "_win_" + win.index + "_rate");
+        return validRate(rate?.value) ? rate.value : null;
+      }),
+    }];
+  });
+  const winners = windows.map((_, i) => {
+    const ranked = groups.filter((group) => group.rates[i] !== null);
+    if (ranked.length < 2) return [];
+    const best = Math.max(...ranked.map((group) => group.rates[i] as number));
+    return ranked.filter((group) => group.rates[i] === best).map((group) => group.name);
+  });
+  return { groups, windows, winners };
+}
+
+function inline(text: string) {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) =>
+    part.startsWith("**") && part.endsWith("**") ? <strong key={i}>{part.slice(2, -2)}</strong>
+    : part.startsWith("`") && part.endsWith("`") ? <code key={i}>{part.slice(1, -1)}</code>
+    : <span key={i}>{part}</span>);
+}
+
+function MessageText({ content }: { content: string }) {
+  // Old persisted responses may contain malformed internal citations. The
+  // original evidence is still available in the disclosure below.
+  const clean = content.replace(/\[\[[^\n]*?\]\]/g, "[unresolved evidence]");
+  const marker = "**AI Interpretation:**";
+  const offset = clean.indexOf(marker);
+  const body = offset < 0 ? clean : clean.slice(0, offset);
+  const interpretation = offset < 0 ? "" : clean.slice(offset + marker.length).trim();
+  const paragraphs = (value: string) => value.split("\n").filter(Boolean).map((line, i) =>
+    <p key={i}>{inline(line)}</p>);
+  return <div className="aae-rich-text">
+    {paragraphs(body)}
+    {interpretation && <details className="aae-rich-details">
+      <summary>AI interpretation <span>Meaning not independently verified</span></summary>
+      <div className="aae-rich-text">{paragraphs(interpretation)}</div>
+    </details>}
+  </div>;
+}
+
+function RetentionReport({ comparison }: { comparison: ReturnType<typeof retentionComparison> }) {
+  const { groups, windows, winners } = comparison;
+  const common = winners[0]?.length === 1 && winners.every((names) => names.length === 1 && names[0] === winners[0][0])
+    ? winners[0][0] : null;
+  return <section className="aae-rich-report" aria-label="Retention comparison">
+    <h3>{common ? common + " leads on observed retention" : "Retention by group"}</h3>
+    {groups.length === 2 && <div className="aae-rich-metrics">
+      {windows.map((win, i) => {
+        const first = groups[0].rates[i], second = groups[1].rates[i];
+        if (first === null || second === null) return null;
+        const diff = Math.abs(first - second) * 100;
+        return <div key={win.index} className="aae-rich-metric">
+          <small>{win.label} · {winners[i].length === 1 ? winners[i][0] : "Tie"}</small>
+          <strong>{diff ? "+" : ""}{diff.toFixed(2)} <small>pp</small></strong>
+          <small>{percent(first)} vs {percent(second)}</small>
+        </div>;
+      })}
+    </div>}
+    {groups.length <= 4 && <div className="aae-rich-chart">
+      {windows.map((win, i) => <div key={win.index} className="aae-rich-window">
+        <h4>{win.label}</h4>
+        {groups.map((group, j) => {
+          const rate = group.rates[i];
+          return <div key={j} className="aae-rich-bar-row">
+            <span title={group.name}>{group.name}</span>
+            <div className="aae-rich-track" aria-hidden="true">
+              {rate !== null && <div className={"aae-rich-bar series-" + j} style={{ width: rate * 100 + "%" }} />}
+            </div>
+            <strong>{rate === null ? "—" : percent(rate)}</strong>
+          </div>;
+        })}
+      </div>)}
+      <div className="aae-rich-scale"><span>0%</span><span>50%</span><span>100%</span></div>
+    </div>}
+    <div className="aae-rich-table-wrap">
+      <table className="aae-rich-table">
+        <thead><tr><th>Group</th><th>Users</th>{windows.map((win) => <th key={win.index}>{win.label}</th>)}</tr></thead>
+        <tbody>{groups.map((group, j) => <tr key={j}><th scope="row">{group.name}</th><td>{group.size}</td>
+          {group.rates.map((rate, i) => <td key={i}>{rate === null ? "—" : percent(rate)}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <p className="aae-rich-note">Descriptive comparison only. Statistical significance requires a separate test.</p>
+  </section>;
+}
+
+function AbReport({ evidence }: { evidence: AgentEvidenceRef[] }) {
+  const refs = new Map(evidence.map((ref) => [ref.id, ref]));
+  const rows = evidence.flatMap((ref) => {
+    const match = /^(ev_ab_prop_\d+)_control$/.exec(ref.id);
+    if (!match || !validRate(ref.value)) return [];
+    const treatment = refs.get(match[1] + "_treatment");
+    if (!validRate(treatment?.value)) return [];
+    return [{ metric: ref.label.replace(/ control rate$/, ""), control: ref.value,
+      treatment: treatment.value, p: refs.get(match[1] + "_p")?.display ?? "—" }];
+  });
+  if (!rows.length) return null;
+  return <section className="aae-rich-report" aria-label="A/B comparison">
+    <h3>Experiment metrics</h3>
+    {rows.length <= 8 && <div className="aae-rich-chart">
+      {rows.map((row, i) => <div key={i} className="aae-rich-window">
+        <h4>{row.metric}</h4>
+        {[["Control", row.control], ["Treatment", row.treatment]].map(([label, rate], j) =>
+          <div key={j} className="aae-rich-bar-row"><span>{label}</span>
+            <div className="aae-rich-track" aria-hidden="true"><div className={"aae-rich-bar series-" + j} style={{ width: Number(rate) * 100 + "%" }}/></div>
+            <strong>{percent(Number(rate))}</strong>
+          </div>)}
+      </div>)}
+      <div className="aae-rich-scale"><span>0%</span><span>50%</span><span>100%</span></div>
+    </div>}
+    <div className="aae-rich-table-wrap"><table className="aae-rich-table">
+      <thead><tr><th>Metric</th><th>Control</th><th>Treatment</th><th>Diff (pp)</th><th>p-value*</th></tr></thead>
+      <tbody>{rows.map((row, i) => <tr key={i}><th scope="row">{row.metric}</th><td>{percent(row.control)}</td>
+        <td>{percent(row.treatment)}</td><td>{((row.treatment - row.control) * 100).toFixed(2)}</td><td>{row.p}</td></tr>)}</tbody>
+    </table></div>
+    <p className="aae-rich-note">*Adjusted p-value when available. SRM: {refs.get("ev_ab_srm_status")?.display ?? "not available"}.</p>
+  </section>;
+}
+
+export function RichAgentMessage({ message, dark, active, onRetry }: {
+  message: AgentChatMessage; dark: boolean; active: boolean; onRetry?: () => void;
+}) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const evidence = message.evidence ?? [];
+  const comparison = retentionComparison(evidence);
+  const failed = message.meta?.validation_ok === false || message.validation?.some((c) => c.status === "error");
+  const warned = message.validation?.some((c) => c.status === "warn");
+  const done = Boolean(message.meta) && !message.interrupted && !active;
+  const rich = done && !failed;
+  const hasRetention = rich && comparison.groups.length >= 2 && comparison.windows.length > 0 && comparison.winners.some((names) => names.length > 0);
+  const onlyRetention = hasRetention && (message.tools ?? []).every((t) => ["profile", "retention", "chart", "charts"].includes(t.tool));
+  const exportText = () => message.content + (evidence.length ? "\n\n## Evidence\n" + evidence.map((ref) => "- " + ref.label + ": " + ref.display).join("\n") : "");
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([exportText()], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = "aae-analysis.md"; link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  return <article className="aae-rich-message" aria-label="Analyst response">
+    <header className="aae-rich-header">
+      <span className="aae-rich-avatar"><Bot size={19} /></span>
+      <div><strong>AAE Analyst</strong>{message.meta?.source_name && <small>{message.meta.source_name}</small>}</div>
+      {done && (failed || warned || message.meta?.validation_ok === true) && <span className={"aae-rich-status " + (failed ? "error" : warned ? "warning" : "success")}>
+        {failed || warned ? <AlertTriangle size={13}/> : <ShieldCheck size={13}/>}
+        {failed ? "Validation failed" : warned ? "Calculation warning" : "Calculations validated"}
+      </span>}
+    </header>
+    {(message.tools ?? []).length > 0 && <div className="aae-rich-tools">
+      {(message.tools ?? []).map((tool, i) => {
+        const state = ["ok", "done"].includes(tool.status) ? "success" : ["error", "failed"].includes(tool.status) ? "error" : "warning";
+        return <span key={i} data-tool-state={state} title={tool.summary}>
+          {state === "success" ? <CheckCircle2 size={13}/> : <AlertTriangle size={13}/>} {tool.tool}
+        </span>;
+      })}
+    </div>}
+    {hasRetention && <RetentionReport comparison={comparison}/>}
+    {rich && <AbReport evidence={evidence}/>}
+    {message.content && (onlyRetention ? <details className="aae-rich-details"><summary>Full analytical response <ChevronDown size={14}/></summary><MessageText content={message.content}/></details>
+      : <MessageText content={message.content}/>)}
+    {rich && (message.charts ?? []).map((chart) => <details key={chart.id} className="aae-rich-details" open={!hasRetention}>
+      <summary>{chart.title}<ChevronDown size={14}/></summary><PlotlyChart figure={chart.figure} dark={dark} height={280}/>
+    </details>)}
+    {evidence.length > 0 && <details className="aae-rich-details">
+      <summary>Evidence ({evidence.length})<ChevronDown size={14}/></summary>
+      <dl className="aae-rich-evidence">{evidence.map((ref) => <div key={ref.id}>
+        <dt>{ref.label}<small>{ref.source}</small></dt><dd>{ref.display}</dd>
+      </div>)}</dl>
+    </details>}
+    <footer className="aae-rich-footer">
+      <AgentProgress message={message} active={active}/>
+      {done && <div className="aae-rich-actions">
+        <button type="button" title="Copy response" aria-label="Copy response" onClick={async () => {
+          try { await navigator.clipboard.writeText(exportText()); setCopyStatus("Copied"); }
+          catch { setCopyStatus("Copy unavailable"); }
+        }}><Copy size={16}/></button>
+        <button type="button" title="Export Markdown" aria-label="Export Markdown" onClick={download}><Download size={16}/></button>
+        {onRetry && <button type="button" title="Repeat question using the currently selected dataset" onClick={onRetry}>Retry</button>}
+        <span role="status">{copyStatus}</span>
+      </div>}
+    </footer>
+  </article>;
+}

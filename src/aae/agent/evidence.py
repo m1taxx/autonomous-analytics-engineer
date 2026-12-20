@@ -267,4 +267,9 @@ def resolve_evidence_refs(text: str, store: EvidenceStore) -> tuple[str, list[st
             return f"[unverified:{ev_id}]"
         return ref.display
 
+    # Check the original text so literal bracket sequences in dataset labels
+    # inserted by substitution are not mistaken for model references.
+    residue = _EVIDENCE_REF_RE.sub("", text)
+    if re.search(r"\[\[|\]\]|\bev_[a-zA-Z0-9_]+\b", residue):
+        unresolved.append("malformed evidence reference")
     return _EVIDENCE_REF_RE.sub(_replace, text), unresolved

@@ -480,7 +480,7 @@ test.describe("AAE Web Dashboard E2E", () => {
     expect(receivedBoth).toBe(true);
     await expect(page.getByText("sql_query", { exact: true })).toHaveAttribute("data-tool-state", "success");
     await expect(page.locator("[data-tool-state] .animate-spin")).toHaveCount(0);
-    await expect(page.getByText("Validated", { exact: true })).toBeVisible();
+    await expect(page.getByText("Calculations validated", { exact: true })).toBeVisible();
     await expect(page.locator("strong").filter({ hasText: /^50%$/ })).toBeVisible();
     await expect(page.getByText("Evidence (1)")).toBeVisible();
     await page.getByText("Evidence (1)").click();
@@ -503,8 +503,42 @@ test.describe("AAE Web Dashboard E2E", () => {
     await page.getByRole("button", { name: "Send message" }).click();
     await expect(page.getByText("profile", { exact: true })).toHaveAttribute("data-tool-state", "error");
     await expect(page.getByText("Validation failed", { exact: true })).toBeVisible();
-    await expect(page.getByText("Validated", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("Calculations validated", { exact: true })).toHaveCount(1);
     await expect(page.locator("[data-tool-state] .animate-spin")).toHaveCount(0);
+
+    // Evidence-driven rich report: correct actual rates, a tie, and mobile layout.
+    await page.route("**/api/v1/agent/stream", route => {
+      const items = [
+        { id: "ev_ret_win_0_rate", label: "D1 retention rate", value: .5, display: "50.00%" },
+        { id: "ev_ret_win_1_rate", label: "D7 retention rate", value: .45, display: "45.00%" },
+        ...["gate_30", "gate_40"].flatMap((name, i) => {
+          const prefix = "ev_ret_cohort_" + i;
+          return [
+            { id: prefix + "_name", label: "Group name", value: name, display: name },
+            { id: prefix + "_size", label: "Group size", value: 20, display: "20" },
+            { id: prefix + "_win_0_rate", label: "D1 rate", value: .5, display: "50.00%" },
+            { id: prefix + "_win_1_rate", label: "D7 rate", value: i ? .4 : .5, display: i ? "40.00%" : "50.00%" },
+          ];
+        }),
+      ].map(item => ({ ...item, source: "retention" }));
+      const events: Array<[string, unknown]> = [
+        ["tool", { tool: "retention", status: "ok", summary: "Calculated retention." }],
+        ["evidence", { items }],
+        ["token", { text: "Descriptive comparison." }],
+        ["done", { source_name: "players.csv", rows: 40, columns: 5, validation_ok: true, used_fallback: true, provider: "deterministic", model: "aae-agent-v1" }],
+      ];
+      return route.fulfill({ contentType: "text/event-stream", body: events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
+    });
+    await page.getByPlaceholder("Ask anything about your data...").fill("Compare retention by group");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await expect(page.getByRole("heading", { name: "Retention by group" })).toBeVisible();
+    await expect(page.getByText("D1 · Tie")).toBeVisible();
+    await expect(page.getByText("D7 · gate_30")).toBeVisible();
+    await expect(page.getByRole("table").getByText("40.00%")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("visual-09-rich-response-dark.png"), fullPage: true, animations: "disabled" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByRole("heading", { name: "Retention by group" })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("visual-10-rich-response-mobile.png"), fullPage: true, animations: "disabled" });
 
   });
 
