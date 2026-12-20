@@ -100,6 +100,18 @@ def call_signature(tool: str, params: dict[str, Any]) -> str:
     return f"{tool.strip().lower()}:{json.dumps(params, sort_keys=True, default=str)}"
 
 
+def _compact_tool_catalog() -> dict[str, str]:
+    catalog: dict[str, str] = {}
+    for name, meta in TOOL_SCHEMAS.items():
+        props = meta["parameters"].get("properties", {})
+        param_names = ", ".join(props.keys())
+        desc = str(meta["description"]).split(".", 1)[0]
+        catalog[name] = (
+            f"{desc} (params: {param_names})" if param_names else desc
+        )
+    return catalog
+
+
 def decide_next_research_step(
     provider: LLMProvider,
     *,
@@ -124,13 +136,7 @@ def decide_next_research_step(
         "question": message[:600],
         "observations": observations[-6:],
         "history": history[-4:],
-        "available_tools": {
-            name: {
-                "description": meta["description"],
-                "properties": meta["parameters"].get("properties", {}),
-            }
-            for name, meta in TOOL_SCHEMAS.items()
-        },
+        "available_tools": _compact_tool_catalog(),
     }
     # Avoid duplicating the primary table schema when tables_schema is present.
     if tables_schema:
@@ -147,8 +153,8 @@ def decide_next_research_step(
                 prompt=_RESEARCH_PROMPT,
                 payload=payload,
                 timeout_s=timeout_s,
-                num_predict=256,
-                num_ctx=4096,
+                num_predict=128,
+                num_ctx=2048,
                 keep_alive="10m",
                 cancel_event=cancel_event,
             )

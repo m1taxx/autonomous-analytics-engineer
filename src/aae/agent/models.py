@@ -57,7 +57,7 @@ def research_mode_limits(
             llm_timeout_s=llm_timeout_s,
         )
     timeout_s = min(base.timeout_s, 30.0) if base else 30.0
-    llm_timeout_s = min(base.llm_timeout_s, 15.0) if base else 15.0
+    llm_timeout_s = min(base.llm_timeout_s, 20.0) if base else 20.0
     return AgentLimits(
         max_iterations=2,
         max_tool_calls=4,

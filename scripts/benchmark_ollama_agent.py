@@ -17,6 +17,8 @@ from aae.agent.live_research import stream_live_research
 from aae.analytics import AnalyticsTable
 from aae.llm.ollama import DEFAULT_OLLAMA_URL, OllamaProvider
 
+_MODE_BUDGET_S: dict[str, float] = {"fast": 30.0, "deep": 120.0}
+
 
 def _benchmark_cases() -> list[tuple[str, AnalyticsTable, str]]:
     ecommerce = AnalyticsTable(
@@ -56,15 +58,21 @@ def _benchmark_cases() -> list[tuple[str, AnalyticsTable, str]]:
 
 
 def _run_case(
-    provider: OllamaProvider, name: str, table: AnalyticsTable, question: str, mode: str
+    provider: OllamaProvider,
+    name: str,
+    table: AnalyticsTable,
+    question: str,
+    mode: str,
+    phase: str,
 ) -> dict[str, Any]:
+    print(f"[{mode}/{phase}] Starting {name}...", file=sys.stderr, flush=True)
     started = time.monotonic()
     ttft: float | None = None
     tt_tool: float | None = None
     tools = 0
     done_meta: dict[str, Any] = {}
+    validation_issues: list[str] = []
     repaired = False
-    timed_out = False
 
     for chunk in stream_live_research(
         table,
@@ -74,14 +82,28 @@ def _run_case(
         llm_provider_factory=lambda: provider,
     ):
         elapsed = time.monotonic() - started
-        if chunk.startswith("event: tool") and tt_tool is None:
-            tt_tool = elapsed
         if chunk.startswith("event: tool"):
+            if tt_tool is None:
+                tt_tool = elapsed
+                print(
+                    f"[{mode}/{phase}] {name}: first tool at {elapsed:.2f}s",
+                    file=sys.stderr,
+                    flush=True,
+                )
             tools += 1
         if chunk.startswith("event: token") and ttft is None:
             ttft = elapsed
         if chunk.startswith("event: replace"):
             repaired = True
+        if chunk.startswith("event: validation"):
+            for line in chunk.splitlines():
+                if line.startswith("data:"):
+                    vdata = json.loads(line[5:].strip())
+                    if vdata.get("status") in {"warn", "error"}:
+                        validation_issues.append(
+                            f"{vdata.get('name')}: {vdata.get('message')}"
+                        )
+                    break
         if chunk.startswith("event: done"):
             for line in chunk.splitlines():
                 if line.startswith("data:"):
@@ -90,20 +112,38 @@ def _run_case(
 
     total = time.monotonic() - started
     plan_mode = str(done_meta.get("plan_mode", ""))
-    if "timeout" in plan_mode or "budget_exhausted" in plan_mode:
-        timed_out = True
+    budget_s = _MODE_BUDGET_S.get(mode, 120.0)
+    used_fallback = bool(done_meta.get("used_fallback", False)) or (
+        plan_mode == ""
+    )
+    timed_out = (
+        "timeout" in plan_mode
+        or "budget_exhausted" in plan_mode
+        or (used_fallback and total >= budget_s - 0.5)
+    )
+    verified_flag = done_meta.get("verified", False)
+    print(
+        f"[{mode}/{phase}] Done {name} in {total:.2f}s "
+        f"(plan={plan_mode or 'fallback'}, verified={verified_flag}, "
+        f"timed_out={timed_out})",
+        file=sys.stderr,
+        flush=True,
+    )
     return {
         "case": name,
         "mode": mode,
+        "start_type": phase,
         "ttft_s": round(ttft, 3) if ttft is not None else None,
         "time_to_first_tool_s": round(tt_tool, 3) if tt_tool is not None else None,
         "total_latency_s": round(total, 3),
         "tools": tools,
         "verified": bool(done_meta.get("verified", False)),
         "self_repaired": repaired or bool(done_meta.get("synthesis_repaired", False)),
+        "used_fallback": used_fallback,
         "timed_out": timed_out,
         "plan_mode": plan_mode,
         "synthesis_mode": done_meta.get("synthesis_mode"),
+        "validation_issues": validation_issues[:5],
     }
 
 
@@ -122,9 +162,7 @@ def main() -> int:
         for mode in modes:
             for idx, (name, table, question) in enumerate(_benchmark_cases()):
                 phase = "cold" if idx == 0 else "warm"
-                entry = _run_case(provider, name, table, question, mode)
-                entry["start_type"] = phase
-                results.append(entry)
+                results.append(_run_case(provider, name, table, question, mode, phase))
     except Exception as exc:
         print(
             json.dumps(
@@ -146,6 +184,9 @@ def main() -> int:
         ),
         "timeout_rate": round(
             sum(1 for r in results if r["timed_out"]) / max(1, len(results)), 3
+        ),
+        "fallback_rate": round(
+            sum(1 for r in results if r["used_fallback"]) / max(1, len(results)), 3
         ),
         "self_repair_rate": round(
             sum(1 for r in results if r["self_repaired"]) / max(1, len(results)), 3
