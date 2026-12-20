@@ -5,6 +5,7 @@ import { ExportButtons } from "../components/ExportButtons";
 import { KpiCard } from "../components/KpiCard";
 import { ErrorBanner, LoadingBanner } from "../components/StatusBanner";
 import type { SqlDatabaseItem, SqlQueryResponse } from "../types/api";
+import { sqlResultToMarkdown } from "../utils/export";
 
 const SQL_KEYWORDS = new Set([
   "SELECT",
@@ -97,17 +98,6 @@ function highlightSql(code: string): ReactNode[] {
     parts.push(code.slice(lastIndex));
   }
   return parts;
-}
-
-function sqlResultToMarkdown(res: SqlQueryResponse): string {
-  const header = `| ${res.columns.join(" | ")} |`;
-  const sep = `| ${res.columns.map(() => "---").join(" | ")} |`;
-  const rows = res.rows.map(
-    (row) => `| ${row.map((cell) => (cell === null ? "—" : String(cell))).join(" | ")} |`,
-  );
-  return [`# SQL Query Result (${res.row_count} rows)`, "", header, sep, ...rows, ""].join(
-    "\n",
-  );
 }
 
 export function SqlEditorView() {
