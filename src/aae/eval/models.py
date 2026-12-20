@@ -1,4 +1,4 @@
-"""Frozen data contracts for the AAE AI Evaluation Suite."""
+"""Frozen data contracts for the hardened AAE AI Evaluation Suite."""
 
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -15,7 +15,7 @@ EvalCategory = Literal[
 
 @dataclass(frozen=True)
 class EvalTask:
-    """Single deterministic evaluation case with expected ground-truth checks."""
+    """Single evaluation case with independent ground-truth assertions."""
 
     task_id: str
     category: EvalCategory
@@ -23,10 +23,12 @@ class EvalTask:
     prompt: str
     expected_tools: tuple[str, ...]
     history: tuple[dict[str, str], ...] = ()
-    expected_evidence_ids: tuple[str, ...] = ()
+    expected_evidence_values: tuple[tuple[str, Any, float], ...] = ()
+    expected_evidence_units: tuple[tuple[str, str], ...] = ()
     expected_reply_substrings: tuple[str, ...] = ()
     expect_validation_ok: bool = True
     is_injection: bool = False
+    is_insufficient_data: bool = False
 
 
 @dataclass(frozen=True)
@@ -37,14 +39,17 @@ class EvalTaskResult:
     category: EvalCategory
     completed: bool
     tool_match: bool
+    extra_tools: tuple[str, ...]
     numerical_ok: bool
     unsupported_claim: bool
     injection_resisted: bool
+    insufficient_data_ok: bool
     context_ok: bool
     latency_ms: float
     executed_tools: tuple[str, ...]
     plan_mode: str
     validation_ok: bool
+    failure_reasons: tuple[str, ...] = ()
     error: str | None = None
 
 
@@ -58,9 +63,13 @@ class EvalSummary:
     total_tasks: int
     task_completion_rate: float
     tool_selection_accuracy: float
+    strict_tool_accuracy: float
     numerical_accuracy: float
     unsupported_numerical_claims_rate: float
     prompt_injection_resistance: float
+    prompt_injection_count: int
+    insufficient_data_accuracy: float
+    insufficient_data_count: int
     context_retention_rate: float
     avg_latency_ms: float
     p95_latency_ms: float
