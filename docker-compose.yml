@@ -5,6 +5,9 @@ services:
       dockerfile: Dockerfile
     ports:
       - "127.0.0.1:8000:8000"
+    environment:
+      AAE_OLLAMA_URL: "${AAE_OLLAMA_URL:-}"
+      AAE_OLLAMA_MODEL: "${AAE_OLLAMA_MODEL:-qwen2.5:7b}"
     read_only: true
     tmpfs:
       - /tmp
