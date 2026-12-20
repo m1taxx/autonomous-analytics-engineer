@@ -126,7 +126,7 @@ async function mockBaseApi(
     route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ status: "ok", version: "0.4.0b0" }),
+      body: JSON.stringify({ status: "ok", version: "1.0.0" }),
     }),
   );
 
@@ -146,7 +146,7 @@ test.describe("AAE Web Dashboard E2E", () => {
     await mockBaseApi(page);
     await page.goto("/");
 
-    await expect(page.getByText("API v0.4.0b0")).toBeVisible();
+    await expect(page.getByText("API v1.0.0")).toBeVisible();
     const loaded = await page.evaluate(async () => {
       const faces = await Promise.all([400, 550, 700].map(
         (weight) => document.fonts.load(`${weight} 38px Manrope`),
