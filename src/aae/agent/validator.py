@@ -293,3 +293,93 @@ def verify_numeric_claims(
         status="ok",
         message="All numeric claims match verified tool evidence (sign & unit).",
     )
+
+
+def _split_sentences(text: str) -> list[str]:
+    import re
+
+    parts = re.split(r"(?<=[.!?;\n])\s+", text.strip())
+    return [p.strip() for p in parts if p.strip()]
+
+
+def verify_claims_with_context(
+    text: str,
+    store: EvidenceStore,
+    *,
+    rel_tol: float = 0.015,
+    abs_tol: float = 0.02,
+) -> tuple[list[str], ValidationCheck]:
+    """Verify numbers along with their metric/group bindings from EvidenceRef.
+
+    Flags both ungrounded numbers and swapped group values (e.g. assigning
+    group A's verified figure to group B in the same sentence).
+    """
+    unverified, num_check = verify_numeric_claims(
+        text, store, rel_tol=rel_tol, abs_tol=abs_tol
+    )
+    issues: list[str] = []
+    if unverified:
+        issues.append(num_check.message)
+
+    grouped_refs = [
+        ref
+        for ref in store.all()
+        if ref.group
+        and isinstance(ref.value, (int, float))
+        and not isinstance(ref.value, bool)
+        and math.isfinite(float(ref.value))
+    ]
+    all_groups_by_source: dict[str, set[str]] = {}
+    for ref in grouped_refs:
+        assert ref.group is not None
+        all_groups_by_source.setdefault(ref.source, set()).add(ref.group.lower())
+
+    for sentence in _split_sentences(text):
+        lower_sent = sentence.lower()
+        for raw, val, unit in _extract_candidate_numbers(sentence):
+            matching_refs = []
+            for ref in grouped_refs:
+                ref_unit = ref.unit or "number"
+                if ref_unit != unit:
+                    continue
+                expected = (
+                    float(ref.value) * 100.0
+                    if ref_unit in {"pct", "pp"}
+                    else float(ref.value)
+                )
+                if math.isclose(val, expected, rel_tol=rel_tol, abs_tol=abs_tol):
+                    matching_refs.append(ref)
+            if not matching_refs:
+                continue
+            matched_groups = {
+                ref.group.lower() for ref in matching_refs if ref.group
+            }
+            if any(g in lower_sent for g in matched_groups):
+                continue
+            sources = {ref.source for ref in matching_refs}
+            other_groups = set()
+            for src in sources:
+                other_groups |= all_groups_by_source.get(src, set())
+            other_groups -= matched_groups
+            mentioned_wrong = [
+                g for g in sorted(other_groups) if len(g) >= 2 and g in lower_sent
+            ]
+            if mentioned_wrong:
+                expected_str = ", ".join(sorted(matched_groups))
+                wrong_str = ", ".join(mentioned_wrong)
+                issues.append(
+                    f"Group mismatch for {raw}: sentence mentions '{wrong_str}' "
+                    f"but evidence binds it to '{expected_str}'."
+                )
+
+    if issues:
+        return issues, ValidationCheck(
+            name="context_claims_check",
+            status="warn",
+            message="; ".join(issues[:4]),
+        )
+    return [], ValidationCheck(
+        name="context_claims_check",
+        status="ok",
+        message="All numeric claims match verified evidence, units, and groups.",
+    )

@@ -10,6 +10,7 @@ from aae.agent.evidence import EvidenceStore, populate_evidence_from_payload
 from aae.agent.graph import run_agent_turn, stream_agent_live
 from aae.agent.models import AgentLimits, ValidationCheck
 from aae.agent.research_runner import ResearchLoopResult, run_research_loop
+from aae.agent.synthesis import synthesize_research_answer
 from aae.agent.validator import validate_agent_results
 from aae.analytics import AnalyticsTable
 from aae.llm import DisabledProvider, LLMProvider
@@ -108,6 +109,7 @@ def run_live_research_turn(
         warehouse_tables=extra_tables,
         history=history,
         limits=limits,
+        memory=memory,
     )
     if result.used_fallback and not result.clarifying_question:
         return run_agent_turn(
@@ -131,12 +133,27 @@ def run_live_research_turn(
             payload, result.executed_tools, store
         )
 
+    synthesis = synthesize_research_answer(
+        provider if (validation_ok and not result.clarifying_question) else None,
+        question=message,
+        result=result,
+        store=store,
+        history=history,
+        timeout_s=(limits or AgentLimits()).llm_timeout_s,
+    )
+    checks.extend(synthesis.checks)
+    is_verified = bool(
+        validation_ok and synthesis.verified and not result.clarifying_question
+    )
+
     return {
-        "reply": _format_research_reply(result),
+        "reply": synthesis.text,
         "source_name": table.source_name,
         "rows": payload["rows"],
         "columns": payload["columns"],
         "plan_mode": result.plan_mode,
+        "synthesis_mode": synthesis.mode,
+        "synthesis_repaired": synthesis.used_repair,
         "iterations": result.iterations,
         "retries": result.retries,
         "duplicates_blocked": result.duplicates_blocked,
@@ -146,12 +163,12 @@ def run_live_research_turn(
         ],
         "validation": [c.to_dict() for c in checks],
         "validation_ok": validation_ok,
-        "verified": validation_ok and not result.clarifying_question,
+        "verified": is_verified,
         "clarifying_question": result.clarifying_question,
         "evidence": store.to_list(),
         "charts": result.ctx.get("charts") or [],
         "workspace_results": payload["workspace_results"],
-        "used_fallback": result.used_fallback,
+        "used_fallback": result.used_fallback or synthesis.used_fallback,
         "fallback_reason": result.fallback_reason,
         "provider": getattr(provider, "provider_name", "ollama"),
         "model": getattr(provider, "model", "local"),
@@ -215,6 +232,7 @@ def stream_live_research(
         warehouse_tables=extra_tables,
         history=history,
         limits=limits,
+        memory=memory,
         on_tool_event=emitted_events.append,
     )
 
@@ -257,8 +275,18 @@ def stream_live_research(
         for check in checks:
             yield _sse("validation", check.to_dict())
 
-    reply = _format_research_reply(result)
-    yield _sse("token", {"text": reply})
+    synthesis = synthesize_research_answer(
+        provider if (validation_ok and not result.clarifying_question) else None,
+        question=message,
+        result=result,
+        store=store,
+        history=history,
+        timeout_s=(limits or AgentLimits()).llm_timeout_s,
+    )
+    for check in synthesis.checks:
+        yield _sse("validation", check.to_dict())
+
+    yield _sse("token", {"text": synthesis.text})
     yield _sse(
         "done",
         {
@@ -266,12 +294,18 @@ def stream_live_research(
             "rows": payload["rows"],
             "columns": payload["columns"],
             "plan_mode": result.plan_mode,
+            "synthesis_mode": synthesis.mode,
+            "synthesis_repaired": synthesis.used_repair,
             "iterations": result.iterations,
             "retries": result.retries,
             "tool_calls_used": len(result.tool_records),
             "validation_ok": validation_ok,
-            "verified": validation_ok and not result.clarifying_question,
-            "used_fallback": result.used_fallback,
+            "verified": bool(
+                validation_ok
+                and synthesis.verified
+                and not result.clarifying_question
+            ),
+            "used_fallback": result.used_fallback or synthesis.used_fallback,
             "fallback_reason": result.fallback_reason,
             "provider": getattr(provider, "provider_name", "ollama"),
             "model": getattr(provider, "model", "local"),
