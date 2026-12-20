@@ -496,6 +496,7 @@ def create_app(
         history_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
+        research_mode: str = Form(default="fast"),
         conversation_id: str | None = Form(default=None),
         extra_files: list[UploadFile] = File(default=[]),  # noqa: B008
     ) -> dict[str, Any]:
@@ -525,6 +526,7 @@ def create_app(
                 message,
                 history=history,
                 use_llm=use_llm,
+                research_mode=research_mode,
                 llm_provider_factory=resolved_llm_factory,
                 limits=agent_limits,
                 extra_tables=extra_tables,
@@ -542,6 +544,7 @@ def create_app(
         history_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
+        research_mode: str = Form(default="fast"),
         conversation_id: str | None = Form(default=None),
         extra_files: list[UploadFile] = File(default=[]),  # noqa: B008
     ) -> StreamingResponse:
@@ -577,6 +580,7 @@ def create_app(
                 message,
                 history=history,
                 use_llm=use_llm,
+                research_mode=research_mode,
                 llm_provider_factory=resolved_llm_factory,
                 limits=agent_limits,
                 extra_tables=extra_tables,
