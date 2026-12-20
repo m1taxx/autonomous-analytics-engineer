@@ -478,7 +478,7 @@ test.describe("AAE Web Dashboard E2E", () => {
     await page.getByRole("button", { name: "Send message" }).click();
     await expect(page.getByText(/Joined 4 rows\. Control D1 retention/)).toBeVisible();
     expect(receivedBoth).toBe(true);
-    await expect(page.locator("[data-tool-state]").filter({ hasText: /^sql_query$/ })).toHaveAttribute("data-tool-state", "success");
+    await expect(page.locator('[data-tool-state][title="Joined 4 rows."]')).toHaveAttribute("data-tool-state", "success");
     await expect(page.locator("[data-tool-state] .animate-spin")).toHaveCount(0);
     await expect(page.getByText("Calculations validated", { exact: true })).toBeVisible();
     await expect(page.locator("strong").filter({ hasText: /^50%$/ })).toBeVisible();
@@ -501,7 +501,7 @@ test.describe("AAE Web Dashboard E2E", () => {
     });
     await page.getByPlaceholder("Ask anything about your data...").fill("Profile the dataset.");
     await page.getByRole("button", { name: "Send message" }).click();
-    await expect(page.locator("[data-tool-state]").filter({ hasText: /^profile$/ })).toHaveAttribute("data-tool-state", "error");
+    await expect(page.locator('[data-tool-state][title="Failed to profile."]')).toHaveAttribute("data-tool-state", "error");
     await expect(page.getByText("Validation failed", { exact: true })).toBeVisible();
     await expect(page.getByText("Calculations validated", { exact: true })).toHaveCount(1);
     await expect(page.locator("[data-tool-state] .animate-spin")).toHaveCount(0);
