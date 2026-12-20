@@ -6,9 +6,9 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-**`v1.0.0`** (stable release; maintenance mode) combines deterministic Data Profiling, Schema Validation, A/B Testing, Retention, Read-only SQL, **Autonomous Analysis** (Auto-EDA, anomalies, test selection, LangGraph orchestration), and **Workspace & Reporting** (local-first history, report comparison, JSON/Markdown/PDF exports) in a hardened Docker package. CI covers Ubuntu and Windows, frontend typechecking/tests/build, Playwright E2E, and AMD64/ARM64 Docker builds (including native macOS Apple Silicon support).
+**`v1.0.0`** (release candidate; feature freeze) combines deterministic analytics, Autonomous Analysis, read-only SQL, an Agentic AI Analyst, a multi-dataset Analytics Workspace with isolated DuckDB/Parquet support, and report history/comparison/exports in one local-first Docker package. CI covers Ubuntu, Windows, frontend and AMD64/ARM64 Docker builds. The deterministic evaluation baseline is measured; real local Ollama evaluation is pending.
 
-- **Docs:** [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`SECURITY.md`](SECURITY.md) · [`BENCHMARKS.md`](BENCHMARKS.md) · [`DEMO.md`](DEMO.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CHANGELOG.md`](CHANGELOG.md)
+- **Docs:** [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`SECURITY.md`](SECURITY.md) · [`BENCHMARKS.md`](BENCHMARKS.md) · [`EVALUATION.md`](EVALUATION.md) · [`DEMO.md`](DEMO.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CHANGELOG.md`](CHANGELOG.md)
 
 ## Dashboard preview
 

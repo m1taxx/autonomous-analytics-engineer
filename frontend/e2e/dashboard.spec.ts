@@ -441,4 +441,51 @@ test.describe("AAE Web Dashboard E2E", () => {
     await capture("07-retention-mobile");
   });
 
+
+  test("Analytics Workspace sends both datasets and renders streamed evidence and chart", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mockBaseApi(page);
+    await page.route("**/api/v1/warehouse/status", route => route.fulfill({
+      json: { duckdb_available: true, parquet_available: true, default_engine: "duckdb", supported_formats: ["csv", "xlsx", "parquet"], install_hint: null },
+    }));
+    let receivedBoth = false;
+    await page.route("**/api/v1/agent/stream", route => {
+      const body = route.request().postData() ?? "";
+      receivedBoth = body.includes('name="file"; filename="players.csv"') &&
+        body.includes('name="extra_files"; filename="events.csv"');
+      const events: Array<[string, unknown]> = [
+        ["plan", { mode: "deterministic", iterations: 1, retries: 0, tool_calls_used: 2 }],
+        ["tool", { tool: "sql_query", status: "ok", summary: "Joined 4 rows." }],
+        ["validation", { name: "evidence_grounding", status: "ok", message: "Verified tool outputs." }],
+        ["evidence", { items: [{ id: "ev_joined", label: "Joined rows", value: 4, display: "4", source: "sql_query" }] }],
+        ["chart", { id: "retention-demo", title: "Retention by group (demo)", figure: { data: [{ type: "bar", x: ["control", "treatment"], y: [0.5, 1] }], layout: { yaxis: { range: [0, 1], title: { text: "D1 retention" } } } } }],
+        ["token", { text: "Joined 4 rows. Control D1 retention is 50%; treatment D1 retention is 100%. Demonstration fixture." }],
+        ["done", { source_name: "players.csv", rows: 4, columns: 3, validation_ok: true, used_fallback: true, fallback_reason: "Demonstration fixture", provider: "deterministic", model: "aae-agent-v1" }],
+      ];
+      return route.fulfill({ contentType: "text/event-stream", body: events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Analytics Workspace", exact: true }).click();
+    await expect(page.getByPlaceholder("Ask anything about your data...")).toBeVisible();
+    await page.locator('input[type="file"][multiple]').setInputFiles([
+      { name: "players.csv", mimeType: "text/csv", buffer: Buffer.from("user_id,variant,score\n1,control,10\n2,control,20\n3,treatment,30\n4,treatment,40\n") },
+      { name: "events.csv", mimeType: "text/csv", buffer: Buffer.from("user_id,retention_1\n1,1\n2,0\n3,1\n4,1\n") },
+    ]);
+    await expect(page.getByText("players.csv", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("events.csv", { exact: true }).first()).toBeVisible();
+    await page.getByPlaceholder("Ask anything about your data...").fill("Join players and events and compare D1 retention.");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await expect(page.getByText(/Joined 4 rows\. Control D1 retention/)).toBeVisible();
+    expect(receivedBoth).toBe(true);
+    await expect(page.getByText("sql_query", { exact: true })).toBeVisible();
+    await expect(page.getByText("Evidence (1)")).toBeVisible();
+    await page.getByText("Evidence (1)").click();
+    await expect(page.getByText("Joined rows", { exact: true })).toBeVisible();
+    await expect(page.locator(".aae-plot-surface .barlayer .point path").first()).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: testInfo.outputPath("visual-08-analytics-workspace-dark.png"), fullPage: true, animations: "disabled" });
+  });
+
 });

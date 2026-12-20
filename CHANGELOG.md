@@ -4,7 +4,7 @@ All notable changes to Autonomous Analytics Engineer (AAE) are documented in thi
 
 ## [v1.0.0] - 2026-12-20
 
-First stable release of Autonomous Analytics Engineer (AAE). Project enters maintenance mode after `v1.0.0`.
+Stable-release candidate for Autonomous Analytics Engineer (AAE). Release publication follows final validation; no local-LLM benchmark is claimed yet.
 
 ### Added
 - **Autonomous Analytics (`PR #22`)**: Deterministic Auto-EDA, IQR/Z-score anomaly scan, pairwise Pearson correlations, EN/RU question-aware statistical test selection, safe auto-execution of unambiguous A/B and retention-flag analyses, LangGraph `autonomous` node, `POST /api/v1/autonomous`, privacy-gated AI Insights with deterministic fallback, and the **Autonomous Analysis** dashboard tab.
@@ -12,7 +12,8 @@ First stable release of Autonomous Analytics Engineer (AAE). Project enters main
 - **Production Readiness (`PR #24`)**: Complete documentation suite ([`ARCHITECTURE.md`](ARCHITECTURE.md), [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`DEMO.md`](DEMO.md)), macOS ARM64 Docker guide, and v1.0.0 audit tests (`tests/unit/test_v1_readiness.py`).
 - **Conversational AI Analyst (`PR #25`)**: Multi-turn **AI Analyst** chat tab (`src/aae/chat/`, `POST /api/v1/chat`, `POST /api/v1/chat/stream`, lazy-loaded `AiAnalystView.tsx`) with tool-grounded EN/RU routing, inline Plotly charts, SSE streaming, PII/path redaction, capped `localStorage` persistence, and optional local Ollama synthesis with deterministic fallback.
 - **Agentic AI Engine (`PR #26`)**: Bounded LangGraph agent (`src/aae/agent/`, `POST /api/v1/agent`, `POST /api/v1/agent/stream`) with configurable autonomy limits, strict Pydantic tool validation, `ResultValidator`, verifiable **Evidence References** (`[[ev_id]]`), and live SSE status/validation/evidence pills in `AiAnalystView`.
-- **AI Reliability & Evaluation (`PR #28`)**: Deterministic 50-task EN/RU evaluation suite (`src/aae/eval/`, `scripts/evaluate_agent.py`, `EVALUATION.md`), wall-clock `timeout_s` check inside the tool executor, and Cookie Cats-style `retention_1`/`retention_7` flag detection fix.
+- **AI Reliability & Evaluation (`PR #27–28`)**: 58-task deterministic EN/RU evaluation suite with independent ground truth, strict tool accuracy, injection and insufficient-data cases, and a separate pending local Ollama run. See [`EVALUATION.md`](EVALUATION.md).
+- **Advanced Analytics Workspace (`PR #29`)**: Multi-dataset and persisted chat workspace, isolated DuckDB/Parquet warehouse, validated read-only JOIN queries, new deterministic analyst tools, tool/evidence status, inline charts, and API integration tests.
 
 ### Changed
 - Aligned Python/API (`pyproject.toml`, `src/aae/__init__.py`) and frontend (`frontend/package.json`) versions to `1.0.0`.
