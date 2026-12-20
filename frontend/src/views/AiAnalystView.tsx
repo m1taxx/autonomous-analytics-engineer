@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Bot,
   CheckCircle2,
-  Loader2,
   Send,
   ShieldCheck,
   Sparkles,
@@ -13,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { streamAgent } from "../api/client";
+import { AgentProgress, AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
 import { PlotlyChart } from "../components/PlotlyChart";
 import { ErrorBanner } from "../components/StatusBanner";
 import type {
@@ -63,6 +63,8 @@ function saveChatHistory(messages: AgentChatMessage[]): void {
       content: m.content,
       createdAt: m.createdAt,
       plan: m.plan,
+      phases: m.phases,
+      interrupted: m.interrupted,
       tools: m.tools,
       validation: m.validation,
       evidence: m.evidence,
@@ -157,8 +159,7 @@ export function AiAnalystView({
 
   const handleStop = () => {
     abortRef.current?.abort();
-    abortRef.current = null;
-    setStreaming(false);
+    // Keep sending disabled until the aborted stream unwinds.
   };
 
   const sendMessage = async (rawText: string) => {
@@ -212,6 +213,10 @@ export function AiAnalystView({
           useLlm,
         },
         {
+          onPhase: (phase) => {
+            setMessages((prev) => prev.map((m) => m.id === assistantId
+              ? { ...m, phases: [...(m.phases ?? []), phase] } : m));
+          },
           onPlan: (plan: AgentPlanEvent) => {
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, plan } : m)),
@@ -271,16 +276,20 @@ export function AiAnalystView({
       );
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
+        setMessages((prev) => prev.map((m) => m.id === assistantId
+          ? { ...m, interrupted: true } : m));
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
       setMessages((prev) =>
-        prev.filter((m) => m.id !== assistantId || m.content.trim().length > 0),
+        prev.map((m) => m.id === assistantId ? { ...m, interrupted: true } : m),
       );
     } finally {
-      abortRef.current = null;
-      setStreaming(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setStreaming(false);
+      }
     }
   };
 
@@ -316,6 +325,7 @@ export function AiAnalystView({
             />
             Local LLM (Ollama)
           </label>
+          <AgentRuntimeStatus enabled={useLlm} />
           <button
             type="button"
             onClick={handleClear}
@@ -432,10 +442,7 @@ export function AiAnalystView({
                           renderInlineMarkdown(msg.content)
                         )
                       ) : (
-                        <span className="inline-flex items-center gap-2 text-xs text-[var(--aae-text-muted)]">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          Planning and verifying analytical tools...
-                        </span>
+                        null
                       )}
                     </div>
 
@@ -477,12 +484,8 @@ export function AiAnalystView({
                       </div>
                     ) : null}
 
-                    {!isUser && msg.meta ? (
-                      <p className="text-[11px] text-[var(--aae-text-muted)]">
-                        {msg.meta.provider} · {msg.meta.model}
-                        {msg.plan ? ` · ${msg.plan.iterations} iter` : ""}
-                        {msg.meta.used_fallback ? " (fallback)" : ""}
-                      </p>
+                    {!isUser ? (
+                      <AgentProgress message={msg} active={streaming && msg.id === messages[messages.length - 1]?.id} />
                     ) : null}
                   </div>
 
