@@ -228,6 +228,15 @@ Check reachability from inside AAE's container:
 docker compose exec api python -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:11434/api/tags', timeout=5).read().decode())"
 ```
 
+For slower CPU inference, the web agent defaults to 120 seconds per LLM call and
+a 300-second total scheduling budget. Configure `AAE_LLM_TIMEOUT_S` (1–600)
+and `AAE_AGENT_TIMEOUT_S` (1–900) on the server or in the Compose environment.
+The remaining budget caps interpretation requests; provider failures bypass
+further LLM attempts. In-flight native tools and model work may not stop
+immediately when a browser disconnects. The chat shows stages, elapsed time,
+fallback reasons and a Stop control. `GET /api/v1/llm/status` checks the
+configured model without generating text.
+
 Select **Ollama** at the top of Analytics Workspace or AI Analyst. Tool
 calculations remain deterministic, and a provider timeout, invalid output, or
 unreachable server can still trigger the verified fallback. Preloading the model
