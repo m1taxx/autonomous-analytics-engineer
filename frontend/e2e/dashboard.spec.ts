@@ -156,7 +156,11 @@ test.describe("AAE Web Dashboard E2E", () => {
     });
     expect(loaded).toBe(true);
     await expect(page.locator(".aae-page-title")).toHaveCSS("font-family", /Manrope/);
-    await expect(page.locator(".aae-wordmark")).toHaveCSS("font-family", /Georgia/);
+    const wordmarks = page.locator(".aae-wordmark");
+    await expect(wordmarks).toHaveCount(2);
+    for (const wordmark of await wordmarks.all()) {
+      await expect(wordmark).toHaveCSS("font-family", /Georgia/);
+    }
     await expect(page.locator("#root")).toHaveCSS("font-family", /Manrope/);
     await expect(
       page.getByRole("heading", { name: "Dataset Profile" }),
