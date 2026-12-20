@@ -158,6 +158,60 @@ def populate_evidence_from_payload(
                 percent=True,
             )
 
+            store.add(
+                f"ev_ret_win_{idx}_count",
+                f"{label} retained count",
+                win.get("retained_count"),
+                "retention",
+                digits=0,
+            )
+        cohorts = ret.get("cohorts") or []
+        # Register winners before the per-cohort references so even a compact
+        # LLM evidence list includes the answer to a group comparison.
+        for win_idx, win in enumerate(ret.get("overall_windows") or []):
+            ranked = [
+                (cohort, cohort["windows"][win_idx]["rate"])
+                for cohort in cohorts
+                if not cohort.get("is_empty")
+                and cohort.get("cohort_key") != "<missing>"
+                and len(cohort.get("windows") or []) > win_idx
+                and cohort["windows"][win_idx].get("rate") is not None
+            ]
+            if len(ranked) < 2:
+                continue
+            best = max(rate for _, rate in ranked)
+            names = ", ".join(
+                str(cohort["cohort_key"])
+                for cohort, rate in ranked if rate == best
+            )
+            store.add(
+                f"ev_ret_win_{win_idx}_best_names",
+                f"{win.get('label')} highest observed cohort name(s)",
+                names, "retention",
+            )
+        for group_idx, cohort in enumerate(cohorts):
+            prefix = f"ev_ret_cohort_{group_idx}"
+            group_label = f"Cohort {group_idx + 1}"
+            store.add(
+                f"{prefix}_name", f"{group_label} name",
+                str(cohort.get("cohort_key", "unknown")), "retention",
+            )
+            store.add(
+                f"{prefix}_size", f"{group_label} size",
+                cohort.get("cohort_size"), "retention", digits=0,
+            )
+            for win_idx, win in enumerate(cohort.get("windows") or []):
+                label = str(win.get("label", "Window"))
+                store.add(
+                    f"{prefix}_win_{win_idx}_rate", f"{group_label} {label} rate",
+                    win.get("rate"), "retention", percent=True,
+                )
+                store.add(
+                    f"{prefix}_win_{win_idx}_count",
+                    f"{group_label} {label} retained count",
+                    win.get("retained_count"), "retention", digits=0,
+                )
+
     anomalies = payload.get("anomalies") or []
     if "anomalies" in executed_tools:
         store.add(
