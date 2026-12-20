@@ -16,13 +16,17 @@ _ALLOWED_ACTIONS: frozenset[str] = frozenset({"call_tool", "clarify", "finish"})
 
 _RESEARCH_PROMPT = (
     "You are an autonomous data analyst conducting a multi-step investigation. "
-    "Inspect ONLY the provided table schema metadata, prior tool observations, "
+    "Inspect ONLY the provided table schema metadata, prior tool observations "
+    "(including structured results under observations[i].data), "
     "and conversation history (never raw rows). "
     "Decide the single best NEXT action and respond ONLY with a JSON object:\n"
     '  {"action": "call_tool", "tool": "<allowlisted_tool>", '
     '"params": {...}, "reason": "<brief rationale>"}\n'
     '  {"action": "clarify", "question": "<specific question for the user>"}\n'
     '  {"action": "finish", "reason": "<why evidence is sufficient>"}\n'
+    "Use 'text_to_sql' with {\"question\": \"...\"} when custom aggregations, "
+    "JOINs, filters, or window queries are needed; it validates and self-corrects "
+    "SQL automatically. "
     "Prefer calling tools to verify hypotheses before finishing. "
     "Never repeat an identical (tool, params) call already in observations. "
     "Adapt strictly to the actual column names and domain of this dataset."

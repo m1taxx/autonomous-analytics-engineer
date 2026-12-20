@@ -145,3 +145,81 @@ def test_live_api_agent_stream_keeps_intermediate_steps_unverified() -> None:
     assert 'event: validation' in text
     assert 'event: done' in text
     assert '"verified": true' in text
+
+
+def test_live_api_research_loop_runs_text_to_sql_with_structured_obs() -> None:
+    provider = _ScriptedLocalProvider(
+        [
+            '{"action":"call_tool","tool":"text_to_sql",'
+            '"params":{"question":"Total revenue by category"}}',
+            "SELECT category, SUM(missing_col) AS total FROM dataset "
+            "GROUP BY category",
+            "SELECT category, SUM(revenue) AS total FROM dataset "
+            "GROUP BY category ORDER BY total DESC",
+            '{"action":"finish","reason":"got category totals"}',
+        ]
+    )
+    client = TestClient(create_app(llm_provider_factory=lambda: provider))
+    csv_bytes = (
+        b"order_id,category,revenue\n"
+        b"1,electronics,250\n"
+        b"2,apparel,80\n"
+        b"3,electronics,310\n"
+    )
+    resp = client.post(
+        "/api/v1/agent",
+        files={"file": ("orders.csv", csv_bytes, "text/csv")},
+        data={"message": "Show total revenue by category", "use_llm": "true"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["plan_mode"] == "llm_research"
+    assert [t["tool"] for t in body["tools"]] == ["text_to_sql"]
+    assert body["tools"][0]["status"] == "ok"
+    assert body["tools"][0]["verified"] is False
+    sql_payload = body["workspace_results"]["text_to_sql"]
+    assert sql_payload["ok"] is True
+    assert sql_payload["attempts"] == 2
+    # Final LLM step (payloads[3]) receives structured SQL results in observations.
+    obs_list = provider.payloads[3]["observations"]
+    assert len(obs_list) == 1
+    obs_data = obs_list[0]["data"]
+    assert obs_data["ok"] is True
+    assert obs_data["attempts"] == 2
+    assert obs_data["columns"] == ["category", "total"]
+    assert obs_data["rows"][0]["category"] == "electronics"
+    assert obs_data["rows"][0]["total"] == pytest.approx(560.0)
+
+
+def test_research_loop_passes_structured_tool_results_to_llm() -> None:
+    provider = _ScriptedLocalProvider(
+        [
+            '{"action":"call_tool","tool":"profile","params":{}}',
+            '{"action":"call_tool","tool":"group_agg",'
+            '"params":{"group_by":"category","metric":"revenue","agg":"sum"}}',
+            '{"action":"finish","reason":"done"}',
+        ]
+    )
+    client = TestClient(create_app(llm_provider_factory=lambda: provider))
+    csv_bytes = (
+        b"order_id,category,revenue\n"
+        b"1,electronics,250\n"
+        b"2,apparel,80\n"
+        b"3,electronics,310\n"
+    )
+    resp = client.post(
+        "/api/v1/agent",
+        files={"file": ("orders.csv", csv_bytes, "text/csv")},
+        data={"message": "Sum revenue by category", "use_llm": "true"},
+    )
+    assert resp.status_code == 200
+    final_obs = provider.payloads[2]["observations"]
+    assert len(final_obs) == 2
+    assert final_obs[0]["data"]["rows"] == 3
+    assert final_obs[0]["data"]["columns"] == 3
+    assert "revenue" in final_obs[0]["data"]["numeric_columns"]
+    group_data = final_obs[1]["data"]
+    assert group_data["group_by"] == "category"
+    assert group_data["metric"] == "revenue"
+    assert group_data["agg"] == "sum"
+    assert len(group_data["groups"]) == 2

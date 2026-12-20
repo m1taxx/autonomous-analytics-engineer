@@ -14,11 +14,126 @@ from aae.agent.schema import (
     build_table_schema_metadata,
     build_warehouse_schema_metadata,
 )
+from aae.agent.text_to_sql import run_text_to_sql
 from aae.agent.tools import validate_tool_call
 from aae.analytics import AnalyticsTable
 from aae.llm import DisabledProvider, LLMProvider
 
 ToolEventCallback = Callable[[dict[str, Any]], None]
+
+_MAX_OBS_ROWS = 20
+_MAX_OBS_ITEMS = 15
+
+
+def _cap_list(value: Any, limit: int = _MAX_OBS_ITEMS) -> list[Any]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return list(value[:limit])
+
+
+def extract_structured_observation(
+    tool: str, ctx: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Return a compact, bounded structured result dict for LLM observations."""
+    name = tool.strip().lower()
+    if name == "profile":
+        return {
+            "rows": ctx.get("rows"),
+            "columns": ctx.get("columns"),
+            "duplicate_rows": ctx.get("duplicate_rows", 0),
+            "numeric_columns": list(ctx.get("numeric_columns", ())),
+            "categorical_columns": list(ctx.get("categorical_columns", ())),
+            "binary_columns": list(ctx.get("binary_columns", ())),
+            "quality_findings": _cap_list(ctx.get("quality_findings"), 10),
+        }
+    if name == "ab":
+        report = ctx.get("ab_report")
+        return dict(report) if isinstance(report, dict) else None
+    if name == "retention":
+        report = ctx.get("retention_report")
+        if not isinstance(report, dict):
+            return None
+        out = dict(report)
+        if isinstance(out.get("cohorts"), list):
+            out["cohorts"] = out["cohorts"][:_MAX_OBS_ROWS]
+        return out
+    if name == "anomalies":
+        items = ctx.get("anomalies")
+        if not isinstance(items, list):
+            return None
+        compact = []
+        for item in items[:10]:
+            if isinstance(item, dict):
+                entry = dict(item)
+                if "sample_values" in entry:
+                    entry["sample_values"] = _cap_list(entry["sample_values"], 3)
+                compact.append(entry)
+        return {"flagged_count": len(items), "items": compact}
+    if name == "correlations":
+        pairs = ctx.get("correlations")
+        if not isinstance(pairs, list):
+            return None
+        return {
+            "pair_count": len(pairs),
+            "pairs": _cap_list(pairs, _MAX_OBS_ITEMS),
+        }
+    ws = ctx.get("workspace_results")
+    if not isinstance(ws, dict):
+        return None
+    raw = ws.get(name)
+    if not isinstance(raw, dict):
+        return None
+    if name == "sql_query":
+        return {
+            "engine": raw.get("engine"),
+            "sql": raw.get("sql"),
+            "row_count": raw.get("row_count"),
+            "columns": list(raw.get("columns", ())),
+            "rows": _cap_list(raw.get("rows"), _MAX_OBS_ROWS),
+            "truncated": bool(raw.get("truncated", False)),
+        }
+    if name == "text_to_sql":
+        out: dict[str, Any] = {
+            "ok": bool(raw.get("ok")),
+            "sql": raw.get("sql"),
+            "attempts": raw.get("attempts"),
+            "engine": raw.get("engine"),
+            "errors": _cap_list(raw.get("errors"), 5),
+        }
+        qres = raw.get("result")
+        if isinstance(qres, dict):
+            out["row_count"] = qres.get("row_count")
+            out["columns"] = list(qres.get("columns", ()))
+            out["rows"] = _cap_list(qres.get("rows"), _MAX_OBS_ROWS)
+            out["truncated"] = bool(qres.get("truncated", False))
+        return out
+    if name == "group_agg":
+        out = dict(raw)
+        if "groups" in out:
+            out["groups"] = _cap_list(out["groups"], _MAX_OBS_ROWS)
+        return out
+    if name == "filter":
+        out = dict(raw)
+        for key in ("rows", "sample_rows"):
+            if key in out:
+                out[key] = _cap_list(out[key], 10)
+        return out
+    if name == "time_series":
+        out = dict(raw)
+        if "points" in out:
+            out["points"] = _cap_list(out["points"], _MAX_OBS_ROWS)
+        return out
+    if name == "segment_compare":
+        out = dict(raw)
+        if "segments" in out:
+            out["segments"] = _cap_list(out["segments"], _MAX_OBS_ROWS)
+        return out
+    if name == "distribution":
+        out = dict(raw)
+        if "bins" in out:
+            out["bins"] = _cap_list(out["bins"], _MAX_OBS_ITEMS)
+        return out
+    return dict(raw)
 
 
 @dataclass
@@ -64,14 +179,12 @@ def run_research_loop(
         )
 
     schema = build_table_schema_metadata(table)
-    tables_schema = (
-        build_warehouse_schema_metadata(warehouse_tables)
-        if warehouse_tables
-        else None
-    )
+    tables_map = dict(warehouse_tables) if warehouse_tables else {}
+    tables_map.setdefault("dataset", table)
+    tables_schema = build_warehouse_schema_metadata(tables_map)
     ctx: dict[str, Any] = {
         "source_name": table.source_name,
-        "warehouse_tables": warehouse_tables or {"dataset": table},
+        "warehouse_tables": tables_map,
     }
     history_list = list(history or [])[-cfg.max_history :] if cfg.max_history else []
     observations: list[dict[str, Any]] = []
@@ -191,27 +304,60 @@ def run_research_loop(
                 continue
             break
 
-        handler = TOOL_HANDLERS.get(planned.tool)
-        if handler is None:
-            prior_errors.append(f"No handler registered for '{planned.tool}'.")
-            continue
+        if planned.tool == "text_to_sql":
+            seen_signatures.add(sig)
+            tool_calls_used += 1
+            remaining_s = max(1.0, cfg.timeout_s - (time.monotonic() - started_at))
+            sql_res = run_text_to_sql(
+                provider,
+                question=str(planned.params["question"]),
+                tables=ctx["warehouse_tables"],
+                history=history_list,
+                max_retries=int(planned.params.get("max_retries", 2)),
+                max_rows=int(planned.params.get("max_rows", 200)),
+                timeout_s=min(10.0, remaining_s),
+                llm_timeout_s=min(cfg.llm_timeout_s, remaining_s),
+            )
+            ws = ctx.setdefault("workspace_results", {})
+            ws["text_to_sql"] = sql_res.to_dict()
+            if sql_res.ok and sql_res.query_result is not None:
+                status = "ok"
+                engine_label = (sql_res.engine or "sql").upper()
+                summary = (
+                    f"Executed {engine_label} Text-to-SQL returning "
+                    f"{sql_res.query_result.row_count} row(s) "
+                    f"in {sql_res.attempts} attempt(s)."
+                )
+            else:
+                status = "error"
+                last_err = sql_res.errors[-1] if sql_res.errors else "SQL failed."
+                summary = (
+                    f"Text-to-SQL failed after {sql_res.attempts} attempt(s): "
+                    f"{last_err}"
+                )
+                prior_errors.append(summary)
+        else:
+            handler = TOOL_HANDLERS.get(planned.tool)
+            if handler is None:
+                prior_errors.append(f"No handler registered for '{planned.tool}'.")
+                continue
 
-        seen_signatures.add(sig)
-        tool_calls_used += 1
-        try:
-            summary = handler(table, planned.params, ctx)
-            status = "ok"
-        except Exception as exc:
-            summary = f"Tool '{planned.tool}' failed: {exc}"
-            status = "error"
-            prior_errors.append(summary)
+            seen_signatures.add(sig)
+            tool_calls_used += 1
+            try:
+                summary = handler(table, planned.params, ctx)
+                status = "ok"
+            except Exception as exc:
+                summary = f"Tool '{planned.tool}' failed: {exc}"
+                status = "error"
+                prior_errors.append(summary)
 
         rec = ToolExecutionRecord(tool=planned.tool, status=status, summary=summary)
         tool_records.append(rec)
         if status == "ok":
             executed_tools.append(planned.tool)
 
-        obs = {
+        obs: dict[str, Any] = {
             "step": len(observations) + 1,
             "tool": planned.tool,
             "params": planned.params,
@@ -219,6 +365,9 @@ def run_research_loop(
             "summary": summary,
             "verified": False,
         }
+        structured = extract_structured_observation(planned.tool, ctx)
+        if structured is not None:
+            obs["data"] = structured
         observations.append(obs)
         if on_tool_event is not None:
             on_tool_event(obs)
