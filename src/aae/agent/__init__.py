@@ -20,6 +20,16 @@ from aae.agent.models import (
     ValidationCheck,
 )
 from aae.agent.planner import parse_llm_tool_plan, plan_with_llm
+from aae.agent.research import (
+    call_signature,
+    decide_next_research_step,
+    parse_research_step,
+)
+from aae.agent.research_runner import ResearchLoopResult, run_research_loop
+from aae.agent.schema import (
+    build_table_schema_metadata,
+    build_warehouse_schema_metadata,
+)
 from aae.agent.tools import TOOL_SCHEMAS, validate_tool_call
 from aae.agent.validator import (
     validate_agent_results,
@@ -32,16 +42,23 @@ __all__ = [
     "EvidenceRef",
     "EvidenceStore",
     "PlannedToolCall",
+    "ResearchLoopResult",
     "TOOL_HANDLERS",
     "TOOL_SCHEMAS",
     "ToolExecutionRecord",
     "ValidationCheck",
     "build_agent_graph",
+    "build_table_schema_metadata",
+    "build_warehouse_schema_metadata",
+    "call_signature",
+    "decide_next_research_step",
     "parse_llm_tool_plan",
+    "parse_research_step",
     "plan_with_llm",
     "populate_evidence_from_payload",
     "resolve_evidence_refs",
     "run_agent_turn",
+    "run_research_loop",
     "stream_agent_events",
     "stream_agent_live",
     "validate_agent_results",
