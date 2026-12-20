@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
 
 const SAMPLE_CSV = Buffer.from(
   "user_id,version,retention_1,retention_7,score\n" +
@@ -424,6 +425,65 @@ test.describe("AAE Web Dashboard E2E", () => {
     await expect(page.locator(".scatterlayer .js-line").first()).toBeVisible();
     await expect(page.getByText("Loading chart…")).toHaveCount(0);
     await capture("07-retention-mobile");
+  });
+
+  test("captures three typography concepts without modifying production styles", async ({ page }, testInfo) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mockBaseApi(page);
+    await page.route("**/api/v1/ab", (route) => route.fulfill({ json: AB_FIXTURE }));
+    await page.goto("/");
+    await page.getByRole("button", { name: "A/B Experiment" }).click();
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "sample.csv", mimeType: "text/csv", buffer: SAMPLE_CSV,
+    });
+    await page.getByRole("button", { name: /Evaluate A\/B/i }).click();
+    await expect(page.getByText("SRM: ok")).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await page.mouse.move(0, 0);
+
+    const fonts = [
+      ["01-manrope", "manrope", "Manrope Preview"],
+      ["02-geist", "geist", "Geist Preview"],
+      ["03-dm-sans", "dm-sans", "DM Sans Preview"],
+    ];
+    for (const [name, file, family] of fonts) {
+      const font = readFileSync(new URL(`./preview-fonts/${file}.ttf`, import.meta.url)).toString("base64");
+      const style = await page.addStyleTag({ content: `
+        @font-face {
+          font-family: "${family}";
+          src: url(data:font/ttf;base64,${font}) format("truetype");
+          font-style: normal;
+          font-weight: 100 900;
+          font-display: block;
+        }
+        html, body, #root {
+          font-family: "${family}", ui-sans-serif, system-ui, sans-serif;
+        }
+        .aae-page-title {
+          font-family: "${family}", ui-sans-serif, system-ui, sans-serif;
+          font-size: clamp(1.8rem, 2.6vw, 2.5rem);
+          font-weight: 550;
+          line-height: 1.12;
+          letter-spacing: -.035em;
+        }
+      ` });
+      const loaded = await page.evaluate(async (fontFamily) => {
+        const faces = await Promise.all([400, 500, 550, 600, 700].map(
+          (weight) => document.fonts.load(`${weight} 38px "${fontFamily}"`),
+        ));
+        await document.fonts.ready;
+        return faces.every((group) => group.length > 0 && group.every((face) => face.status === "loaded"));
+      }, family);
+      expect(loaded).toBe(true);
+      await expect(page.locator(".aae-page-title")).toHaveCSS("font-family", new RegExp(family));
+      await page.screenshot({
+        path: testInfo.outputPath(`visual-font-${name}.png`),
+        fullPage: true, animations: "disabled", caret: "hide",
+      });
+      await style.evaluate((element) => element.remove());
+    }
   });
 
 });
