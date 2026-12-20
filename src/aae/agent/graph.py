@@ -510,7 +510,9 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
                         "model": summary_result.usage.model,
                     }
             else:
-                fallback_reason = _safe_text(summary_result.fallback_reason or "Provider failed.")
+                fallback_reason = _safe_text(
+                    summary_result.fallback_reason or "Provider failed."
+                )
             provider_name = summary_result.usage.provider
             model_name = summary_result.usage.model
 
