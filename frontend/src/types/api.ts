@@ -347,3 +347,113 @@ export interface AgentChatMessage extends Omit<ChatMessage, "meta"> {
   evidence?: AgentEvidenceRef[];
   meta?: AgentMessageMeta;
 }
+
+export interface LLMProviderCapabilities {
+  streaming: boolean;
+  model_listing: boolean;
+  tool_calling: boolean;
+  json_mode: boolean;
+  is_local: boolean;
+  requires_api_key: boolean;
+  supports_custom_endpoint: boolean;
+  max_context_tokens?: number | null;
+}
+
+export interface LLMProviderInfo {
+  id: string;
+  display_name: string;
+  is_external: boolean;
+  default_url: string;
+  endpoint: string;
+  model: string;
+  api_key_configured: boolean;
+  capabilities: LLMProviderCapabilities;
+  description: string;
+  allowed_endpoints: string[];
+}
+
+export interface LLMProvidersResponse {
+  active_provider: string;
+  active_model: string;
+  allow_external: boolean;
+  providers: LLMProviderInfo[];
+}
+
+export interface LLMSettingsResponse {
+  active_provider: string;
+  active_model: string;
+  endpoints: Record<string, string>;
+  models: Record<string, string>;
+  allow_external: boolean;
+  fast_budget_s: number;
+  deep_budget_s: number;
+  timeout_s: number;
+  max_output_tokens: number | null;
+  max_tokens_per_request: number | null;
+  max_cost_usd_per_request: number | null;
+  allowed_endpoints: string[];
+  api_key_configured: Record<string, boolean>;
+  external_data_policy: {
+    transmitted: string[];
+    excluded: string[];
+  };
+}
+
+export interface LLMSettingsUpdatePayload {
+  active_provider?: string;
+  active_model?: string;
+  provider_id?: string;
+  endpoint?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  allow_external?: boolean;
+  fast_budget_s?: number;
+  deep_budget_s?: number;
+  timeout_s?: number;
+  max_output_tokens?: number | null;
+  max_tokens_per_request?: number | null;
+  max_cost_usd_per_request?: number | null;
+}
+
+export interface LLMConnectionTestResponse {
+  ok: boolean;
+  provider: string;
+  model: string;
+  status: string;
+  latency_ms: number;
+  models: string[];
+  error_code: string | null;
+  message: string;
+}
+
+export interface LLMModelItem {
+  id: string;
+  name: string;
+  context_length: number | null;
+}
+
+export interface LLMUsageSummary {
+  total_records: number;
+  llm_calls: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  estimated_cost_usd: number | null;
+  cost_known: boolean;
+  recent: Array<{
+    provider: string;
+    model: string;
+    latency_ms: number;
+    ttft_ms: number | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    total_tokens: number | null;
+    estimated_cost_usd: number | null;
+    cost_known: boolean;
+    usage_known: boolean;
+    llm_calls: number;
+    fallback_reason: string | null;
+    synthesis_mode: string | null;
+    verified: boolean | null;
+  }>;
+}

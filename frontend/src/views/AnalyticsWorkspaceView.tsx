@@ -12,6 +12,7 @@ import {
 import { streamAgent } from "../api/client";
 import { newConversationId } from "../utils/conversation";
 import { AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
+import { ProviderSwitcher } from "../components/ProviderSwitcher";
 import { RichAgentMessage } from "../components/RichAgentMessage";
 import { ErrorBanner } from "../components/StatusBanner";
 import type {
@@ -469,6 +470,7 @@ export function AnalyticsWorkspaceView({
               </button>
             </div>
           ) : null}
+          {useLlm ? <ProviderSwitcher /> : null}
           <AgentRuntimeStatus enabled={useLlm} />
         </div>
       </div>

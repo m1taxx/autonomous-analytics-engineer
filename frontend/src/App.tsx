@@ -10,6 +10,7 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  Settings,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -74,6 +75,11 @@ const AnalyticsWorkspaceView = lazy(() =>
     default: m.AnalyticsWorkspaceView,
   })),
 );
+const AiSettingsView = lazy(() =>
+  import("./views/AiSettingsView").then((m) => ({
+    default: m.AiSettingsView,
+  })),
+);
 
 type TabId =
   | "analytics_workspace"
@@ -84,7 +90,8 @@ type TabId =
   | "autonomous"
   | "chat"
   | "workspace"
-  | "sql";
+  | "sql"
+  | "ai_settings";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
   { id: "analytics_workspace", label: "Analytics Workspace", icon: Sparkles },
@@ -96,6 +103,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
   { id: "chat", label: "AI Analyst", icon: MessageSquare },
   { id: "workspace", label: "Workspace", icon: FolderOpen },
   { id: "sql", label: "SQL Editor", icon: Database },
+  { id: "ai_settings", label: "AI Settings", icon: Settings },
 ];
 
 function getInitialDark(): boolean {
@@ -592,6 +600,12 @@ export default function App() {
           {activeTab === "sql" ? (
             <Suspense fallback={<LoadingBanner label="Loading SQL editor..." />}>
               <SqlEditorView />
+            </Suspense>
+          ) : null}
+
+          {activeTab === "ai_settings" ? (
+            <Suspense fallback={<LoadingBanner label="Loading AI settings..." />}>
+              <AiSettingsView />
             </Suspense>
           ) : null}
         </main>
