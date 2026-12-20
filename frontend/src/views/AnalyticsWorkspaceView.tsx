@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { streamAgent } from "../api/client";
+import { newConversationId } from "../utils/conversation";
 import { AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
 import { RichAgentMessage } from "../components/RichAgentMessage";
 import { ErrorBanner } from "../components/StatusBanner";
@@ -164,6 +165,7 @@ export function AnalyticsWorkspaceView({
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const scopes = useRef(new Map<string, { file: File; sheet: string; id: string }>());
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -290,7 +292,11 @@ export function AnalyticsWorkspaceView({
       evidence: [],
     };
 
-    const nextHistory = activeSession.messages
+    const previousScope = scopes.current.get(activeSession.id);
+    const freshScope = previousScope?.file !== activeDataset.file || previousScope?.sheet !== sheet;
+    const scope = freshScope ? { file: activeDataset.file, sheet, id: newConversationId() } : previousScope;
+    scopes.current.set(activeSession.id, scope);
+    const nextHistory = (freshScope ? [] : activeSession.messages)
       .filter((m) => !m.interrupted && m.content.trim())
       .slice(-20)
       .map((m) => ({ role: m.role, content: m.content }));
@@ -303,7 +309,7 @@ export function AnalyticsWorkspaceView({
               title: s.messages.length === 0 ? trimmed.slice(0, 36) : s.title,
               datasetId: activeDataset.id,
               updatedAt: new Date().toISOString(),
-              messages: [...s.messages, userMsg, assistantMsg],
+              messages: [...(freshScope ? [] : s.messages), userMsg, assistantMsg],
             }
           : s,
       ),
@@ -339,6 +345,7 @@ export function AnalyticsWorkspaceView({
           extraFiles,
           message: trimmed,
           history: nextHistory,
+          conversationId: scope.id,
           sheet,
           useLlm,
         },

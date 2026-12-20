@@ -166,6 +166,7 @@ export async function runAutonomous(
 }
 
 export interface ChatRequestParams {
+  conversationId?: string;
   file: File;
   extraFiles?: File[];
   message: string;
@@ -275,6 +276,7 @@ export async function streamAgent(
   form.append("file", params.file);
   form.append("message", params.message);
   form.append("history_json", JSON.stringify(params.history.slice(-20)));
+  if (params.conversationId) form.append("conversation_id", params.conversationId);
   form.append("use_llm", params.useLlm ? "true" : "false");
   if (params.sheet?.trim()) form.append("sheet", params.sheet.trim());
   for (const extra of params.extraFiles ?? []) {

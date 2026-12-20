@@ -8,6 +8,7 @@ import {
   User,
 } from "lucide-react";
 import { streamAgent } from "../api/client";
+import { newConversationId } from "../utils/conversation";
 import { AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
 import { RichAgentMessage } from "../components/RichAgentMessage";
 import { ErrorBanner } from "../components/StatusBanner";
@@ -101,6 +102,7 @@ export function AiAnalystView({
   const [lastMeta, setLastMeta] = useState<AgentMessageMeta | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const scope = useRef<{ file: File; sheet: string; id: string } | null>(null);
 
   useEffect(() => {
     saveChatHistory(messages);
@@ -124,6 +126,7 @@ export function AiAnalystView({
     setError(null);
     setLastMeta(null);
     setMessages([]);
+    scope.current = null;
     try {
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -166,12 +169,14 @@ export function AiAnalystView({
       charts: [],
     };
 
-    const priorHistory = messages.filter((m) => !m.interrupted && m.content.trim()).slice(-20).map((m) => ({
+    const freshScope = scope.current?.file !== file || scope.current?.sheet !== sheet;
+    if (freshScope) scope.current = { file, sheet, id: newConversationId() };
+    const priorHistory = (freshScope ? [] : messages).filter((m) => !m.interrupted && m.content.trim()).slice(-20).map((m) => ({
       role: m.role,
       content: m.content,
     }));
 
-    setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+    setMessages((prev) => [...(freshScope ? [] : prev), userMsg, assistantPlaceholder]);
     setStreaming(true);
 
     const controller = new AbortController();
@@ -183,6 +188,7 @@ export function AiAnalystView({
           file,
           message: text,
           history: priorHistory,
+          conversationId: scope.current?.id,
           sheet,
           useLlm,
         },
