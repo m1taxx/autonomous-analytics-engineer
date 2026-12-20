@@ -191,6 +191,8 @@ npm run typecheck # tsc --noEmit
 npm test          # Vitest unit tests
 npm run build     # Production bundle in frontend/dist
 node scripts/check-bundle.mjs # Verify startup JS budget after build
+npx playwright install chromium # One-time browser install for E2E
+npm run test:e2e  # Playwright Chromium E2E tests against vite preview
 ```
 
 See [frontend performance measurements](docs/frontend-performance.md) for the startup bundle and deferred chart loading.

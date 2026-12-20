@@ -1,0 +1,302 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const SAMPLE_CSV = Buffer.from(
+  "user_id,version,retention_1,retention_7,score\n" +
+    "1,control,1,1,10\n" +
+    "2,control,1,0,20\n" +
+    "3,treatment,1,1,15\n" +
+    "4,treatment,0,0,25\n",
+  "utf-8",
+);
+
+const PROFILE_FIXTURE = {
+  info: { rows: 4, columns: 5, source_name: "sample.csv" },
+  duplicate_rows: 0,
+  issues: [
+    {
+      code: "missing_values",
+      severity: "info",
+      column: "score",
+      message: "Column 'score' has 0 missing value(s).",
+    },
+  ],
+  columns: [
+    {
+      name: "user_id",
+      dtype: "int64",
+      missing_count: 0,
+      missing_ratio: 0,
+      unique_count: 4,
+      numeric_stats: null,
+    },
+    {
+      name: "score",
+      dtype: "float64",
+      missing_count: 0,
+      missing_ratio: 0,
+      unique_count: 4,
+      numeric_stats: {
+        mean: 17.5,
+        std: 6.45,
+        min: 10,
+        q25: 13.75,
+        median: 17.5,
+        q75: 21.25,
+        max: 25,
+      },
+    },
+  ],
+  summary: {
+    text: "Deterministic fallback summary for sample.csv.",
+    used_fallback: true,
+    fallback_reason: "LLM provider disabled",
+    usage: {
+      provider: "disabled",
+      model: "none",
+      latency_ms: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      estimated_cost_usd: 0,
+    },
+  },
+  charts: {
+    missingness: {
+      data: [{ type: "bar", x: ["user_id", "score"], y: [0, 0] }],
+      layout: { title: { text: "Missingness" } },
+    },
+  },
+};
+
+const AB_FIXTURE = {
+  source_name: "sample.csv",
+  group_column: "version",
+  control_group: "control",
+  treatment_group: "treatment",
+  alpha: 0.05,
+  correction_method: "holm",
+  flags: [],
+  srm: {
+    status: "ok",
+    is_borderline: false,
+    is_mismatch: false,
+    chi_square: 0,
+    p_value: 1,
+    expected_ratio: [0.5, 0.5],
+    groups: [
+      { group: "control", count: 2, share: 0.5 },
+      { group: "treatment", count: 2, share: 0.5 },
+    ],
+  },
+  proportion_tests: [
+    {
+      metric: "retention_1",
+      control_group: "control",
+      treatment_group: "treatment",
+      control_size: 2,
+      treatment_size: 2,
+      control_rate: 1.0,
+      treatment_rate: 0.5,
+      absolute_diff: -0.5,
+      relative_diff: -0.5,
+      z_stat: -1.15,
+      p_value: 0.25,
+      adjusted_p_value: 0.25,
+      significant: false,
+      flags: [],
+    },
+  ],
+  continuous_tests: [],
+  charts: {
+    srm: {
+      data: [{ type: "bar", x: ["control", "treatment"], y: [2, 2] }],
+      layout: { title: { text: "SRM" } },
+    },
+    proportion: {
+      data: [{ type: "bar", x: ["control", "treatment"], y: [1.0, 0.5] }],
+      layout: { title: { text: "Proportion" } },
+    },
+  },
+};
+
+async function mockBaseApi(
+  page: Page,
+  options?: { sqlDatabases?: Array<{ alias: string }> },
+) {
+  await page.route("**/health", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ status: "ok", version: "0.3.0b0" }),
+    }),
+  );
+
+  await page.route("**/api/v1/sql/databases", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ databases: options?.sqlDatabases ?? [] }),
+    }),
+  );
+}
+
+test.describe("AAE Web Dashboard E2E", () => {
+  test("navigates all views, persists theme toggle, and opens mobile drawer", async ({
+    page,
+  }) => {
+    await mockBaseApi(page);
+    await page.goto("/");
+
+    await expect(page.getByText("API v0.3.0b0")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Dataset Profile" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Schema Validation" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Schema Validation" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "A/B Experiment" }).click();
+    await expect(
+      page.getByRole("heading", { name: "A/B Experiment Evaluation" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Retention" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Retention Analysis" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "SQL Editor" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Read-Only SQL Editor" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("No allowlisted databases configured"),
+    ).toBeVisible();
+
+    // Default theme is dark; toggle to light and verify persistence across reload.
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await page.getByRole("button", { name: "Light theme" }).click();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+    await page.reload();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+
+    // Mobile drawer navigation.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const openMenu = page.getByRole("button", { name: /open menu/i });
+    if (await openMenu.isVisible()) {
+      await openMenu.click();
+      await page.getByRole("button", { name: "Retention" }).click();
+      await expect(
+        page.getByRole("heading", { name: "Retention Analysis" }),
+      ).toBeVisible();
+    }
+  });
+
+  test("uploads CSV in Dataset Profile and renders AI Insights fallback", async ({
+    page,
+  }) => {
+    await mockBaseApi(page);
+    await page.route("**/api/v1/profile", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(PROFILE_FIXTURE),
+      }),
+    );
+
+    await page.goto("/");
+    const fileInput = page.locator('input[type="file"]');
+    await fileInput.setInputFiles({
+      name: "sample.csv",
+      mimeType: "text/csv",
+      buffer: SAMPLE_CSV,
+    });
+
+    await page.getByLabel("AI Insights").check();
+    await page.getByRole("button", { name: /Run Profile/i }).click();
+
+    await expect(
+      page.getByText("Deterministic fallback", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Deterministic fallback summary for sample.csv."),
+    ).toBeVisible();
+    await expect(page.getByText("Rows", { exact: true })).toBeVisible();
+  });
+
+  test("uploads CSV in A/B Experiment and shows SRM and proportion metrics", async ({
+    page,
+  }) => {
+    await mockBaseApi(page);
+    await page.route("**/api/v1/ab", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(AB_FIXTURE),
+      }),
+    );
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "A/B Experiment" }).click();
+    const fileInput = page.locator('input[type="file"]');
+    await fileInput.setInputFiles({
+      name: "sample.csv",
+      mimeType: "text/csv",
+      buffer: SAMPLE_CSV,
+    });
+
+    await page.getByRole("button", { name: /Evaluate A\/B/i }).click();
+    await expect(page.getByText("SRM: ok")).toBeVisible();
+    await expect(page.getByRole("cell", { name: "retention_1" })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "100.00%" })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "50.00%" })).toBeVisible();
+  });
+
+  test("executes allowlisted read-only SQL and displays HTTP 400 errors", async ({
+    page,
+  }) => {
+    await mockBaseApi(page, { sqlDatabases: [{ alias: "demo" }] });
+    await page.route("**/api/v1/sql", async (route) => {
+      const body = route.request().postDataJSON() as { query?: string };
+      if ((body.query ?? "").toUpperCase().includes("DROP")) {
+        await route.fulfill({
+          status: 400,
+          contentType: "application/json",
+          body: JSON.stringify({
+            detail: "Only read-only SELECT queries are allowed.",
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          columns: ["cnt"],
+          rows: [[4]],
+          row_count: 1,
+          truncated: false,
+          max_rows: 100,
+          elapsed_ms: 1.2,
+        }),
+      });
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "SQL Editor" }).click();
+    await expect(page.getByRole("option", { name: "demo" })).toBeAttached();
+
+    const editor = page.locator('textarea[aria-label="SQL query editor"]');
+    await editor.fill("SELECT COUNT(*) AS cnt FROM players");
+    await page.getByRole("button", { name: "Run Query" }).click();
+    await expect(page.getByRole("columnheader", { name: "cnt" })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "4" })).toBeVisible();
+
+    await editor.fill("DROP TABLE players");
+    await page.getByRole("button", { name: "Run Query" }).click();
+    await expect(
+      page.getByText("Only read-only SELECT queries are allowed."),
+    ).toBeVisible();
+  });
+});
