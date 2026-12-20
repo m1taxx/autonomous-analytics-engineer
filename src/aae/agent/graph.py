@@ -284,7 +284,20 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
     records: list[ToolExecutionRecord] = []
     executed_names: list[str] = []
 
+    started_at = state.get("started_at", time.monotonic())
     for call in bounded:
+        if time.monotonic() - started_at >= limits.timeout_s:
+            records.append(
+                ToolExecutionRecord(
+                    tool=call.tool,
+                    status="timeout",
+                    summary=(
+                        f"Skipped '{call.tool}': exceeded timeout_s="
+                        f"{limits.timeout_s:.1f}s."
+                    ),
+                )
+            )
+            continue
         handler = TOOL_HANDLERS.get(call.tool)
         if handler is None:
             continue
