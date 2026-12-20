@@ -324,8 +324,8 @@ def test_group_retention_followup_preserves_comparison() -> None:
         "Which group should we choose?",
         history=[{"role": "user", "content": "Compare retention by group."}],
     )
-    assert "highest retention" in result["reply"]
-    assert "Matching windows were tested above" in result["reply"]
+    assert "highest retention" in result["full_reply"]
+    assert "Matching windows were tested above" in result["full_reply"]
     assert "Do not declare a winner" in result["reply"]
 
 
@@ -454,3 +454,44 @@ def test_percentage_points_are_not_percent_or_plain_units() -> None:
     assert verify_numeric_claims("-0.82 pp", store)[0] == []
     assert verify_numeric_claims("-0.82%", store)[0] == ["-0.82%"]
     assert verify_numeric_claims("+0.82 pp", store)[0] == ["+0.82 pp"]
+
+
+def test_contextual_day_followup_reuses_validated_calculations() -> None:
+    from aae.agent.memory import AnalysisCache, MemoryScope
+
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    memory = MemoryScope(AnalysisCache(), "session-a")
+    history = [{"role": "user", "content": "Compare retention by group."}]
+    first = run_agent_turn(table, "Which group should we choose?",
+                           history=history, memory=memory)
+    second = run_agent_turn(table, "А если только D1?", history=history,
+                            memory=memory)
+    assert first["validation_ok"]
+    assert second["validation_ok"]
+    assert second["response_mode"] == "compact"
+    assert set(second["cached_tools"]) == {"profile", "retention", "ab"}
+    assert "**D1:**" in second["reply"]
+    assert "**D7:**" not in second["reply"]
+    assert "D7" in second["full_reply"]
+    assert len(second["reply"]) < len(second["full_reply"])
+    isolated = run_agent_turn(
+        table, "А если только D1?", history=history,
+        memory=MemoryScope(memory.cache, "session-b"),
+    )
+    assert isolated["cached_tools"] == []
+
+
+def test_upload_memory_isolated_by_content_and_sheet(tmp_path) -> None:
+    from aae.agent.memory import AnalysisCache, upload_scope
+
+    cache = AnalysisCache()
+    path = tmp_path / "data.csv"
+    path.write_text("a\n1\n")
+    token = "a" * 32
+    first = upload_scope(cache, token, path, None)
+    assert first is not None
+    assert upload_scope(cache, token, path, "other") != first
+    path.write_text("a\n2\n")
+    assert upload_scope(cache, token, path, None) != first
+    assert upload_scope(cache, "b" * 32, path, None) != first
+    assert upload_scope(cache, None, path, None) is None

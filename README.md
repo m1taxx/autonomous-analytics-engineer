@@ -317,3 +317,14 @@ Rates are percentages, differences are percentage points (treatment minus contro
 and unavailable adjusted p-values are not replaced with raw p-values. Unrelated LLM
 interpretations are still unverified for meaning; general semantic verification is
 not guaranteed.
+
+
+### Contextual analyst follow-ups
+
+After comparing retention groups, ask "Why?", "А если только D1?" or
+"Что посоветуешь выбрать?". Short answers keep the full analytical response
+and evidence available. Verified profile, retention and retention-specific A/B
+aggregates may be reused for five minutes within the same conversation, file
+content and sheet. The bounded in-process cache is not persistent memory;
+uploads still need to be parsed. Multi-file requests bypass the cache.
+Statistical recommendations remain deterministic, including with Ollama enabled.

@@ -318,6 +318,9 @@ export interface AgentEvidenceRef {
 }
 
 export interface AgentMessageMeta extends ChatStreamMeta {
+  response_mode?: "full" | "compact" | "clarification";
+  full_reply?: string;
+  cached_tools?: string[];
   validation_ok?: boolean;
   elapsed_ms?: number;
 }

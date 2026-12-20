@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from aae import __version__
 from aae.agent import AgentLimits, run_agent_turn, stream_agent_live
+from aae.agent.memory import AnalysisCache, upload_scope
 from aae.analytics import (
     AnalyticsTable,
     compute_cohort_retention,
@@ -482,6 +483,8 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    analysis_cache = AnalysisCache()
+
     @application.post("/api/v1/agent")
     async def agent_turn(
         file: UploadFile = File(...),  # noqa: B008
@@ -489,6 +492,7 @@ def create_app(
         history_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
+        conversation_id: str | None = Form(default=None),
         extra_files: list[UploadFile] = File(default=[]),  # noqa: B008
     ) -> dict[str, Any]:
         try:
@@ -497,6 +501,9 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
+                memory = upload_scope(
+                    analysis_cache, conversation_id, Path(temp_path), sheet
+                ) if not extra_files else None
             extra_tables: dict[str, AnalyticsTable] = {
                 sanitize_table_name(file.filename or "dataset"): table
             }
@@ -517,6 +524,7 @@ def create_app(
                 llm_provider_factory=resolved_llm_factory,
                 limits=agent_limits,
                 extra_tables=extra_tables,
+                memory=memory,
             )
         except WarehouseDependencyError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
@@ -530,6 +538,7 @@ def create_app(
         history_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
+        conversation_id: str | None = Form(default=None),
         extra_files: list[UploadFile] = File(default=[]),  # noqa: B008
     ) -> StreamingResponse:
         try:
@@ -538,6 +547,9 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
+                memory = upload_scope(
+                    analysis_cache, conversation_id, Path(temp_path), sheet
+                ) if not extra_files else None
             extra_tables: dict[str, AnalyticsTable] = {
                 sanitize_table_name(file.filename or "dataset"): table
             }
@@ -564,6 +576,7 @@ def create_app(
                 llm_provider_factory=resolved_llm_factory,
                 limits=agent_limits,
                 extra_tables=extra_tables,
+                memory=memory,
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

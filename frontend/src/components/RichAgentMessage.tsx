@@ -155,11 +155,13 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
   const failed = message.meta?.validation_ok === false || message.validation?.some((c) => c.status === "error");
   const warned = message.validation?.some((c) => c.status === "warn");
   const done = Boolean(message.meta) && !message.interrupted && !active;
-  const rich = done && !failed;
+  const compact = message.meta?.response_mode === "compact";
+  const clarification = message.meta?.response_mode === "clarification";
+  const rich = done && !failed && !clarification;
   const hasRetention = rich && comparison.groups.length >= 2 && comparison.windows.length > 0 && comparison.winners.some((names) => names.length > 0);
   const onlyRetention = hasRetention && (message.tools ?? []).every((t) => ["profile", "retention", "chart", "charts"].includes(t.tool));
   const recommendation = message.content.split("\n").find((line) => /^(\*\*Recommendation:\*\*|\*\*Рекомендация:\*\*)/.test(line));
-  const exportText = () => message.content + (evidence.length ? "\n\n## Evidence\n" + evidence.map((ref) => "- " + ref.label + ": " + ref.display).join("\n") : "");
+  const exportText = () => message.content + (message.meta?.full_reply ? "\n\n## Full analytical response\n\n" + message.meta.full_reply : "") + (evidence.length ? "\n\n## Evidence\n" + evidence.map((ref) => "- " + ref.label + ": " + ref.display).join("\n") : "");
   const download = () => {
     const url = URL.createObjectURL(new Blob([exportText()], { type: "text/markdown;charset=utf-8" }));
     const link = document.createElement("a");
@@ -183,15 +185,22 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
         </span>;
       })}
     </div>}
-    {rich && recommendation && <MessageText content={recommendation}/>}
-    {hasRetention && <RetentionReport comparison={comparison} matched={evidence.find((ref) => ref.id === "ev_ret_ab_matched")?.display ?? ""}/> }
-    {rich && <AbReport evidence={evidence}/>}
-    {message.content && (onlyRetention ? <details className="aae-rich-details"><summary>Full analytical response <ChevronDown size={14}/></summary><MessageText content={message.content}/></details>
+    {message.meta?.cached_tools?.length ? <small className="aae-rich-note">Reused calculations: {message.meta.cached_tools.join(", ")}</small> : null}
+    {compact && <MessageText content={message.content}/>}
+    {compact && <details className="aae-rich-details"><summary>Full analytical response <ChevronDown size={14}/></summary>
+      {hasRetention && <RetentionReport comparison={comparison} matched={evidence.find((ref) => ref.id === "ev_ret_ab_matched")?.display ?? ""}/>}
+      {rich && <AbReport evidence={evidence}/>}
+      <MessageText content={message.meta?.full_reply ?? ""}/>
+    </details>}
+    {!compact && rich && recommendation && <MessageText content={recommendation}/>}
+    {!compact && hasRetention && <RetentionReport comparison={comparison} matched={evidence.find((ref) => ref.id === "ev_ret_ab_matched")?.display ?? ""}/> }
+    {!compact && rich && <AbReport evidence={evidence}/>}
+    {!compact && message.content && (onlyRetention ? <details className="aae-rich-details"><summary>Full analytical response <ChevronDown size={14}/></summary><MessageText content={message.content}/></details>
       : <MessageText content={rich && recommendation ? message.content.replace(recommendation, "") : message.content}/>)}
-    {rich && (message.charts ?? []).map((chart) => <details key={chart.id} className="aae-rich-details" open={!hasRetention}>
+    {rich && !compact && (message.charts ?? []).map((chart) => <details key={chart.id} className="aae-rich-details" open={!hasRetention}>
       <summary>{chart.title}<ChevronDown size={14}/></summary><PlotlyChart figure={chart.figure} dark={dark} height={280}/>
     </details>)}
-    {evidence.length > 0 && <details className="aae-rich-details">
+    {!clarification && evidence.length > 0 && <details className="aae-rich-details">
       <summary>Evidence ({evidence.length})<ChevronDown size={14}/></summary>
       <dl className="aae-rich-evidence">{evidence.map((ref) => <div key={ref.id}>
         <dt>{ref.label}<small>{ref.source}</small></dt><dd>{ref.display}</dd>

@@ -86,3 +86,15 @@ describe("Rich analytical response", () => {
     expect(screen.queryByText(/ev_id,ev_x/)).not.toBeInTheDocument();
   });
 });
+
+it("keeps follow-ups short, with expandable full detail", () => {
+  render(<RichAgentMessage message={{ ...message, content: "D1 is inconclusive.",
+    meta: { ...message.meta!, response_mode: "compact",
+      full_reply: "Full verified calculations.", cached_tools: ["retention"] } }}
+    dark active={false}/>);
+  expect(screen.getByText("D1 is inconclusive.")).toBeInTheDocument();
+  expect(screen.getByText("Reused calculations: retention")).toBeInTheDocument();
+  const detail = screen.getByText("Full analytical response").closest("details");
+  expect(detail?.open).toBe(false);
+  expect(within(detail!).getByText("Full verified calculations.")).toBeInTheDocument();
+});

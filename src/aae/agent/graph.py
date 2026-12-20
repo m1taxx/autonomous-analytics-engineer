@@ -14,6 +14,7 @@ from aae.agent.evidence import (
     populate_evidence_from_payload,
 )
 from aae.agent.handlers import TOOL_HANDLERS
+from aae.agent.memory import MemoryScope
 from aae.agent.models import (
     AgentLimits,
     PlannedToolCall,
@@ -41,6 +42,11 @@ logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict, total=False):
+    memory: MemoryScope | None
+    cache_pending: list[tuple[str, dict[str, Any]]]
+    cached_tools: list[str]
+    response_mode: str
+    full_reply: str
     message: str
     history: list[dict[str, str]]
     table: AnalyticsTable
@@ -87,6 +93,42 @@ def _significance_followup(question: str) -> bool:
     ))
 
 
+_DAY = r"\b(?:d|day\s*|retention_?)(\d+)\b"
+
+
+def _followup_kind(question: str) -> str | None:
+    lower = question.lower().strip()
+    if len(lower) > 180 or re.search(
+        r"full|complete|подроб|полный|полную|correlat|коррел|\bsql\b|regress|регресс",
+        lower,
+    ):
+        return None
+    if re.search(r"\bsrm\b|рандомизац|allocation", lower):
+        return "srm"
+    if re.fullmatch(r"(?:а\s+)?(?:почему|why|why so|объясни)[?!.\s]*", lower):
+        return "why"
+    if re.search(_DAY, lower) and re.search(
+        r"only|what about|how about|если|только|а\s+по|^d\d+[?\s]*$", lower
+    ):
+        return "day"
+    if _choice_followup(question):
+        return "choice"
+    if _significance_followup(question):
+        return "significance"
+    return None
+
+
+def _prior_group_topic(history: Sequence[Any]) -> str | None:
+    for previous in reversed(history):
+        if previous.role != "user":
+            continue
+        if _retention_group_question(previous.content):
+            return previous.content
+        if not _followup_kind(previous.content):
+            break
+    return None
+
+
 def _retention_group_question(question: str, history: Sequence[Any] = ()) -> bool:
     lower = question.lower()
     retention = re.search(
@@ -100,25 +142,62 @@ def _retention_group_question(question: str, history: Sequence[Any] = ()) -> boo
     )
     if group and retention:
         return True
-    if not (group or _choice_followup(question)
-            or _significance_followup(question)):
+    if not (group or _followup_kind(question)):
         return False
     if re.search(
         r"a/b|experiment|эксперимент|correlat|коррел|\bsql\b|regress|регресс",
         lower,
     ):
         return False
-    # Only prior user turns are trusted to establish the analytical topic.
-    # Walk back through short follow-ups, stopping at an unrelated request.
-    for previous in reversed(history):
-        if previous.role != "user":
+    return _prior_group_topic(history) is not None
+
+
+def _compact_reply(
+    question: str, payload: dict[str, Any], *, valid: bool,
+) -> str:
+    ru = _is_cyrillic(question)
+    kind = _followup_kind(question)
+    ab = payload.get("ab_report") or {}
+    matched = matching_retention_tests(payload)
+    if not valid or not matched:
+        return ("Недостаточно проверенных сопоставимых данных для вывода."
+                if ru else "Not enough comparable verified evidence.")
+    if kind == "srm":
+        return (
+            "SRM: **[[ev_ab_srm_status]]** (p = [[ev_ab_srm_p]]). "
+            "Проверьте распределение и рандомизацию перед внедрением."
+            if ru else "SRM: **[[ev_ab_srm_status]]** (p = [[ev_ab_srm_p]]). "
+            "Verify allocation and randomization before rollout."
+        )
+    target = payload.get("retention_target", question)
+    requested = re.search(_DAY, target, re.I)
+    labels = [f"D{requested.group(1)}"] if requested else list(matched)
+    lines = []
+    for label in labels:
+        if label not in matched:
             continue
-        if _retention_group_question(previous.content):
-            return True
-        if not (_choice_followup(previous.content)
-                or _significance_followup(previous.content)):
-            break
-    return False
+        i = matched[label]
+        test = ab["proportion_tests"][i]
+        status = test_status(test, ab.get("alpha"), proportion=True)
+        status_text = {
+            "significant": "значимо" if ru else "significant",
+            "not_significant": "не значимо" if ru else "not significant",
+            "insufficient": "недостаточно данных" if ru else "insufficient data",
+        }[status]
+        lines.append(
+            f"**{label}:** [[ev_ab_control_name]] (control) "
+            f"[[ev_ab_prop_{i}_control]] vs [[ev_ab_treatment_name]] "
+            f"(treatment) [[ev_ab_prop_{i}_treatment]]; "
+            f"[[ev_ab_prop_{i}_diff]], adj. p = [[ev_ab_prop_{i}_p]]; {status_text}."
+        )
+    if kind != "significance" or not lines:
+        lines.append(recommendation(payload, target, ru=ru, valid=valid))
+    if (ab.get("srm") or {}).get("status") != "ok":
+        lines.append(
+            "SRM: [[ev_ab_srm_status]]; проверьте рандомизацию."
+            if ru else "SRM: [[ev_ab_srm_status]]; verify randomization."
+        )
+    return "\n\n".join(lines)
 
 
 def _build_evidence_reply(
@@ -428,6 +507,30 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
     history_dicts = [{"role": m.role, "content": m.content} for m in history_msgs]
     warehouse_tables = state.get("warehouse_tables") or {}
 
+    kind = _followup_kind(state["message"])
+    if kind and _retention_group_question(state["message"], history_msgs) and (
+        _prior_group_topic(history_msgs) is not None
+    ):
+        return {
+            "iteration": iteration,
+            "planned_raw": [
+                {"tool": name, "params": {}} for name in ("retention", "ab")
+            ],
+            "plan_mode": "deterministic",
+            "plan_error": None,
+            "response_mode": "compact",
+        }
+    if kind in {"why", "choice"} and not history_msgs and not re.search(
+        r"retention|group|variant|групп|вариант|удержан", state["message"], re.I
+    ):
+        return {
+            "iteration": iteration,
+            "planned_raw": [{"tool": "profile", "params": {}}],
+            "plan_mode": "deterministic",
+            "plan_error": None,
+            "response_mode": "clarification",
+        }
+
     elapsed = time.monotonic() - state.get("started_at", time.monotonic())
     if elapsed >= limits.timeout_s or iteration > limits.max_iterations:
         return {
@@ -580,18 +683,19 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
     history_msgs = normalize_history(state.get("history"))
     compare_retention = _retention_group_question(state["message"], history_msgs)
     retention_target = state["message"]
-    if compare_retention and _choice_followup(retention_target):
+    if compare_retention and _followup_kind(retention_target):
         day_pattern = r"\b(?:d|day\s*|retention_?)(\d+)\b"
         if not re.search(day_pattern, retention_target, re.I):
             for previous in reversed(history_msgs):
                 if (
                     previous.role == "user"
-                    and _retention_group_question(previous.content)
+                    and (_retention_group_question(previous.content)
+                         or _followup_kind(previous.content))
                 ):
                     match = re.search(day_pattern, previous.content, re.I)
                     if match:
                         retention_target = f"D{match.group(1)}"
-                    break
+                        break
     if compare_retention and not any(c.tool == "retention" for c in calls):
         calls = [calls[0], PlannedToolCall(tool="retention", params={}), *calls[1:]]
     bounded = calls[: limits.max_tool_calls]
@@ -603,8 +707,23 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
         "warehouse_tables": warehouse_tables,
         "compare_retention_groups": compare_retention,
         "prefer_retention_cohort": bool(
-            re.search(r"\bcohorts?\b|когорт", state["message"].lower())
+            re.search(
+                r"\bcohorts?\b|когорт",
+                (state["message"] + " " +
+                 (_prior_group_topic(history_msgs) or "")).lower()
+                if compare_retention else state["message"].lower(),
+            )
         ),
+    }
+    memory = state.get("memory")
+    pending: list[tuple[str, dict[str, Any]]] = []
+    cached_tools: list[str] = []
+    cache_fields = {
+        "profile": ("rows", "columns", "duplicate_rows", "numeric_columns",
+                    "categorical_columns", "binary_columns", "quality_findings"),
+        "retention": ("retention_report", "retention_group_column",
+                      "retention_flag_columns"),
+        "ab": ("ab_report", "ab_excluded_columns"),
     }
     records: list[ToolExecutionRecord] = []
     executed_names: list[str] = []
@@ -627,7 +746,28 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
         if handler is None:
             continue
         try:
-            summary = handler(table, call.params, ctx)
+            key = None
+            if memory and call.tool in cache_fields and (
+                call.tool != "ab" or compare_retention
+            ):
+                context = [] if call.tool == "profile" else [
+                    compare_retention, ctx["prefer_retention_cohort"],
+                ]
+                key = memory.key(call.tool, call.params, context)
+            cached = memory.cache.get(key) if memory and key else None
+            if cached is not None:
+                ctx.update(cached["fields"])
+                summary = cached["summary"]
+                cached_tools.append(call.tool)
+            else:
+                summary = handler(table, call.params, ctx)
+                if key and (call.tool == "profile" or ctx.get(f"{call.tool}_report")):
+                    pending.append((key, {
+                        "fields": {
+                            k: ctx[k] for k in cache_fields[call.tool] if k in ctx
+                        },
+                        "summary": summary,
+                    }))
         except Exception:
             # A tool failure must not terminate an otherwise useful SSE response.
             # Log the traceback server-side; do not expose local paths or raw data.
@@ -672,6 +812,8 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
 
     return {
         "payload": payload,
+        "cache_pending": pending,
+        "cached_tools": cached_tools,
         "plan_mode": plan_mode,
         "executed_tools": executed_names,
         "tool_records": records,
@@ -696,6 +838,10 @@ def _result_validator_node(state: AgentState) -> dict[str, Any]:
                 message=f"{record.tool}: {record.summary}",
             ))
             is_valid = False
+    memory = state.get("memory")
+    if is_valid and memory:
+        for key, value in state.get("cache_pending", []):
+            memory.cache.put(key, value)
     return {
         "validation_checks": checks,
         "validation_ok": is_valid,
@@ -756,6 +902,7 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
         and remaining > 0
         and not group_comparison
         and not grounded_experiment
+        and state.get("response_mode") != "clarification"
         and state.get("validation_ok")
         and not failed_tools
     ):
@@ -818,12 +965,28 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
             provider_name = summary_result.usage.provider
             model_name = summary_result.usage.model
 
+    full_reply = final_text
+    mode = state.get("response_mode", "full")
+    if mode == "compact":
+        short = _compact_reply(
+            state["message"], payload, valid=bool(state.get("validation_ok")),
+        )
+        final_text, grounding_check = validate_synthesized_text(short, store)
+    elif mode == "clarification":
+        final_text = (
+            "Уточните, какие группы и какую метрику нужно сравнить."
+            if _is_cyrillic(state["message"]) else
+            "Which groups and metric would you like to compare?"
+        )
+
     # Verify numeric claims across the final response.
     _, numeric_check = verify_numeric_claims(final_text, store)
     checks = [*(state.get("validation_checks") or []), grounding_check, numeric_check]
 
     return {
         "reply": final_text,
+        "full_reply": full_reply if mode == "compact" else "",
+        "response_mode": mode,
         "validation_checks": checks,
         "used_fallback": used_fallback,
         "fallback_reason": fallback_reason,
@@ -868,6 +1031,7 @@ def _build_initial_state(
     use_llm: bool = False,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
     extra_tables: dict[str, AnalyticsTable] | None = None,
+    memory: MemoryScope | None = None,
 ) -> AgentState:
     cfg = limits or AgentLimits()
     clean_message = _safe_text(message.strip()[:1000])
@@ -882,6 +1046,7 @@ def _build_initial_state(
         warehouse_tables["dataset"] = table
     return {
         "message": clean_message,
+        "memory": memory,
         "history": trimmed_history,
         "table": table,
         "warehouse_tables": warehouse_tables,
@@ -905,6 +1070,7 @@ def run_agent_turn(
     use_llm: bool = False,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
     extra_tables: dict[str, AnalyticsTable] | None = None,
+    memory: MemoryScope | None = None,
 ) -> dict[str, Any]:
     """Execute one bounded agentic turn with Evidence References and validation."""
     initial = _build_initial_state(
@@ -915,6 +1081,7 @@ def run_agent_turn(
         use_llm=use_llm,
         llm_provider_factory=llm_provider_factory,
         extra_tables=extra_tables,
+        memory=memory,
     )
     final = _AGENT_GRAPH.invoke(initial)
     store: EvidenceStore = final.get("evidence_store") or EvidenceStore()
@@ -924,6 +1091,9 @@ def run_agent_turn(
 
     return {
         "reply": final.get("reply", ""),
+        "full_reply": final.get("full_reply", ""),
+        "response_mode": final.get("response_mode", "full"),
+        "cached_tools": final.get("cached_tools", []),
         "source_name": table.source_name,
         "rows": payload.get("rows", 0),
         "columns": payload.get("columns", 0),
@@ -958,6 +1128,7 @@ def _stream_agent_live(
     use_llm: bool = False,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
     extra_tables: dict[str, AnalyticsTable] | None = None,
+    memory: MemoryScope | None = None,
 ) -> Iterator[str]:
     """Stream SSE events directly as each LangGraph node finishes."""
     initial = _build_initial_state(
@@ -968,6 +1139,7 @@ def _stream_agent_live(
         use_llm=use_llm,
         llm_provider_factory=llm_provider_factory,
         extra_tables=extra_tables,
+        memory=memory,
     )
     rows = len(table.rows)
     cols = len(table.columns)
@@ -994,6 +1166,8 @@ def _stream_agent_live(
         return event
 
     p: dict[str, Any] = {}
+    syn: dict[str, Any] = {}
+    cached_tools: list[str] = []
     yield phase("planning")
     for update in _AGENT_GRAPH.stream(initial, stream_mode="updates"):
         if "planner" in update:
@@ -1020,6 +1194,7 @@ def _stream_agent_live(
             yield phase("planning")
         if "tool_executor" in update:
             ex = update["tool_executor"]
+            cached_tools = ex.get("cached_tools", [])
             payload = ex.get("payload") or {}
             rows = payload.get("rows", rows)
             cols = payload.get("columns", cols)
@@ -1063,6 +1238,9 @@ def _stream_agent_live(
         "done",
         {
             "source_name": table.source_name,
+            "response_mode": syn.get("response_mode", "full"),
+            "full_reply": syn.get("full_reply", ""),
+            "cached_tools": cached_tools,
             "rows": rows,
             "columns": cols,
             "validation_ok": validation_ok,
@@ -1084,12 +1262,14 @@ def stream_agent_live(
     use_llm: bool = False,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
     extra_tables: dict[str, AnalyticsTable] | None = None,
+    memory: MemoryScope | None = None,
 ) -> Iterator[str]:
     """Report unexpected stream failures without leaking exception details."""
     try:
         yield from _stream_agent_live(
             table, message, history=history, limits=limits, use_llm=use_llm,
             llm_provider_factory=llm_provider_factory, extra_tables=extra_tables,
+            memory=memory,
         )
     except Exception:
         logger.exception("Agent stream failed")
@@ -1132,6 +1312,9 @@ def stream_agent_events(result: dict[str, Any]) -> Iterator[str]:
         "done",
         {
             "source_name": result.get("source_name"),
+            "response_mode": result.get("response_mode", "full"),
+            "full_reply": result.get("full_reply", ""),
+            "cached_tools": result.get("cached_tools", []),
             "rows": result.get("rows"),
             "columns": result.get("columns"),
             "validation_ok": result.get("validation_ok"),
