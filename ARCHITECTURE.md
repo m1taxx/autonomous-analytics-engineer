@@ -9,7 +9,7 @@ Autonomous Analytics Engineer (AAE) is a **modular monolith** built around one c
 ```text
 AAE Dashboard (React + TypeScript + Vite + Liquid Glass + Plotly)
   └─ Dataset Profile · Schema Validation · A/B Experiment · Retention
-  └─ Autonomous Analysis · Workspace (History/Compare/PDF) · SQL Editor
+  └─ Autonomous Analysis · AI Analyst (Chat/SSE) · Workspace (History/Compare/PDF) · SQL Editor
         │
         ▼
 FastAPI REST API (`src/aae/api/`) & MCP Server (`src/aae/mcp/`)

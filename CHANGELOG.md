@@ -10,6 +10,7 @@ First stable release of Autonomous Analytics Engineer (AAE). Project enters main
 - **Autonomous Analytics (`PR #22`)**: Deterministic Auto-EDA, IQR/Z-score anomaly scan, pairwise Pearson correlations, EN/RU question-aware statistical test selection, safe auto-execution of unambiguous A/B and retention-flag analyses, LangGraph `autonomous` node, `POST /api/v1/autonomous`, privacy-gated AI Insights with deterministic fallback, and the **Autonomous Analysis** dashboard tab.
 - **Workspace & Reporting (`PR #23`)**: Local-first `localStorage` analysis history (max 50 runs), type filtering, saved report reopening, side-by-side comparison with numeric deltas, HTML-escaped printable **Export PDF** with `@media print` CSS, and lazy-loaded `WorkspaceView`/`SqlEditorView` chunks.
 - **Production Readiness (`PR #24`)**: Complete documentation suite ([`ARCHITECTURE.md`](ARCHITECTURE.md), [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`DEMO.md`](DEMO.md)), macOS ARM64 Docker guide, and v1.0.0 audit tests (`tests/unit/test_v1_readiness.py`).
+- **Conversational AI Analyst (`PR #25`)**: Multi-turn **AI Analyst** chat tab (`src/aae/chat/`, `POST /api/v1/chat`, `POST /api/v1/chat/stream`, lazy-loaded `AiAnalystView.tsx`) with tool-grounded EN/RU routing, inline Plotly charts, SSE streaming, PII/path redaction, capped `localStorage` persistence, and optional local Ollama synthesis with deterministic fallback.
 
 ### Changed
 - Aligned Python/API (`pyproject.toml`, `src/aae/__init__.py`) and frontend (`frontend/package.json`) versions to `1.0.0`.
