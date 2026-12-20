@@ -272,3 +272,65 @@ def test_llm_status_and_phase_events(monkeypatch: pytest.MonkeyPatch) -> None:
     for stage in ("planning", "executing_tools", "validating", "interpreting"):
         assert f'"stage": "{stage}"' in response.text
     assert '"elapsed_ms":' in response.text
+
+
+@pytest.mark.parametrize("question", [
+    "Which group had the best retention?",
+    "Какая группа показала лучший retention?",
+])
+def test_group_retention_question_returns_verified_comparison(question: str) -> None:
+    class EvidenceProvider(_MockLocalProvider):
+        def generate(self, request: LLMRequest) -> LLMResponse:
+            self.tasks.append(request.task_type)
+            assert request.payload["question"] == question
+            evidence = {item["id"]: item for item in request.payload["evidence"]}
+            assert evidence["ev_ret_win_1_count"]["display"] == "18"
+            assert evidence["ev_ret_win_1_best_names"]["display"] != "control"
+            assert "control" not in evidence["ev_ret_cohort_0_name"]["display"]
+            return LLMResponse(
+                text="D7: [[ev_ret_win_1_best_names]].",
+                input_tokens=5, output_tokens=5,
+            )
+
+    provider = EvidenceProvider({})
+    result = run_agent_turn(
+        table_from_mappings(_sample_rows(), source_name="players.csv"),
+        question,
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+    evidence = {item["id"]: item for item in result["evidence"]}
+    assert provider.tasks == ["autonomous_summary"]
+    assert [t["tool"] for t in result["tools"]] == ["profile", "retention"]
+    assert evidence["ev_ret_win_0_count"]["value"] == 20
+    assert evidence["ev_ret_win_1_count"]["value"] == 18
+    assert evidence["ev_ret_cohort_0_name"]["value"] == "control"
+    assert evidence["ev_ret_cohort_0_win_1_count"]["value"] == 10
+    assert evidence["ev_ret_cohort_1_win_1_count"]["value"] == 8
+    assert evidence["ev_ret_win_1_best_names"]["value"] == "control"
+    assert "50.00%" in result["reply"]
+    assert "40.00%" in result["reply"]
+    assert "control" in result["reply"]
+    assert "treatment" in result["reply"]
+    assert result["validation_ok"]
+    assert not result["used_fallback"]
+
+
+def test_group_retention_reports_insufficient_groups() -> None:
+    rows = [{"retention_1": i % 2} for i in range(12)]
+    result = run_agent_turn(
+        table_from_mappings(rows, source_name="ungrouped.csv"),
+        "Which group had better retention?",
+    )
+    assert "Not enough distinct groups" in result["reply"]
+    assert "ev_ret_win_0_count" in {e["id"] for e in result["evidence"]}
+
+
+def test_group_retention_followup_preserves_comparison() -> None:
+    result = run_agent_turn(
+        table_from_mappings(_sample_rows(), source_name="players.csv"),
+        "Which group should we choose?",
+        history=[{"role": "user", "content": "Compare retention by group."}],
+    )
+    assert "highest retention" in result["reply"]
+    assert "Descriptive comparison" in result["reply"]

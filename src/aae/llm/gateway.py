@@ -12,6 +12,7 @@ from aae.llm.sanitizer import (
     build_deterministic_retention_summary,
     build_deterministic_summary,
     sanitize_ab_payload,
+    sanitize_agent_evidence_payload,
     sanitize_autonomous_payload,
     sanitize_report_payload,
     sanitize_retention_payload,
@@ -237,5 +238,29 @@ class LLMGateway:
             sanitizer=sanitize_autonomous_payload,
             fallback_builder=build_deterministic_autonomous_summary,
             allow_external=allow_external,
+            timeout_s=timeout_s,
+        )
+
+
+    def generate_agent_summary(
+        self,
+        report: Mapping[str, Any],
+        *,
+        timeout_s: float = 30.0,
+    ) -> SummaryResult:
+        """Interpret an agent question using only its verified evidence registry."""
+        return self._execute_summary(
+            report,
+            task_type="autonomous_summary",
+            prompt=(
+                "Answer the provided question briefly in its language. "
+                "Use only the evidence registry. Cite exact values and cohort "
+                "names using [[ev_id]] placeholders, never calculate new numbers. "
+                "For group comparisons distinguish observed rates from "
+                "statistical significance; if evidence is insufficient, say so."
+            ),
+            sanitizer=sanitize_agent_evidence_payload,
+            fallback_builder=lambda _: "Verified evidence is shown above.",
+            allow_external=False,
             timeout_s=timeout_s,
         )

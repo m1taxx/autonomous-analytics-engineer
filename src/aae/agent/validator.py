@@ -111,10 +111,35 @@ def validate_agent_results(
     if "retention" in executed_tools:
         ret = payload.get("retention_report")
         if ret:
-            bad_rate = any(
-                not _is_valid_prob(w.get("rate"))
-                for w in (ret.get("overall_windows") or [])
-            )
+            windows = [
+                *(ret.get("overall_windows") or []),
+                *(w for c in ret.get("cohorts") or []
+                  for w in c.get("windows") or []),
+            ]
+            bad_rate = any(not _is_valid_prob(w.get("rate")) for w in windows)
+            bad_count = False
+            for window in windows:
+                size, count = window.get("cohort_size"), window.get("retained_count")
+                rate = window.get("rate")
+                if (
+                    isinstance(size, bool) or not isinstance(size, int)
+                    or isinstance(count, bool) or not isinstance(count, int)
+                    or not 0 <= count <= size
+                    or (size == 0 and rate is not None)
+                    or (size > 0 and (
+                        rate is None or not _is_valid_prob(rate)
+                        or not math.isclose(rate, count / size, abs_tol=1e-12)
+                    ))
+                ):
+                    bad_count = True
+                    break
+            if bad_count:
+                checks.append(ValidationCheck(
+                    name="retention_count_consistency",
+                    status="error",
+                    message="Retention count, cohort size and rate are inconsistent.",
+                ))
+                has_error = True
             if bad_rate:
                 checks.append(
                     ValidationCheck(
