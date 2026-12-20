@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronDown, FlaskConical, Settings2, Sparkles } from "lucide-react";
 import { ExportButtons } from "../components/ExportButtons";
 import { PlotlyChart } from "../components/PlotlyChart";
@@ -313,17 +314,29 @@ export function ABTestView({
               </table>
             </div>
           ) : null}
-          <details className="aae-data-panel">
-            <summary className="text-sm font-medium">Interactive charts and SRM diagnostics</summary>
-            <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
-              <PlotlyChart figure={report.charts?.srm} dark={dark} />
-              <PlotlyChart figure={report.charts?.proportions} dark={dark} />
-            </div>
-          </details>
+          <ExperimentDiagnostics charts={report.charts} dark={dark} />
           <p className="break-words text-xs text-[var(--aae-text-muted)]">Data source: {report.source_name}</p>
         </>
       ) : null}
     </div>
+  );
+}
+
+function ExperimentDiagnostics({ charts, dark }: {
+  charts: ABResponse["charts"];
+  dark: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="aae-data-panel" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="text-sm font-medium">Interactive charts and SRM diagnostics</summary>
+      {open && (
+        <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <PlotlyChart figure={charts?.srm} dark={dark} />
+          <PlotlyChart figure={charts?.proportions} dark={dark} />
+        </div>
+      )}
+    </details>
   );
 }
 

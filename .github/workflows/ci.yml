@@ -82,6 +82,9 @@ jobs:
       - name: Vite production build
         run: npm run build
 
+      - name: Startup JavaScript budget
+        run: node scripts/check-bundle.mjs
+
   docker:
     name: Docker (linux/amd64) smoke test
     runs-on: ubuntu-latest

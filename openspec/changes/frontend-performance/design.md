@@ -1,0 +1,3 @@
+# Design
+
+Use an ES dynamic import for the local Plotly package. Existing views and the native A/B disclosure remain; its chart subtree mounts only while open. Each chart effect owns its DOM host so stale async work cannot overwrite a later theme or report. Pending imports are ignored after unmount, pending renders are purged after settling, and ResizeObserver resizes the existing plot only for changed positive widths. Loading and error feedback are localized. Existing palette, data and exports remain unchanged. A Vite manifest allows CI to traverse static imports, reject eager Plotly and enforce 300 KiB uncompressed startup JS. This intentionally shifts rather than removes the Plotly cost.
