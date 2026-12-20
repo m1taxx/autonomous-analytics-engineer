@@ -173,6 +173,7 @@ export interface ChatRequestParams {
   history: Array<{ role: "user" | "assistant"; content: string }>;
   sheet?: string;
   useLlm?: boolean;
+  researchMode?: "fast" | "deep";
 }
 
 export interface ChatStreamHandlers {
@@ -264,6 +265,7 @@ export interface AgentStreamHandlers {
   onChart?: (chart: ChatChartItem) => void;
   onEvidence?: (items: AgentEvidenceRef[]) => void;
   onToken?: (text: string) => void;
+  onReplace?: (payload: { text: string; verified?: boolean }) => void;
   onDone?: (meta: AgentMessageMeta) => void;
 }
 
@@ -278,6 +280,7 @@ export async function streamAgent(
   form.append("history_json", JSON.stringify(params.history.slice(-20)));
   if (params.conversationId) form.append("conversation_id", params.conversationId);
   form.append("use_llm", params.useLlm ? "true" : "false");
+  if (params.researchMode) form.append("research_mode", params.researchMode);
   if (params.sheet?.trim()) form.append("sheet", params.sheet.trim());
   for (const extra of params.extraFiles ?? []) {
     form.append("extra_files", extra);
@@ -337,6 +340,10 @@ export async function streamAgent(
       );
     } else if (eventName === "token") {
       handlers.onToken?.((payload as { text?: string }).text ?? "");
+    } else if (eventName === "replace") {
+      handlers.onReplace?.(payload as { text: string; verified?: boolean });
+    } else if (eventName === "heartbeat") {
+      // Keep-alive event from server during slow local model steps.
     } else if (eventName === "done") {
       finished = true;
       handlers.onDone?.(payload as AgentMessageMeta);
