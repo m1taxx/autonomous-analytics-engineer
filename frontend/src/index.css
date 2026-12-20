@@ -1,38 +1,239 @@
 @import "tailwindcss";
-
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
-    --aae-bg: #f6f7fb;
-    --aae-surface: #ffffff;
-    --aae-surface-muted: #eef1f6;
-    --aae-border: #dce2ec;
-    --aae-text: #0f172a;
-    --aae-text-muted: #475569;
-    --aae-accent: #0f766e;
-    --aae-accent-hover: #0d9488;
+    --aae-bg: #f5f1f0;
+    --aae-surface: #fffdfc;
+    --aae-surface-muted: #ede7e9;
+    --aae-border: #d9cfd3;
+    --aae-text: #2b2328;
+    --aae-text-muted: #62565e;
+    --aae-accent: #7552a8;
+    --aae-accent-hover: #62418e;
+    --aae-control: #7552a8;
+    --aae-treatment: #76686b;
+    color-scheme: light;
   }
-
   .dark {
-    --aae-bg: #0b1120;
-    --aae-surface: #111827;
-    --aae-surface-muted: #1e293b;
-    --aae-border: #283548;
-    --aae-text: #f1f5f9;
-    --aae-text-muted: #94a3b8;
-    --aae-accent: #2dd4bf;
-    --aae-accent-hover: #14b8a6;
+    --aae-bg: #171415;
+    --aae-surface: #221e20;
+    --aae-surface-muted: #2c272b;
+    --aae-border: #443a40;
+    --aae-text: #f5eeeb;
+    --aae-text-muted: #c1b4bb;
+    --aae-accent: #c9adee;
+    --aae-accent-hover: #dfc9fa;
+    --aae-control: #c9adee;
+    --aae-treatment: #928784;
+    color-scheme: dark;
   }
-
-  html,
-  body,
-  #root {
+  html, body, #root {
     min-height: 100%;
     background-color: var(--aae-bg);
     color: var(--aae-text);
-    font-family:
-      Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-      Roboto, sans-serif;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }
+  button, summary { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--aae-accent); outline-offset: 3px; }
+  input, select, textarea { min-width: 0; }
+}
+
+.aae-shell { background: var(--aae-bg); }
+.dark .aae-shell {
+  background: radial-gradient(ellipse at 13% 0%, #362831 0, transparent 32%), var(--aae-bg);
+}
+.aae-sidebar > div { position: sticky; top: 0; height: 100vh; height: 100dvh; }
+.aae-sidebar { background: color-mix(in srgb, var(--aae-bg) 90%, transparent); }
+.aae-brand { display: flex; align-items: center; gap: 12px; }
+.aae-wordmark { font-family: Georgia, serif; font-size: 35px; font-style: italic; line-height: 1; letter-spacing: -2px; }
+.aae-brand-name { border-left: 1px solid var(--aae-border); padding-left: 10px; font-size: 9px; line-height: 1.45; text-transform: uppercase; letter-spacing: .09em; }
+.aae-page-title { font-family: Georgia, "Times New Roman", serif; font-weight: 400; font-size: clamp(1.9rem, 3.3vw, 3.2rem); line-height: 1.1; letter-spacing: -.025em; }
+.aae-nav-item { border: 0; border-radius: 14px; position: relative; isolation: isolate; transition: background-color 180ms ease, box-shadow 180ms ease, color 180ms ease; }
+.aae-glass.aae-dataset-empty, .aae-photo {
+  position: relative;
+  background-image: linear-gradient(90deg, var(--aae-surface) 28%, color-mix(in srgb, var(--aae-surface) 75%, transparent) 67%, transparent), url("./assets/optical-glass.webp");
+  background-size: cover, cover;
+  background-position: center, right center;
+}
+.aae-dataset-empty { padding-block: 22px; }
+.aae-experiment-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+@media (min-width: 1150px) { .aae-experiment-grid { grid-template-columns: minmax(0, 2.1fr) minmax(0, 1fr); align-items: start; } }
+.aae-data-panel { background: var(--aae-surface); border: 0; border-radius: 16px; padding: clamp(14px, 2vw, 24px); }
+.aae-bars { display: grid; gap: 18px; }
+.aae-bar-track { height: 20px; border-radius: 4px; background: var(--aae-surface-muted); overflow: hidden; }
+.aae-bar-fill { height: 100%; border-radius: 4px; }
+.aae-bar-control { background: var(--aae-control); }
+.aae-bar-treatment { background: var(--aae-treatment); }
+.aae-config > summary { list-style: none; }
+.aae-config > summary::-webkit-details-marker { display: none; }
+.aae-config[open] > summary { border-bottom: 1px solid var(--aae-border); }
+.aae-config[open] .aae-photo { background-image: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+
+/* Liquid optical material. Only the chrome is refractive; data remains opaque. */
+.aae-optics-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+.aae-shell {
+  --glass-tint: rgb(250 247 245 / .72);
+  --glass-shine: rgb(255 255 255 / .75);
+  --glass-refraction-opacity: .15;
+  --glass-bevel: rgb(255 255 255 / .40);
+  --glass-shadow: rgb(43 32 39 / .10);
+  position: relative;
+  isolation: isolate;
+}
+.dark .aae-shell {
+  --glass-tint: rgb(112 105 110 / .29);
+  --glass-shine: rgb(255 248 242 / .30);
+  --glass-refraction-opacity: .18;
+  --glass-bevel: rgb(255 250 246 / .27);
+  --glass-shadow: rgb(0 0 0 / .25);
+}
+.aae-shell::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto auto;
+  width: min(1672px, 100vw);
+  aspect-ratio: 1672 / 941;
+  z-index: -1;
+  pointer-events: none;
+  background: url("./assets/optical-glass.webp") right top / 100% 100% no-repeat;
+  mask-image: linear-gradient(to right, transparent, #000 38%), linear-gradient(to bottom, #000 32%, transparent);
+  mask-composite: intersect;
+  opacity: .09;
+}
+.dark .aae-shell::before { opacity: .16; }
+.aae-glass, .aae-nav-item:is(.aae-nav-active, :hover), .aae-glass-action {
+  --glass-x: 22%;
+  --glass-y: 0%;
+  position: relative;
+  isolation: isolate;
+  border-radius: 14px;
+  border: 0;
+  background: var(--aae-surface);
+  box-shadow: inset 0 5px 13px -8px var(--glass-bevel), inset 0 -5px 14px -10px var(--glass-bevel), 0 7px 20px var(--glass-shadow);
+  transition: box-shadow 220ms ease, background-color 220ms ease, translate 180ms ease;
+}
+.dark .aae-glass, .dark .aae-nav-item:is(.aae-nav-active, :hover) {
+  background: var(--aae-surface);
+  box-shadow: inset 0 7px 15px -10px var(--glass-bevel), inset 0 -6px 14px -10px var(--glass-bevel), 0 7px 20px var(--glass-shadow);
+}
+/* Fixed image coordinates mirror the ambient optical photograph on the shell.
+   Unlike a gradient, this layer actually displaces the image pixels. It also
+   provides a visible refraction fallback if backdrop SVG filters are unsupported. */
+.aae-glass::before, .aae-nav-item:is(.aae-nav-active, :hover)::before, .aae-glass-action::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: url("./assets/optical-glass.webp") right top / min(1672px, 100vw) auto fixed no-repeat;
+  filter: url("#aae-liquid-refraction") blur(6px);
+  opacity: var(--glass-refraction-opacity);
+  clip-path: inset(0 round 14px);
+}
+.aae-glass::after, .aae-nav-item:is(.aae-nav-active, :hover)::after, .aae-glass-action::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(ellipse 145px 75px at var(--glass-x) var(--glass-y), var(--glass-shine), transparent 90%), radial-gradient(ellipse 92% 85% at 24% -30%, var(--glass-bevel), transparent 85%);
+  opacity: .26;
+  transition: opacity 180ms ease;
+}
+.aae-glass[data-glass-tracking]::after, .aae-nav-item:is(.aae-nav-active, :hover)[data-glass-tracking]::after, .aae-glass-action[data-glass-tracking]::after { opacity: .62; }
+@supports (backdrop-filter: blur(10px)) {
+  .aae-glass, .aae-nav-item:is(.aae-nav-active, :hover), .dark .aae-glass, .dark .aae-nav-item:is(.aae-nav-active, :hover) {
+    background: var(--glass-tint);
+    backdrop-filter: blur(23px) saturate(115%);
+  }
+}
+@supports (backdrop-filter: url("#aae-liquid-refraction")) {
+  .aae-glass, .aae-nav-item:is(.aae-nav-active, :hover), .dark .aae-glass, .dark .aae-nav-item:is(.aae-nav-active, :hover) {
+    backdrop-filter: blur(20px) saturate(115%) url("#aae-liquid-refraction");
+  }
+}
+.aae-glass-action, .dark .aae-glass-action {
+  --glass-refraction-opacity: .10;
+  background: color-mix(in srgb, var(--aae-accent) 93%, transparent);
+  box-shadow: inset 0 6px 16px -9px rgb(255 255 255 / .65), inset 0 -6px 12px -10px rgb(88 47 131 / .24), 0 4px 14px rgb(0 0 0 / .16);
+  border-radius: 14px;
+  color: #fff;
+}
+.dark .aae-glass-action { color: #211723; }
+.aae-glass-action:not(:disabled):hover { background: var(--aae-accent-hover); }
+.aae-glass.aae-dataset-empty {
+  background: linear-gradient(90deg, var(--aae-surface) 15%, color-mix(in srgb, var(--aae-surface) 74%, transparent) 65%, transparent), url("./assets/optical-glass.webp") right center / cover;
+}
+.aae-config[open] { background: var(--aae-surface); }
+.aae-config[open]::before, .aae-config[open]::after { opacity: 0; }
+.aae-config > summary svg:last-child { transition: transform 220ms ease; }
+.aae-config[open] > summary svg:last-child { transform: rotate(180deg); }
+.aae-main > :not(.aae-dataset) { animation: aae-view-in 300ms cubic-bezier(.2,.75,.2,1) both; }
+.aae-config[open] > :not(summary) { animation: aae-view-in 230ms ease-out both; }
+.aae-bar-fill { transform-origin: left center; animation: aae-bar-reveal 650ms cubic-bezier(.18,.8,.2,1) both; transition: width 300ms ease; }
+.aae-mobile-menu { animation: aae-fade-in 180ms ease-out both; }
+.aae-mobile-drawer { animation: aae-drawer-in 250ms cubic-bezier(.2,.8,.2,1) both; }
+@media (hover: hover) and (pointer: fine) {
+  button.aae-glass:not(:disabled):hover, button.aae-glass-action:not(:disabled):hover, label.aae-glass:hover {
+    translate: 0 -1px;
+    box-shadow: inset 0 7px 20px -10px var(--glass-bevel), 0 9px 22px var(--glass-shadow);
+  }
+  button.aae-glass:not(:disabled):active, button.aae-glass-action:not(:disabled):active { translate: 0 1px; }
+}
+@keyframes aae-view-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes aae-bar-reveal { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes aae-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes aae-drawer-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .aae-main > :not(.aae-dataset), .aae-config[open] > :not(summary), .aae-bar-fill,
+  .aae-mobile-menu, .aae-mobile-drawer { animation: none !important; }
+  .aae-glass, .aae-nav-item, .aae-glass-action, .aae-glass::after, .aae-glass-action::after { transition: none !important; translate: none !important; }
+}
+
+/* Frosted glass uses a diffuse neutral bevel, not a painted outline. */
+button.aae-glass, label.aae-glass, .aae-glass-action { border-radius: 12px; min-height: 36px; }
+.aae-glass:focus-visible, .aae-glass-action:focus-visible, .aae-nav-item:focus-visible {
+  outline: 2px solid var(--aae-text-muted);
+  outline-offset: 3px;
+}
+.aae-drop-target { border: 0; transition: background-color 180ms ease; }
+.aae-drop-target:hover, .aae-drop-target[data-dragging="true"] {
+  background: color-mix(in srgb, var(--aae-surface-muted) 65%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .aae-drop-target { transition: none; }
+}
+
+/* Navigation uses the same 14px optical shape in every state. The inactive
+   hover borrows the selected material, but with a dimmer light intensity. */
+.aae-nav-item:is(.aae-nav-active, :hover) {
+  color: var(--aae-text);
+  translate: none;
+}
+.aae-nav-item:not(.aae-nav-active):hover {
+  --glass-refraction-opacity: .10;
+  --glass-shine: rgb(255 248 242 / .13);
+  --glass-bevel: rgb(255 250 246 / .14);
+  --glass-shadow: rgb(0 0 0 / .13);
+  background: color-mix(in srgb, var(--aae-surface) 65%, transparent);
+}
+.dark .aae-nav-item:not(.aae-nav-active):hover {
+  --glass-tint: rgb(112 105 110 / .18);
+}
+:root:not(.dark) .aae-nav-item:not(.aae-nav-active):hover {
+  --glass-tint: rgb(250 247 245 / .44);
+}
+@supports (backdrop-filter: blur(10px)) {
+  .aae-nav-item:not(.aae-nav-active):hover { background: var(--glass-tint); }
+}
+.aae-nav-item:not(.aae-nav-active):hover::after,
+.aae-nav-item:not(.aae-nav-active):hover[data-glass-tracking]::after {
+  opacity: .39;
 }

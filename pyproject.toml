@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "autonomous-analytics-engineer"
-version = "0.2.0b0"
+version = "0.3.0b0"
 description = "Open-source AI-powered analytics and data engineering platform with deterministic execution."
 readme = "README.md"
 requires-python = ">=3.12"

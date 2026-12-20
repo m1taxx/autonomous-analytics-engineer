@@ -163,7 +163,7 @@ export function SqlEditorView() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Read-Only SQL Editor</h2>
+          <h2 className="aae-page-title">Read-Only SQL Editor</h2>
           <p className="text-sm text-[var(--aae-text-muted)]">
             Execute SELECT queries strictly against server-allowlisted SQLite aliases
           </p>
@@ -180,7 +180,7 @@ export function SqlEditorView() {
             type="button"
             disabled={!selectedAlias || !query.trim() || loadingQuery}
             onClick={() => void handleRun()}
-            className="inline-flex items-center gap-2 rounded-lg bg-[var(--aae-accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--aae-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
+            className="aae-glass-action inline-flex items-center gap-2 rounded-lg bg-[var(--aae-accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--aae-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
           >
             <Play className="h-4 w-4" />
             Run Query
@@ -206,7 +206,7 @@ export function SqlEditorView() {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 rounded-xl bg-[var(--aae-surface)] p-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-xs text-[var(--aae-text-muted)]">
           Database alias
           <select
@@ -245,7 +245,7 @@ export function SqlEditorView() {
         </label>
       </div>
 
-      <div className="rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4">
+      <div className="rounded-xl bg-[var(--aae-surface)] p-4">
         <span className="text-xs font-medium uppercase tracking-wide text-[var(--aae-text-muted)]">
           SQL Query
         </span>
@@ -284,7 +284,7 @@ export function SqlEditorView() {
             />
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)]">
+          <div className="overflow-x-auto rounded-xl bg-[var(--aae-surface)]">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[var(--aae-border)] bg-[var(--aae-surface-muted)] text-xs uppercase text-[var(--aae-text-muted)]">
                 <tr>
@@ -316,3 +316,4 @@ export function SqlEditorView() {
     </div>
   );
 }
+

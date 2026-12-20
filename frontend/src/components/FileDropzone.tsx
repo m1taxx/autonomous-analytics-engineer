@@ -26,14 +26,17 @@ export function FileDropzone({
   };
 
   return (
-    <div className="rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4">
+    <div className={`aae-glass aae-dataset rounded-xl p-3 ${file ? "" : "aae-dataset-empty"}`}>
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div
           role="button"
           tabIndex={0}
           onClick={() => inputRef.current?.click()}
           onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") inputRef.current?.click();
+            if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              inputRef.current?.click();
+            }
           }}
           onDragOver={(e) => {
             e.preventDefault();
@@ -45,18 +48,20 @@ export function FileDropzone({
             setDragging(false);
             acceptFile(e.dataTransfer.files[0]);
           }}
-          className={`flex flex-1 cursor-pointer items-center gap-3 rounded-lg border-2 border-dashed px-4 py-3 transition ${
-            dragging
-              ? "border-[var(--aae-accent)] bg-[var(--aae-surface-muted)]"
-              : "border-[var(--aae-border)] hover:border-[var(--aae-accent)]"
-          }`}
+          aria-label={file ? "Replace dataset" : "Upload dataset"}
+          data-dragging={dragging}
+          className="aae-drop-target flex flex-1 cursor-pointer items-center gap-3 rounded-xl px-4 py-3"
         >
           <input
             ref={inputRef}
             type="file"
             accept=".csv,.xlsx"
             className="hidden"
-            onChange={(e) => acceptFile(e.target.files?.[0])}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              acceptFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
           />
           {file ? (
             <>
@@ -87,7 +92,7 @@ export function FileDropzone({
                   Drop a CSV or Excel (.xlsx) file here, or click to browse
                 </p>
                 <p className="text-xs text-[var(--aae-text-muted)]">
-                  Processed locally by FastAPI — nothing leaves your machine
+                  CSV and XLSX · processed by your configured AAE server
                 </p>
               </div>
             </>
@@ -108,3 +113,4 @@ export function FileDropzone({
     </div>
   );
 }
+

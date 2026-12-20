@@ -9,7 +9,7 @@ export function SummaryPanel({ summary }: SummaryPanelProps) {
   if (!summary) return null;
 
   return (
-    <div className="rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4">
+    <div className="rounded-xl bg-[var(--aae-surface)] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-semibold">
           <Sparkles className="h-4 w-4 text-[var(--aae-accent)]" />
@@ -43,3 +43,4 @@ export function SummaryPanel({ summary }: SummaryPanelProps) {
     </div>
   );
 }
+

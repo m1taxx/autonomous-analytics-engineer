@@ -40,7 +40,7 @@ export function ValidateView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Schema Validation</h2>
+          <h2 className="aae-page-title">Schema Validation</h2>
           <p className="text-sm text-[var(--aae-text-muted)]">
             Validate column types, nullability, bounds, allowed values, and uniqueness
           </p>
@@ -57,7 +57,7 @@ export function ValidateView({
             type="button"
             disabled={!file || loading || !schemaJson.trim()}
             onClick={onRun}
-            className="inline-flex items-center gap-2 rounded-lg bg-[var(--aae-accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--aae-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
+            className="aae-glass-action inline-flex items-center gap-2 rounded-lg bg-[var(--aae-accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--aae-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
           >
             <ShieldCheck className="h-4 w-4" />
             Validate Schema
@@ -65,7 +65,7 @@ export function ValidateView({
         </div>
       </div>
 
-      <label className="block rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4">
+      <label className="block rounded-xl bg-[var(--aae-surface)] p-4">
         <span className="text-xs font-medium uppercase tracking-wide text-[var(--aae-text-muted)]">
           JSON Schema Contract
         </span>
@@ -99,7 +99,7 @@ export function ValidateView({
           </div>
 
           {report.violations.length > 0 ? (
-            <div className="overflow-x-auto rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)]">
+            <div className="overflow-x-auto rounded-xl bg-[var(--aae-surface)]">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-[var(--aae-border)] bg-[var(--aae-surface-muted)] text-xs uppercase text-[var(--aae-text-muted)]">
                   <tr>
@@ -135,3 +135,4 @@ export function ValidateView({
     </div>
   );
 }
+

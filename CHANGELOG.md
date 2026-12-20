@@ -2,6 +2,23 @@
 
 All notable changes to Autonomous Analytics Engineer (AAE) are documented in this file.
 
+## [v0.3.0-beta] - 2026-12-20
+
+### Added
+- Graphite Liquid Glass dashboard with locally bundled optical-glass photo, light and dark themes, responsive navigation and offline optical refraction with a translucent fallback.
+- Evidence-first A/B results: visible SRM warning, proportional comparison, allocation, significance table and collapsible configuration and interactive diagnostics.
+- Pointer-responsive highlights and short transitions, with reduced-motion support.
+- Frontend regression coverage and desktop/mobile demonstration screenshots in README.
+
+### Changed
+- Removed painted purple hover outlines; navigation hover and selection share the same corner radius and differ in lighting.
+- Aligned Python/API version to `0.3.0b0` and frontend to `0.3.0-beta`; no analytics calculation or API contract changes apart from version metadata.
+- Archived the UI redesign OpenSpec change.
+
+### Known Limitations
+- Optical refraction appearance varies by browser; mobile and reduced-motion visual QA used Chromium, while desktop Zen was reviewed by the maintainer.
+- Existing local-deployment, SQL, MCP, LLM and Apple Silicon runtime limitations remain.
+
 ## [v0.2.0-beta] - 2026-12-20
 
 ### Added
