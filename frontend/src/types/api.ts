@@ -326,6 +326,7 @@ export interface AgentChatMessage extends Omit<ChatMessage, "meta"> {
   plan?: AgentPlanEvent;
   phases?: AgentPhaseEvent[];
   interrupted?: boolean;
+  errorMessage?: string;
   validation?: AgentValidationCheck[];
   evidence?: AgentEvidenceRef[];
   meta?: AgentMessageMeta;

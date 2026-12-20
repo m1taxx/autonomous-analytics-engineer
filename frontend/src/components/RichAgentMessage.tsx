@@ -158,6 +158,7 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
   const rich = done && !failed;
   const hasRetention = rich && comparison.groups.length >= 2 && comparison.windows.length > 0 && comparison.winners.some((names) => names.length > 0);
   const onlyRetention = hasRetention && (message.tools ?? []).every((t) => ["profile", "retention", "chart", "charts"].includes(t.tool));
+  const recommendation = message.content.split("\n").find((line) => /^(\*\*Recommendation:\*\*|\*\*Рекомендация:\*\*)/.test(line));
   const exportText = () => message.content + (evidence.length ? "\n\n## Evidence\n" + evidence.map((ref) => "- " + ref.label + ": " + ref.display).join("\n") : "");
   const download = () => {
     const url = URL.createObjectURL(new Blob([exportText()], { type: "text/markdown;charset=utf-8" }));
@@ -184,6 +185,7 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
     </div>}
     {hasRetention && <RetentionReport comparison={comparison}/>}
     {rich && <AbReport evidence={evidence}/>}
+    {onlyRetention && recommendation && <MessageText content={recommendation}/>}
     {message.content && (onlyRetention ? <details className="aae-rich-details"><summary>Full analytical response <ChevronDown size={14}/></summary><MessageText content={message.content}/></details>
       : <MessageText content={message.content}/>)}
     {rich && (message.charts ?? []).map((chart) => <details key={chart.id} className="aae-rich-details" open={!hasRetention}>
@@ -197,12 +199,12 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
     </details>}
     <footer className="aae-rich-footer">
       <AgentProgress message={message} active={active}/>
-      {done && <div className="aae-rich-actions">
-        <button type="button" title="Copy response" aria-label="Copy response" onClick={async () => {
+      {!active && (done || (message.interrupted && onRetry)) && <div className="aae-rich-actions">
+        {done && <><button type="button" title="Copy response" aria-label="Copy response" onClick={async () => {
           try { await navigator.clipboard.writeText(exportText()); setCopyStatus("Copied"); }
           catch { setCopyStatus("Copy unavailable"); }
         }}><Copy size={16}/></button>
-        <button type="button" title="Export Markdown" aria-label="Export Markdown" onClick={download}><Download size={16}/></button>
+        <button type="button" title="Export Markdown" aria-label="Export Markdown" onClick={download}><Download size={16}/></button></>}
         {onRetry && <button type="button" title="Repeat question using the currently selected dataset" onClick={onRetry}>Retry</button>}
         <span role="status">{copyStatus}</span>
       </div>}

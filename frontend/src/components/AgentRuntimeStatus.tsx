@@ -50,7 +50,9 @@ export function AgentProgress({ message, active }: { message: AgentChatMessage; 
     </p>;
   }
   if (message.interrupted || !message.meta) {
-    return <p className="text-xs text-[var(--aae-text-muted)]">Response interrupted</p>;
+    return <p className="text-xs text-[var(--aae-text-muted)]" role={message.errorMessage ? "alert" : undefined}>
+      {message.errorMessage || "Response interrupted"}
+    </p>;
   }
   return (
     <div className="space-y-1 text-xs text-[var(--aae-text-muted)]">

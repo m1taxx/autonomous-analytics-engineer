@@ -287,3 +287,13 @@ to avoid contradictory model rankings and unnecessary inference. Other AI interp
 is distinguished from validated calculations: numeric checks do not establish semantic
 correctness. Malformed evidence references are rejected. Existing chat records remain
 readable; raw model text is disclosed separately rather than labeled as verified.
+
+### Conversational follow-ups and tool reliability
+
+Short retention-choice and significance follow-ups use preceding user turns to
+preserve group context. A significance request runs the A/B tool rather than asking
+a model to infer significance from observed proportions. Workspace tools consume
+positional AnalyticsTable rows; a failed tool is reported as incomplete validation
+instead of interrupting the stream. Unexpected stream errors have a generic error
+event; detailed tracebacks remain in server logs. Interrupted replies show a retry
+control for the latest question and are excluded from subsequent assistant history.

@@ -338,3 +338,82 @@ def test_malformed_evidence_reference_is_rejected(raw: str) -> None:
     store.add("ev_ret_win_0_rate", "D1 rate", 0.5, "retention", percent=True)
     _, unresolved = resolve_evidence_refs(raw, store)
     assert "malformed evidence reference" in unresolved
+
+
+def test_group_aggregation_llm_plan_returns_evidence() -> None:
+    provider = _MockLocalProvider({
+        "agent_planner": (
+            '[{"tool":"group_agg","params":{"group_by":"version",'
+            '"metric":"retention_7","agg":"mean"}}]'
+        ),
+        "autonomous_summary": "Dataset has 40 rows.",
+    })
+    result = run_agent_turn(
+        table_from_mappings(_sample_rows(), source_name="players.csv"),
+        "Aggregate the metric by category",
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+    assert result["workspace_results"]["group_agg"]["groups"][0]["value"] == 0.5
+    assert any(e["id"] == "ev_group_0_value" for e in result["evidence"])
+    assert result["validation_ok"]
+    assert "0.500000" in result["reply"]
+
+
+def test_short_russian_followups_keep_group_context() -> None:
+    provider = _MockLocalProvider({})
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    history = [{"role": "user", "content": "Какая группа показала лучший retention?"}]
+    for question in ("Что посоветуешь выбрать?", "И что лучше выбрать?"):
+        result = run_agent_turn(
+            table, question, history=history, use_llm=True,
+            llm_provider_factory=lambda: provider,
+        )
+        assert result["validation_ok"]
+        assert [t["tool"] for t in result["tools"]] == ["profile", "retention"]
+        assert "Рекомендация" in result["reply"]
+        assert "control" in result["reply"]
+        history.extend([
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": result["reply"]},
+        ])
+    result = run_agent_turn(
+        table, "Статистически значима ли эта разница?", history=history,
+        use_llm=True, llm_provider_factory=lambda: provider,
+    )
+    assert [t["tool"] for t in result["tools"]] == ["profile", "retention", "ab"]
+    assert provider.tasks == []
+
+
+def test_failed_tool_does_not_break_sse(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aae.agent import graph
+
+    def broken(*args, **kwargs):
+        raise AttributeError("private path must not be exposed")
+
+    monkeypatch.setitem(graph.TOOL_HANDLERS, "retention", broken)
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    events = "".join(graph.stream_agent_live(
+        table, "Which group had the best retention?"
+    ))
+    assert 'event: done' in events
+    assert '"validation_ok": false' in events
+    assert '"status": "error"' in events
+    assert "private path" not in events
+
+
+def test_unexpected_stream_failure_has_structured_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aae.agent import graph
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("private internal error")
+
+    monkeypatch.setattr(graph, "_stream_agent_live", broken)
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    events = "".join(graph.stream_agent_live(table, "Overview"))
+    assert "event: error" in events
+    assert "agent_stream_failed" in events
+    assert "private internal error" not in events
+    assert "event: done" not in events

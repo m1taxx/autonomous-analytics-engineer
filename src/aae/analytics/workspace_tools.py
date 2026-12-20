@@ -4,9 +4,19 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from aae.analytics import AnalyticsTable
+
+
+def _iter_rows(table: AnalyticsTable) -> Iterator[tuple[Any, ...]]:
+    """Normalize legacy mapping rows without copying tuple-backed tables."""
+    for row in table.rows:
+        if isinstance(row, Mapping):
+            yield tuple(row.get(column) for column in table.columns)
+        else:
+            yield row
 
 
 def _to_float(value: Any) -> float | None:
@@ -31,12 +41,16 @@ def filter_rows(
     if column not in table.columns:
         raise ValueError(f"Column '{column}' not found in dataset.")
 
+    if op not in {"eq", "ne", "contains", "gt", "gte", "lt", "lte"}:
+        raise ValueError(f"Unsupported filter operator '{op}'.")
+    index = table.columns.index(column)
     safe_limit = max(1, min(int(limit), 500))
+    total_matched = 0
     matched: list[dict[str, Any]] = []
     num_target = _to_float(value)
 
-    for row in table.rows:
-        cell = row.get(column)
+    for row in _iter_rows(table):
+        cell = row[index]
         keep = False
         if op == "eq":
             keep = str(cell) == str(value) or (
@@ -63,15 +77,17 @@ def filter_rows(
         else:
             raise ValueError(f"Unsupported filter operator '{op}'.")
         if keep:
-            matched.append(dict(row))
+            total_matched += 1
+            if len(matched) < safe_limit:
+                matched.append(dict(zip(table.columns, row, strict=True)))
 
     return {
         "column": column,
         "op": op,
         "value": value,
-        "total_matched": len(matched),
-        "rows": matched[:safe_limit],
-        "truncated": len(matched) > safe_limit,
+        "total_matched": total_matched,
+        "rows": matched,
+        "truncated": total_matched > safe_limit,
     }
 
 
@@ -89,12 +105,17 @@ def group_aggregate(
     if metric not in table.columns:
         raise ValueError(f"Metric column '{metric}' not found.")
 
+    if agg not in {"count", "sum", "mean", "median", "min", "max"}:
+        raise ValueError(f"Unsupported aggregation '{agg}'.")
+    group_index = table.columns.index(group_by)
+    metric_index = table.columns.index(metric)
     buckets: dict[str, list[float]] = {}
     counts: dict[str, int] = {}
-    for row in table.rows:
-        key = "(null)" if row.get(group_by) is None else str(row.get(group_by))
+    for row in _iter_rows(table):
+        raw_key = row[group_index]
+        key = "(null)" if raw_key is None else str(raw_key)
         counts[key] = counts.get(key, 0) + 1
-        num = _to_float(row.get(metric))
+        num = _to_float(row[metric_index])
         if num is not None:
             buckets.setdefault(key, []).append(num)
 
@@ -148,7 +169,8 @@ def compute_distribution(
     if column not in table.columns:
         raise ValueError(f"Column '{column}' not found.")
 
-    values = [v for r in table.rows if (v := _to_float(r.get(column))) is not None]
+    index = table.columns.index(column)
+    values = [v for r in _iter_rows(table) if (v := _to_float(r[index])) is not None]
     if not values:
         raise ValueError(f"Column '{column}' has no numeric values.")
 
@@ -205,13 +227,16 @@ def compute_correlation_matrix(
     numeric_columns: tuple[str, ...] | list[str] | None = None,
 ) -> dict[str, Any]:
     """Compute a symmetric pairwise Pearson correlation matrix."""
+    indexes = {column: i for i, column in enumerate(table.columns)}
     cols = (
-        [c for c in numeric_columns if c in table.columns]
+        [c for c in numeric_columns if c in indexes]
         if numeric_columns
         else [
             c
             for c in table.columns
-            if sum(1 for r in table.rows if _to_float(r.get(c)) is not None) >= 2
+            if sum(
+                1 for r in _iter_rows(table) if _to_float(r[indexes[c]]) is not None
+            ) >= 2
         ]
     )
     matrix: dict[str, dict[str, float | None]] = {}
@@ -223,9 +248,9 @@ def compute_correlation_matrix(
                 continue
             xs: list[float] = []
             ys: list[float] = []
-            for row in table.rows:
-                vx = _to_float(row.get(col_a))
-                vy = _to_float(row.get(col_b))
+            for row in _iter_rows(table):
+                vx = _to_float(row[indexes[col_a]])
+                vy = _to_float(row[indexes[col_b]])
                 if vx is not None and vy is not None:
                     xs.append(vx)
                     ys.append(vy)
@@ -244,12 +269,14 @@ def compare_segments(
     if segment_column not in table.columns or metric_column not in table.columns:
         raise ValueError("Segment or metric column not found in dataset.")
 
+    segment_index = table.columns.index(segment_column)
+    metric_index = table.columns.index(metric_column)
     all_vals: list[float] = []
     buckets: dict[str, list[float]] = {}
-    for row in table.rows:
-        raw_seg = row.get(segment_column)
+    for row in _iter_rows(table):
+        raw_seg = row[segment_index]
         seg = "(null)" if raw_seg is None else str(raw_seg)
-        val = _to_float(row.get(metric_column))
+        val = _to_float(row[metric_index])
         if val is not None:
             all_vals.append(val)
             buckets.setdefault(seg, []).append(val)
@@ -297,11 +324,13 @@ def simple_linear_regression(
     if x_column not in table.columns or y_column not in table.columns:
         raise ValueError("x_column or y_column not found in dataset.")
 
+    x_index = table.columns.index(x_column)
+    y_index = table.columns.index(y_column)
     xs: list[float] = []
     ys: list[float] = []
-    for row in table.rows:
-        vx = _to_float(row.get(x_column))
-        vy = _to_float(row.get(y_column))
+    for row in _iter_rows(table):
+        vx = _to_float(row[x_index])
+        vy = _to_float(row[y_index])
         if vx is not None and vy is not None:
             xs.append(vx)
             ys.append(vy)
@@ -346,10 +375,12 @@ def analyze_time_series(
     if time_column not in table.columns or metric_column not in table.columns:
         raise ValueError("time_column or metric_column not found in dataset.")
 
+    time_index = table.columns.index(time_column)
+    metric_index = table.columns.index(metric_column)
     buckets: dict[str, list[float]] = {}
-    for row in table.rows:
-        t = row.get(time_column)
-        val = _to_float(row.get(metric_column))
+    for row in _iter_rows(table):
+        t = row[time_index]
+        val = _to_float(row[metric_index])
         if t is not None and val is not None:
             buckets.setdefault(str(t), []).append(val)
 
