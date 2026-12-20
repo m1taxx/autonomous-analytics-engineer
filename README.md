@@ -231,7 +231,7 @@ docker compose exec api python -c "import urllib.request; print(urllib.request.u
 For slower CPU inference, the web agent defaults to 120 seconds per LLM call and
 a 300-second total scheduling budget. Configure `AAE_LLM_TIMEOUT_S` (1–600)
 and `AAE_AGENT_TIMEOUT_S` (1–900) on the server or in the Compose environment.
-The remaining budget caps interpretation requests; provider failures bypass
+Clear retention-by-group questions use deterministic planning, report observed\ncohort rates and ties, and do not infer statistical significance. The local\ninterpreter receives a compact evidence registry with verified counts and\nanonymized cohort-name references, not raw cohort identifiers.\nThe remaining budget caps interpretation requests; provider failures bypass
 further LLM attempts. In-flight native tools and model work may not stop
 immediately when a browser disconnects. The chat shows stages, elapsed time,
 fallback reasons and a Stop control. `GET /api/v1/llm/status` checks the
