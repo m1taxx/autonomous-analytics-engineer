@@ -2,6 +2,26 @@
 
 All notable changes to Autonomous Analytics Engineer (AAE) are documented in this file.
 
+## [v0.4.0-beta]
+
+*Unreleased — version metadata and release tag are unchanged until publication.*
+
+### Added
+- **PR #15 — Browser E2E:** Playwright regression coverage for dashboard workflows and UI behavior in CI.
+- **PR #16 — Benchmarks:** deterministic 100k/1M-row synthetic datasets, wall-clock timings and peak Python allocation measurements in [BENCHMARKS.md](BENCHMARKS.md).
+- **PR #17 — MCP limits:** configurable compact JSON payload cap (1 MiB), loaded analytics-table row cap (200,000), and SQL text limit (20,000 characters); binary values are encoded as hex.
+- **PR #18 — Markdown reports:** quality issues, continuous A/B tests, per-cohort retention, generated AI Insights and fallback provenance; Copy Markdown with success/error feedback.
+
+### Changed
+- **PR #14 — Frontend performance:** defer the Plotly bundle until interactive charts are needed, with a build-time initial-bundle budget.
+- **PR #18 — Markdown integrity:** escape pipes, line breaks and HTML in report text, including SQL cells; preserve unavailable statistics and mark truncated SQL results.
+- No analytical calculation or API contract changes in the Markdown export feature.
+
+### Known Limitations
+- Clipboard access depends on browser permissions and a secure context; downloading remains available.
+- Benchmark allocation peaks measure Python allocations, not total process RSS.
+- MCP payload and table row caps apply after serialization/loading, respectively; profiling is not subject to the analytics-table row limit.
+
 ## [v0.3.0-beta] - 2026-12-20
 
 ### Added
