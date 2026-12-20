@@ -740,11 +740,14 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
     # Numeric membership alone cannot verify the direction of a comparison.
     group_comparison = bool(payload.get("compare_retention_groups"))
     grounded_experiment = "ab" in executed_tools
-    if grounded_experiment and not group_comparison:
+    if grounded_experiment and not group_comparison and not state.get("plan_error"):
         fallback_reason = "Experiment interpretation calculated from tool evidence."
-    if group_comparison:
+    if group_comparison and not state.get("plan_error"):
         fallback_reason = "Group comparison calculated directly from tool evidence."
-    if state.get("use_llm") and remaining <= 0 and not group_comparison:
+    if (
+        state.get("use_llm") and remaining <= 0 and not group_comparison
+        and not state.get("plan_error")
+    ):
         fallback_reason = "Agent time budget exhausted before interpretation."
     if (
         state.get("use_llm")
