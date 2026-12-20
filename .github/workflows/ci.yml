@@ -85,6 +85,12 @@ jobs:
       - name: Startup JavaScript budget
         run: node scripts/check-bundle.mjs
 
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright E2E tests
+        run: npm run test:e2e
+
   docker:
     name: Docker (linux/amd64) smoke test
     runs-on: ubuntu-latest
