@@ -16,7 +16,7 @@ export function KpiCard({ label, value, hint, tone = "default" }: KpiCardProps) 
           : "text-[var(--aae-text)]";
 
   return (
-    <div className="rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4">
+    <div className="rounded-xl bg-[var(--aae-surface)] p-4">
       <p className="text-xs font-medium uppercase tracking-wide text-[var(--aae-text-muted)]">
         {label}
       </p>
@@ -27,3 +27,4 @@ export function KpiCard({ label, value, hint, tone = "default" }: KpiCardProps) 
     </div>
   );
 }
+

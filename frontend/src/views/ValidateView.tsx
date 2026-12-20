@@ -65,7 +65,7 @@ export function ValidateView({
         </div>
       </div>
 
-      <label className="block rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4">
+      <label className="block rounded-xl bg-[var(--aae-surface)] p-4">
         <span className="text-xs font-medium uppercase tracking-wide text-[var(--aae-text-muted)]">
           JSON Schema Contract
         </span>
@@ -99,7 +99,7 @@ export function ValidateView({
           </div>
 
           {report.violations.length > 0 ? (
-            <div className="overflow-x-auto rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)]">
+            <div className="overflow-x-auto rounded-xl bg-[var(--aae-surface)]">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-[var(--aae-border)] bg-[var(--aae-surface-muted)] text-xs uppercase text-[var(--aae-text-muted)]">
                   <tr>

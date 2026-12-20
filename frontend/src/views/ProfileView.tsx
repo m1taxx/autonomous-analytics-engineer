@@ -38,7 +38,7 @@ export function ProfileView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="aae-glass inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
+          <label className="aae-glass inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
             <input
               type="checkbox"
               checked={summarize}
@@ -97,7 +97,7 @@ export function ProfileView({
 
           <PlotlyChart figure={report.charts?.missingness} dark={dark} />
 
-          <div className="overflow-x-auto rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)]">
+          <div className="overflow-x-auto rounded-xl bg-[var(--aae-surface)]">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[var(--aae-border)] bg-[var(--aae-surface-muted)] text-xs uppercase text-[var(--aae-text-muted)]">
                 <tr>
@@ -143,7 +143,7 @@ export function ProfileView({
           </div>
 
           {report.issues.length > 0 ? (
-            <div className="rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4">
+            <div className="rounded-xl bg-[var(--aae-surface)] p-4">
               <h3 className="text-sm font-semibold">Quality Issues</h3>
               <ul className="mt-2 space-y-2 text-sm">
                 {report.issues.map((issue, idx) => (

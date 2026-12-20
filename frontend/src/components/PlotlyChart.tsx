@@ -77,7 +77,7 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
   return (
     <div
       ref={containerRef}
-      className="w-full rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-3"
+      className="w-full rounded-xl bg-[var(--aae-surface)] p-3"
       style={{ minHeight: height }}
     />
   );

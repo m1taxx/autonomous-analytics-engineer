@@ -46,7 +46,7 @@ export function RetentionView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="aae-glass inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
+          <label className="aae-glass inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
             <input
               type="checkbox"
               checked={summarize}
@@ -75,7 +75,7 @@ export function RetentionView({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)] p-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 rounded-xl bg-[var(--aae-surface)] p-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-xs text-[var(--aae-text-muted)]">
           Flag columns (LABEL=col,…)
           <input
@@ -120,7 +120,7 @@ export function RetentionView({
 
           <PlotlyChart figure={report.charts?.retention} dark={dark} />
 
-          <div className="overflow-x-auto rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)]">
+          <div className="overflow-x-auto rounded-xl bg-[var(--aae-surface)]">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[var(--aae-border)] bg-[var(--aae-surface-muted)] text-xs uppercase text-[var(--aae-text-muted)]">
                 <tr>

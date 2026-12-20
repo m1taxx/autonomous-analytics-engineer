@@ -13,3 +13,7 @@
 The approved glass material now uses an offline procedural WebP displacement map and an SVG refraction filter. Supporting browsers apply SVG displacement to the actual backdrop; other browsers retain the blurred translucent material and a separately refracted local image layer. Pointer-following specular highlights are CSS variables, not React state. Short view, menu, settings and chart entry animations support reduced motion; numerical values, labels, and opaque analytical surfaces are unchanged. No animation loops or runtime dependencies.
 
 Chromium visual QA uses synthetic mocked API responses at desktop and 390px mobile viewport, checks pointer tracking, SVG filter, no page-level overflow, and reduced motion. Native Zen/Firefox rendering still needs user verification.
+
+## Frosted material refinement
+
+Re-encoded the original photo at 1672×941 (WebP quality 92) to avoid enlarging a downsampled image. Glass controls and outer analytical panels no longer use painted borders. Neutral diffuse bevels and a softly blurred optical layer replace hard purple outlines; hover changes light and elevation only. Table row separators, warning semantics and accessible keyboard focus remain.

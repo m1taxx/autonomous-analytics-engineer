@@ -26,7 +26,7 @@ export function FileDropzone({
   };
 
   return (
-    <div className={`aae-glass aae-dataset rounded-xl border border-[var(--aae-border)] p-3 ${file ? "" : "aae-dataset-empty"}`}>
+    <div className={`aae-glass aae-dataset rounded-xl p-3 ${file ? "" : "aae-dataset-empty"}`}>
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div
           role="button"
@@ -49,11 +49,8 @@ export function FileDropzone({
             acceptFile(e.dataTransfer.files[0]);
           }}
           aria-label={file ? "Replace dataset" : "Upload dataset"}
-          className={`flex flex-1 cursor-pointer items-center gap-3 rounded-lg border-2 border-dashed px-4 py-3 transition ${
-            dragging
-              ? "border-[var(--aae-accent)] bg-[var(--aae-surface-muted)]"
-              : "border-[var(--aae-border)] hover:border-[var(--aae-accent)]"
-          }`}
+          data-dragging={dragging}
+          className="aae-drop-target flex flex-1 cursor-pointer items-center gap-3 rounded-xl px-4 py-3"
         >
           <input
             ref={inputRef}

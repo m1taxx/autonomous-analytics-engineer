@@ -239,7 +239,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setDark((prev) => !prev)}
-          className="aae-glass flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-bg)] px-3 py-2 text-xs font-medium hover:border-[var(--aae-accent)]"
+          className="aae-glass flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--aae-bg)] px-3 py-2 text-xs font-medium"
         >
           {dark ? (
             <>
@@ -289,7 +289,7 @@ export default function App() {
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="aae-glass flex items-center justify-between border-b border-[var(--aae-border)] px-4 py-3 md:hidden">
+        <header className="aae-glass flex items-center justify-between px-4 py-3 md:hidden">
           <button
             type="button"
             aria-label="Open menu"

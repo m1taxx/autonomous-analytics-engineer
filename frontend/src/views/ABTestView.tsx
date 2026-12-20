@@ -136,7 +136,7 @@ export function ABTestView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="aae-glass inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
+          <label className="aae-glass inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--aae-surface)] px-3 py-2 text-xs font-medium">
             <input
               type="checkbox"
               checked={summarize}
@@ -233,7 +233,7 @@ export function ABTestView({
           <SummaryPanel summary={report.summary} />
 
           {report.proportion_tests.length > 0 ? (
-            <div className="overflow-x-auto rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)]">
+            <div className="overflow-x-auto rounded-xl bg-[var(--aae-surface)]">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-[var(--aae-border)] bg-[var(--aae-surface-muted)] text-xs uppercase text-[var(--aae-text-muted)]">
                   <tr>
@@ -276,7 +276,7 @@ export function ABTestView({
           ) : null}
 
           {report.continuous_tests.length > 0 ? (
-            <div className="overflow-x-auto rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)]">
+            <div className="overflow-x-auto rounded-xl bg-[var(--aae-surface)]">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-[var(--aae-border)] bg-[var(--aae-surface-muted)] text-xs uppercase text-[var(--aae-text-muted)]">
                   <tr>

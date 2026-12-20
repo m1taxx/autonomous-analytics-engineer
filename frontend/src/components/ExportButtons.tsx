@@ -13,7 +13,7 @@ export function ExportButtons({ baseName, data, markdown }: ExportButtonsProps) 
       <button
         type="button"
         onClick={() => exportJsonReport(`${baseName}.json`, data)}
-        className="aae-glass inline-flex items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-1.5 text-xs font-medium hover:border-[var(--aae-accent)]"
+        className="aae-glass inline-flex items-center gap-1.5 rounded-lg bg-[var(--aae-surface)] px-3 py-1.5 text-xs font-medium"
       >
         <FileJson className="h-3.5 w-3.5 text-[var(--aae-accent)]" />
         Export JSON
@@ -27,7 +27,7 @@ export function ExportButtons({ baseName, data, markdown }: ExportButtonsProps) 
             "text/markdown;charset=utf-8",
           )
         }
-        className="aae-glass inline-flex items-center gap-1.5 rounded-lg border border-[var(--aae-border)] bg-[var(--aae-surface)] px-3 py-1.5 text-xs font-medium hover:border-[var(--aae-accent)]"
+        className="aae-glass inline-flex items-center gap-1.5 rounded-lg bg-[var(--aae-surface)] px-3 py-1.5 text-xs font-medium"
       >
         <Download className="h-3.5 w-3.5 text-[var(--aae-accent)]" />
         Export Markdown
