@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from aae import __version__
-from aae.agent import run_agent_turn, stream_agent_events
+from aae.agent import run_agent_turn, stream_agent_live
 from aae.analytics import (
     compute_cohort_retention,
     compute_retention_from_flags,
@@ -464,18 +464,17 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
-                result = run_agent_turn(
-                    table,
-                    message,
-                    history=history,
-                    use_llm=use_llm,
-                    llm_provider_factory=resolved_llm_factory,
-                )
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         return StreamingResponse(
-            stream_agent_events(result),
+            stream_agent_live(
+                table,
+                message,
+                history=history,
+                use_llm=use_llm,
+                llm_provider_factory=resolved_llm_factory,
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

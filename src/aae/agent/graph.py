@@ -1,4 +1,4 @@
-"""Bounded LangGraph Agentic AI Engine with Evidence References."""
+"""Bounded LangGraph Agentic AI Engine with real LLM planning and live SSE."""
 
 import json
 import time
@@ -11,24 +11,28 @@ from aae.agent.evidence import (
     EvidenceStore,
     populate_evidence_from_payload,
 )
+from aae.agent.handlers import TOOL_HANDLERS
 from aae.agent.models import (
     AgentLimits,
     PlannedToolCall,
     ToolExecutionRecord,
     ValidationCheck,
 )
+from aae.agent.planner import plan_with_llm
 from aae.agent.tools import validate_tool_call
-from aae.agent.validator import validate_agent_results, validate_synthesized_text
-from aae.analytics import AnalyticsTable, run_autonomous_eda
+from aae.agent.validator import (
+    validate_agent_results,
+    validate_synthesized_text,
+    verify_numeric_claims,
+)
+from aae.analytics import AnalyticsTable
 from aae.chat.service import (
-    _build_inline_charts,
     _is_cyrillic,
     normalize_history,
     select_chat_tools,
 )
 from aae.llm import DisabledProvider, LLMGateway, LLMProvider
 from aae.llm.sanitizer import _safe_text
-from aae.reporting import autonomous_report_to_dict
 
 
 class AgentState(TypedDict, total=False):
@@ -44,6 +48,7 @@ class AgentState(TypedDict, total=False):
     validated_calls: list[PlannedToolCall]
     param_errors: list[str]
     plan_mode: str
+    plan_error: str | None
     payload: dict[str, Any]
     executed_tools: list[str]
     tool_records: list[ToolExecutionRecord]
@@ -64,7 +69,6 @@ def _build_evidence_reply(
     question: str,
     executed_tools: list[str],
     payload: dict[str, Any],
-    store: EvidenceStore,
 ) -> str:
     ru = _is_cyrillic(question)
     parts: list[str] = []
@@ -121,9 +125,7 @@ def _build_evidence_reply(
                 f"**Retention** ([[ev_ret_users]] пользователей): {win_bits}."
             )
         else:
-            parts.append(
-                f"**Retention** ([[ev_ret_users]] users): {win_bits}."
-            )
+            parts.append(f"**Retention** ([[ev_ret_users]] users): {win_bits}.")
 
     if "anomalies" in executed_tools:
         anomalies = payload.get("anomalies") or []
@@ -163,9 +165,7 @@ def _build_evidence_reply(
     return "\n\n".join(parts)
 
 
-def _deterministic_plan(
-    message: str, history_msgs: list[Any]
-) -> list[dict[str, Any]]:
+def _deterministic_plan(message: str, history_msgs: list[Any]) -> list[dict[str, Any]]:
     tool_names = select_chat_tools(message, history_msgs)
     return [{"tool": name, "params": {}} for name in tool_names]
 
@@ -174,29 +174,56 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
     iteration = state.get("iteration", 0) + 1
     limits = state["limits"]
     history_msgs = normalize_history(state.get("history"))
+    history_dicts = [{"role": m.role, "content": m.content} for m in history_msgs]
 
-    # Respect wall-clock timeout and max_iterations by falling back immediately.
     elapsed = time.monotonic() - state.get("started_at", time.monotonic())
     if elapsed >= limits.timeout_s or iteration > limits.max_iterations:
         return {
             "iteration": iteration,
             "planned_raw": _deterministic_plan(state["message"], history_msgs),
             "plan_mode": "deterministic_fallback",
+            "plan_error": "Autonomy limit reached; used deterministic fallback plan.",
         }
 
-    # On retries after invalid params, use the verified deterministic plan.
-    if state.get("retries", 0) > 0:
-        return {
-            "iteration": iteration,
-            "planned_raw": _deterministic_plan(state["message"], history_msgs),
-            "plan_mode": "deterministic_retry_fallback",
-        }
+    factory = state.get("llm_provider_factory")
+    if state.get("use_llm") and factory is not None:
+        provider = factory()
+        if not isinstance(provider, DisabledProvider):
+            planned, err = plan_with_llm(
+                provider,
+                message=state["message"],
+                columns=list(state["table"].columns),
+                history=history_dicts,
+                prior_errors=state.get("param_errors") or None,
+                timeout_s=min(30.0, max(1.0, limits.timeout_s - elapsed)),
+            )
+            if planned is not None:
+                return {
+                    "iteration": iteration,
+                    "planned_raw": planned,
+                    "plan_mode": "llm_planner",
+                    "plan_error": None,
+                }
+            if state.get("retries", 0) < limits.max_plan_retries:
+                return {
+                    "iteration": iteration,
+                    "planned_raw": [],
+                    "plan_mode": "llm_planner_error",
+                    "plan_error": err,
+                    "param_errors": [err or "LLM planner returned invalid plan."],
+                }
+            return {
+                "iteration": iteration,
+                "planned_raw": _deterministic_plan(state["message"], history_msgs),
+                "plan_mode": "deterministic_fallback",
+                "plan_error": err,
+            }
 
-    planned = _deterministic_plan(state["message"], history_msgs)
     return {
         "iteration": iteration,
-        "planned_raw": planned,
+        "planned_raw": _deterministic_plan(state["message"], history_msgs),
         "plan_mode": "deterministic",
+        "plan_error": None,
     }
 
 
@@ -204,7 +231,7 @@ def _param_validator_node(state: AgentState) -> dict[str, Any]:
     limits = state["limits"]
     raw_calls = state.get("planned_raw") or []
     validated: list[PlannedToolCall] = []
-    errors: list[str] = []
+    errors: list[str] = list(state.get("param_errors") or []) if not raw_calls else []
 
     for item in raw_calls:
         if len(validated) >= limits.max_tool_calls:
@@ -217,6 +244,9 @@ def _param_validator_node(state: AgentState) -> dict[str, Any]:
             errors.append(err)
         elif call is not None:
             validated.append(call)
+
+    if not raw_calls and not errors:
+        errors.append("Planner produced no valid tool calls.")
 
     return {
         "validated_calls": validated,
@@ -238,38 +268,61 @@ def _retry_node(state: AgentState) -> dict[str, Any]:
 
 def _tool_executor_node(state: AgentState) -> dict[str, Any]:
     limits = state["limits"]
-    calls = state.get("validated_calls") or [
-        PlannedToolCall(tool="profile", params={})
-    ]
+    calls = state.get("validated_calls") or []
+    plan_mode = state.get("plan_mode", "deterministic")
+    if not calls:
+        history_msgs = normalize_history(state.get("history"))
+        fallback_names = select_chat_tools(state["message"], history_msgs)
+        calls = [PlannedToolCall(tool=name, params={}) for name in fallback_names]
+        plan_mode = "deterministic_fallback"
+    if not any(c.tool == "profile" for c in calls):
+        calls = [PlannedToolCall(tool="profile", params={}), *calls]
+
     bounded = calls[: limits.max_tool_calls]
     table = state["table"]
+    ctx: dict[str, Any] = {"source_name": table.source_name}
+    records: list[ToolExecutionRecord] = []
+    executed_names: list[str] = []
 
-    report = run_autonomous_eda(table, question=state["message"])
-    payload = autonomous_report_to_dict(report)
+    for call in bounded:
+        handler = TOOL_HANDLERS.get(call.tool)
+        if handler is None:
+            continue
+        summary = handler(table, call.params, ctx)
+        executed_names.append(call.tool)
+        records.append(
+            ToolExecutionRecord(tool=call.tool, status="ok", summary=summary)
+        )
 
-    executed_names = [c.tool for c in bounded]
-    chart_tools = ["chart" if n == "charts" else n for n in executed_names]
-    charts = _build_inline_charts(chart_tools, payload)
+    payload: dict[str, Any] = {
+        "source_name": table.source_name,
+        "rows": ctx.get("rows", len(table.rows)),
+        "columns": ctx.get("columns", len(table.columns)),
+        "duplicate_rows": ctx.get("duplicate_rows", 0),
+        "numeric_columns": list(ctx.get("numeric_columns", ())),
+        "categorical_columns": list(ctx.get("categorical_columns", ())),
+        "binary_columns": list(ctx.get("binary_columns", ())),
+        "quality_findings": ctx.get("quality_findings", []),
+        "anomalies": ctx.get("anomalies", []),
+        "correlations": ctx.get("correlations", []),
+        "selected_tests": [],
+        "ab_report": ctx.get("ab_report"),
+        "retention_report": ctx.get("retention_report"),
+        "execution_notes": [r.summary for r in records],
+    }
 
     store = EvidenceStore()
     populate_evidence_from_payload(store, payload, executed_names)
-
-    records = [
-        ToolExecutionRecord(
-            tool=c.tool,
-            status="ok",
-            summary=f"Executed allowlisted tool '{c.tool}' on {table.source_name}.",
-        )
-        for c in bounded
-    ]
+    charts: list[dict[str, Any]] = ctx.get("charts") or []
 
     return {
         "payload": payload,
+        "plan_mode": plan_mode,
         "executed_tools": executed_names,
         "tool_records": records,
         "charts": charts,
         "evidence_store": store,
-        "tool_calls_used": state.get("tool_calls_used", 0) + len(bounded),
+        "tool_calls_used": state.get("tool_calls_used", 0) + len(records),
     }
 
 
@@ -291,16 +344,16 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
     payload = state.get("payload") or {}
     executed_tools = state.get("executed_tools") or []
 
-    template_text = _build_evidence_reply(
-        state["message"], executed_tools, payload, store
-    )
+    template_text = _build_evidence_reply(state["message"], executed_tools, payload)
     resolved_text, grounding_check = validate_synthesized_text(template_text, store)
-    checks = [*(state.get("validation_checks") or []), grounding_check]
 
     used_fallback = True
-    fallback_reason: str | None = "Deterministic tool-grounded agent response."
+    fallback_reason: str | None = state.get("plan_error") or (
+        "Deterministic tool-grounded agent response."
+    )
     provider_name = "deterministic"
     model_name = "aae-agent-v1"
+    final_text = resolved_text
 
     factory = state.get("llm_provider_factory")
     if state.get("use_llm") and factory is not None:
@@ -309,10 +362,8 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
             gateway = LLMGateway(provider)
             summary_result = gateway.generate_autonomous_summary(payload)
             if not summary_result.used_fallback:
-                resolved_text = (
-                    f"{resolved_text}\n\n"
-                    f"**AI Interpretation:**\n{summary_result.text}"
-                )
+                ai_text, _ = validate_synthesized_text(summary_result.summary, store)
+                final_text = f"{resolved_text}\n\n**AI Interpretation:**\n{ai_text}"
                 used_fallback = False
                 fallback_reason = None
             else:
@@ -320,8 +371,12 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
             provider_name = summary_result.usage.provider
             model_name = summary_result.usage.model
 
+    # Verify numeric claims across the ENTIRE final response (including AI text).
+    _, numeric_check = verify_numeric_claims(final_text, store)
+    checks = [*(state.get("validation_checks") or []), grounding_check, numeric_check]
+
     return {
-        "reply": resolved_text,
+        "reply": final_text,
         "validation_checks": checks,
         "used_fallback": used_fallback,
         "fallback_reason": fallback_reason,
@@ -357,6 +412,36 @@ def build_agent_graph() -> Any:
 _AGENT_GRAPH = build_agent_graph()
 
 
+def _build_initial_state(
+    table: AnalyticsTable,
+    message: str,
+    *,
+    history: Sequence[dict[str, str]] | None = None,
+    limits: AgentLimits | None = None,
+    use_llm: bool = False,
+    llm_provider_factory: Callable[[], LLMProvider] | None = None,
+) -> AgentState:
+    cfg = limits or AgentLimits()
+    clean_message = _safe_text(message.strip()[:1000])
+    if not clean_message:
+        raise ValueError("message must be non-empty.")
+
+    trimmed_history = list(history or [])[-cfg.max_history :] if cfg.max_history else []
+    return {
+        "message": clean_message,
+        "history": trimmed_history,
+        "table": table,
+        "limits": cfg,
+        "started_at": time.monotonic(),
+        "iteration": 0,
+        "retries": 0,
+        "tool_calls_used": 0,
+        "param_errors": [],
+        "use_llm": use_llm,
+        "llm_provider_factory": llm_provider_factory,
+    }
+
+
 def run_agent_turn(
     table: AnalyticsTable,
     message: str,
@@ -367,24 +452,14 @@ def run_agent_turn(
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
 ) -> dict[str, Any]:
     """Execute one bounded agentic turn with Evidence References and validation."""
-    cfg = limits or AgentLimits()
-    clean_message = _safe_text(message.strip()[:1000])
-    if not clean_message:
-        raise ValueError("message must be non-empty.")
-
-    trimmed_history = list(history or [])[-cfg.max_history :] if cfg.max_history else []
-    initial: AgentState = {
-        "message": clean_message,
-        "history": trimmed_history,
-        "table": table,
-        "limits": cfg,
-        "started_at": time.monotonic(),
-        "iteration": 0,
-        "retries": 0,
-        "tool_calls_used": 0,
-        "use_llm": use_llm,
-        "llm_provider_factory": llm_provider_factory,
-    }
+    initial = _build_initial_state(
+        table,
+        message,
+        history=history,
+        limits=limits,
+        use_llm=use_llm,
+        llm_provider_factory=llm_provider_factory,
+    )
     final = _AGENT_GRAPH.invoke(initial)
     store: EvidenceStore = final.get("evidence_store") or EvidenceStore()
     payload: dict[str, Any] = final.get("payload") or {}
@@ -416,8 +491,104 @@ def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def stream_agent_live(
+    table: AnalyticsTable,
+    message: str,
+    *,
+    history: Sequence[dict[str, str]] | None = None,
+    limits: AgentLimits | None = None,
+    use_llm: bool = False,
+    llm_provider_factory: Callable[[], LLMProvider] | None = None,
+) -> Iterator[str]:
+    """Stream SSE events directly as each LangGraph node finishes."""
+    initial = _build_initial_state(
+        table,
+        message,
+        history=history,
+        limits=limits,
+        use_llm=use_llm,
+        llm_provider_factory=llm_provider_factory,
+    )
+    rows = len(table.rows)
+    cols = len(table.columns)
+    validation_ok = True
+    retries = 0
+    tool_calls_used = 0
+    used_fallback = True
+    fallback_reason: str | None = None
+    provider = "deterministic"
+    model = "aae-agent-v1"
+    emitted_checks = 0
+
+    for update in _AGENT_GRAPH.stream(initial, stream_mode="updates"):
+        if "planner" in update:
+            p = update["planner"]
+            yield _sse(
+                "plan",
+                {
+                    "mode": p.get("plan_mode"),
+                    "iterations": p.get("iteration", 1),
+                    "retries": retries,
+                    "tool_calls_used": tool_calls_used,
+                },
+            )
+        if "retry" in update:
+            retries = update["retry"].get("retries", retries)
+        if "tool_executor" in update:
+            ex = update["tool_executor"]
+            payload = ex.get("payload") or {}
+            rows = payload.get("rows", rows)
+            cols = payload.get("columns", cols)
+            tool_calls_used = ex.get("tool_calls_used", tool_calls_used)
+            for rec in ex.get("tool_records") or []:
+                yield _sse("tool", rec.to_dict())
+            for chart in ex.get("charts") or []:
+                yield _sse("chart", chart)
+            store: EvidenceStore | None = ex.get("evidence_store")
+            if store is not None and store.all():
+                yield _sse("evidence", {"items": store.to_list()})
+        if "result_validator" in update:
+            rv = update["result_validator"]
+            validation_ok = bool(rv.get("validation_ok", True))
+            checks = rv.get("validation_checks") or []
+            for check in checks:
+                yield _sse("validation", check.to_dict())
+            emitted_checks = len(checks)
+        if "synthesizer" in update:
+            syn = update["synthesizer"]
+            used_fallback = bool(syn.get("used_fallback", True))
+            fallback_reason = syn.get("fallback_reason")
+            provider = syn.get("provider", provider)
+            model = syn.get("model", model)
+            all_checks = syn.get("validation_checks") or []
+            for check in all_checks[emitted_checks:]:
+                yield _sse("validation", check.to_dict())
+            text = str(syn.get("reply", ""))
+            words = text.split(" ")
+            chunk_size = 6
+            for i in range(0, len(words), chunk_size):
+                piece = " ".join(words[i : i + chunk_size])
+                if i + chunk_size < len(words):
+                    piece += " "
+                yield _sse("token", {"text": piece})
+
+    yield _sse(
+        "done",
+        {
+            "source_name": table.source_name,
+            "rows": rows,
+            "columns": cols,
+            "validation_ok": validation_ok,
+            "used_fallback": used_fallback,
+            "fallback_reason": fallback_reason,
+            "provider": provider,
+            "model": model,
+        },
+    )
+
+
 def stream_agent_events(result: dict[str, Any]) -> Iterator[str]:
-    """Stream structured agent status events (no hidden chain-of-thought)."""
+    """Stream structured SSE events from an already-completed agent result."""
     yield _sse(
         "plan",
         {

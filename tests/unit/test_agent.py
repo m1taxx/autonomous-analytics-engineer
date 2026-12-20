@@ -5,12 +5,15 @@ from fastapi.testclient import TestClient
 from aae.agent import (
     AgentLimits,
     EvidenceStore,
+    parse_llm_tool_plan,
     resolve_evidence_refs,
     run_agent_turn,
     validate_tool_call,
+    verify_numeric_claims,
 )
 from aae.analytics import table_from_mappings
 from aae.api.app import create_app
+from aae.llm.models import LLMRequest, LLMResponse
 
 
 def _sample_rows() -> list[dict[str, object]]:
@@ -29,6 +32,21 @@ def _sample_rows() -> list[dict[str, object]]:
             }
         )
     return rows
+
+
+class _MockLocalProvider:
+    name = "mock-ollama"
+    model = "qwen2.5:7b"
+    is_external = False
+
+    def __init__(self, responses: dict[str, str]) -> None:
+        self._responses = responses
+        self.tasks: list[str] = []
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        self.tasks.append(request.task_type)
+        text = self._responses.get(request.task_type, "")
+        return LLMResponse(text=text, input_tokens=10, output_tokens=10)
 
 
 def test_agent_limits_reject_invalid_values() -> None:
@@ -66,7 +84,7 @@ def test_validate_tool_call_blocks_unknown_and_extra_params() -> None:
     assert extra_err is not None
 
 
-def test_evidence_store_resolves_and_flags_unverified_refs() -> None:
+def test_evidence_store_and_numeric_claim_verifier() -> None:
     store = EvidenceStore()
     store.add("ev_rows", "Rows", 90189, "profile", digits=0)
     store.add("ev_ret_rate", "D7 Retention", 0.1902, "retention", percent=True)
@@ -79,6 +97,69 @@ def test_evidence_store_resolves_and_flags_unverified_refs() -> None:
     assert "19.02%" in resolved
     assert "[unverified:ev_missing]" in resolved
     assert unresolved == ["ev_missing"]
+
+    bad_nums, check = verify_numeric_claims(
+        "Analyzed 90,189 rows; fake uplift was 99.9%.", store
+    )
+    assert "99.9%" in bad_nums
+    assert check.status == "warn"
+
+
+def test_llm_planner_and_individual_tool_handlers() -> None:
+    parsed, err = parse_llm_tool_plan(
+        '```json\n[{"tool": "correlations", "params": {"min_abs_r": 0.9}}]\n```'
+    )
+    assert err is None
+    assert parsed == [{"tool": "correlations", "params": {"min_abs_r": 0.9}}]
+
+    provider = _MockLocalProvider(
+        {
+            "agent_planner": (
+                '[{"tool": "profile", "params": {}}, '
+                '{"tool": "correlations", "params": {"min_abs_r": 0.9}}]'
+            ),
+            "autonomous_summary": "Dataset has 40 rows and hallucinated 77.7% lift.",
+        }
+    )
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    result = run_agent_turn(
+        table,
+        "Check correlations only",
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+
+    assert "agent_planner" in provider.tasks
+    assert result["plan_mode"] == "llm_planner"
+    executed = [t["tool"] for t in result["tools"]]
+    assert executed == ["profile", "correlations"]
+    assert "ab" not in executed
+    assert "retention" not in executed
+    num_check = next(
+        c for c in result["validation"] if c["name"] == "numeric_claims_check"
+    )
+    assert num_check["status"] == "warn"
+    assert "77.7%" in num_check["message"]
+
+
+def test_llm_planner_retries_and_falls_back_on_invalid_tool() -> None:
+    provider = _MockLocalProvider(
+        {
+            "agent_planner": '[{"tool": "run_shell", "params": {"cmd": "ls"}}]',
+            "autonomous_summary": "Dataset has 40 rows and 5 columns.",
+        }
+    )
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    result = run_agent_turn(
+        table,
+        "Check overview",
+        limits=AgentLimits(max_plan_retries=1),
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+    assert result["retries"] == 1
+    assert result["plan_mode"] == "deterministic_fallback"
+    assert result["rows"] == 40
 
 
 def test_run_agent_turn_produces_evidence_and_validation() -> None:
@@ -95,6 +176,7 @@ def test_run_agent_turn_produces_evidence_and_validation() -> None:
     assert result["iterations"] >= 1
     assert result["tool_calls_used"] >= 1
     assert any(c["name"] == "evidence_grounding" for c in result["validation"])
+    assert any(c["name"] == "numeric_claims_check" for c in result["validation"])
     assert any(e["id"] == "ev_rows" for e in result["evidence"])
     assert "[[" not in result["reply"]
     assert "40" in result["reply"]

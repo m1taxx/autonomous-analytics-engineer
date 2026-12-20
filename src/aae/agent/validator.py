@@ -161,3 +161,65 @@ def validate_synthesized_text(
         status="ok",
         message="All evidence references resolved to verified tool outputs.",
     )
+
+
+def _extract_candidate_numbers(text: str) -> list[tuple[str, float]]:
+    import re
+
+    stripped = re.sub(r"\bv\d+\.\d+(?:\.\d+)?\b", " ", text, flags=re.IGNORECASE)
+    stripped = re.sub(r"\bD\d+\b", " ", stripped)
+    stripped = re.sub(r"\[unverified:[^\]]+\]", " ", stripped)
+    matches: list[tuple[str, float]] = []
+    for raw in re.findall(r"(?<![A-Za-z_])(-?\d[\d,]*(?:\.\d+)?%?)", stripped):
+        clean = raw.replace(",", "").rstrip("%")
+        try:
+            val = float(clean)
+        except ValueError:
+            continue
+        if not math.isfinite(val):
+            continue
+        if "." in raw or "%" in raw or abs(val) >= 10:
+            matches.append((raw, val))
+    return matches
+
+
+def _store_numeric_pool(store: EvidenceStore) -> list[float]:
+    pool: list[float] = []
+    for ref in store.all():
+        val = ref.value
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fval = float(val)
+            if math.isfinite(fval):
+                pool.append(fval)
+                if 0.0 <= abs(fval) <= 1.0:
+                    pool.append(fval * 100.0)
+    return pool
+
+
+def verify_numeric_claims(
+    text: str, store: EvidenceStore, *, rel_tol: float = 0.015, abs_tol: float = 0.02
+) -> tuple[list[str], ValidationCheck]:
+    """Verify every substantive numeric claim in text against EvidenceStore."""
+    pool = _store_numeric_pool(store)
+    unverified: list[str] = []
+    for raw, val in _extract_candidate_numbers(text):
+        matched = any(
+            math.isclose(val, expected, rel_tol=rel_tol, abs_tol=abs_tol)
+            or math.isclose(abs(val), abs(expected), rel_tol=rel_tol, abs_tol=abs_tol)
+            for expected in pool
+        )
+        if not matched and raw not in unverified:
+            unverified.append(raw)
+
+    if unverified:
+        flagged = ", ".join(unverified[:6])
+        return unverified, ValidationCheck(
+            name="numeric_claims_check",
+            status="warn",
+            message=f"Unverified numeric claim(s) in response: {flagged}.",
+        )
+    return [], ValidationCheck(
+        name="numeric_claims_check",
+        status="ok",
+        message="All numeric claims match verified tool evidence.",
+    )

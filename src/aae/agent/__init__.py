@@ -5,7 +5,13 @@ from aae.agent.evidence import (
     populate_evidence_from_payload,
     resolve_evidence_refs,
 )
-from aae.agent.graph import build_agent_graph, run_agent_turn, stream_agent_events
+from aae.agent.graph import (
+    build_agent_graph,
+    run_agent_turn,
+    stream_agent_events,
+    stream_agent_live,
+)
+from aae.agent.handlers import TOOL_HANDLERS
 from aae.agent.models import (
     AgentLimits,
     EvidenceRef,
@@ -13,23 +19,33 @@ from aae.agent.models import (
     ToolExecutionRecord,
     ValidationCheck,
 )
+from aae.agent.planner import parse_llm_tool_plan, plan_with_llm
 from aae.agent.tools import TOOL_SCHEMAS, validate_tool_call
-from aae.agent.validator import validate_agent_results, validate_synthesized_text
+from aae.agent.validator import (
+    validate_agent_results,
+    validate_synthesized_text,
+    verify_numeric_claims,
+)
 
 __all__ = [
     "AgentLimits",
     "EvidenceRef",
     "EvidenceStore",
     "PlannedToolCall",
+    "TOOL_HANDLERS",
     "TOOL_SCHEMAS",
     "ToolExecutionRecord",
     "ValidationCheck",
     "build_agent_graph",
+    "parse_llm_tool_plan",
+    "plan_with_llm",
     "populate_evidence_from_payload",
     "resolve_evidence_refs",
     "run_agent_turn",
     "stream_agent_events",
+    "stream_agent_live",
     "validate_agent_results",
     "validate_synthesized_text",
+    "verify_numeric_claims",
     "validate_tool_call",
 ]
