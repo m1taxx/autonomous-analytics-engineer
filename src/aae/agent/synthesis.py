@@ -25,7 +25,8 @@ _TERMINAL_PUNCT_RE = re.compile(r"[.!?…]\s*$")
 _SYNTHESIS_PROMPT = (
     "You are an insightful senior data analyst answering the user's question in a "
     "natural, conversational style (match the language of the user's question). "
-    "Write a concise, direct answer grounded strictly in the provided structured "
+    "Keep the entire answer concise: 150-200 words maximum, no filler intros. "
+    "Write a direct answer grounded strictly in the provided structured "
     "observations and verified evidence. "
     "Whenever you cite a number, rate, count, p-value, or metric from the evidence "
     "list, prefer its exact [[ev_id]] reference (for example [[ev_rows]] or "
@@ -36,7 +37,8 @@ _SYNTHESIS_PROMPT = (
 
 _REPAIR_PROMPT = (
     "Revise the draft analytical answer to fix ONLY the listed verification issues. "
-    "Match the language of the user's question and preserve natural prose. "
+    "Match the language of the user's question and preserve natural prose "
+    "(150-200 words maximum). "
     "Use strictly the exact [[ev_id]] references or exact numbers, signs, units, "
     "metrics, and groups from the verified evidence. Remove any claim that cannot "
     "be supported."
@@ -202,17 +204,41 @@ def _check_draft(
     return resolved, checks, all_issues, ok
 
 
+_EMPTY_HEADING_RE = re.compile(r"^#{1,6}\s+[^.!?…]*$")
+_BARE_LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*$")
+_DANGLING_LIST_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*(?:\*\*[^*]*\*\*)?\s*:?\s*$")
+
+
+def _is_discardable_fragment(sentence: str) -> bool:
+    stripped = sentence.strip()
+    if not stripped:
+        return True
+    if _BARE_LIST_ITEM_RE.match(stripped) or _DANGLING_LIST_RE.match(stripped):
+        return True
+    if _EMPTY_HEADING_RE.match(stripped):
+        return True
+    if stripped.endswith(":"):
+        return True
+    cleaned = re.sub(r"[\s*_`#\-•.:;!?,()]+", "", stripped)
+    return len(cleaned) < 4
+
+
 def _extract_verified_sentences(
     raw_text: str,
     store: EvidenceStore,
     *,
     partial: bool = False,
 ) -> tuple[str, int, int]:
-    """Keep only completed sentences that pass strict Evidence verification."""
+    """Keep only completed, substantive sentences passing strict verification."""
     text = raw_text.strip()
     if not text:
         return "", 0, 0
-    sentences = _split_sentences(text)
+    raw_lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not raw_lines:
+        return "", 0, 0
+    sentences: list[str] = []
+    for line in raw_lines:
+        sentences.extend(_split_sentences(line))
     if not sentences:
         return "", 0, 0
     if partial and not _TERMINAL_PUNCT_RE.search(sentences[-1]):
@@ -223,8 +249,11 @@ def _extract_verified_sentences(
     kept: list[str] = []
     dropped = 0
     for sentence in sentences:
+        if _is_discardable_fragment(sentence):
+            dropped += 1
+            continue
         resolved, _checks, _issues, ok = _check_draft(sentence, store)
-        if ok and resolved.strip():
+        if ok and resolved.strip() and not _is_discardable_fragment(resolved):
             kept.append(resolved.strip())
         else:
             dropped += 1

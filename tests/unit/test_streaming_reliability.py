@@ -241,3 +241,69 @@ def test_stream_live_research_emits_preliminary_replace_and_reason() -> None:
     assert len(dones) == 1
     assert dones[0]["fallback_reason"] == "unverified_claim"
     assert dones[0]["partial_preserved"] is True
+
+
+def test_fast_mode_budget_choices_and_full_remaining_llm_timeout(
+    monkeypatch: Any,
+) -> None:
+    import pytest
+
+    from aae.agent.models import research_mode_limits
+
+    for choice in (60, 90, 120):
+        limits = research_mode_limits("fast", fast_timeout_s=choice)
+        assert limits.timeout_s == float(choice)
+        assert limits.llm_timeout_s == float(choice)
+        assert limits.max_iterations == 1
+        assert limits.max_plan_retries == 0
+        # Preserved when passed back as base to stream_live_research
+        nested = research_mode_limits("fast", base=limits)
+        assert nested.timeout_s == float(choice)
+        assert nested.llm_timeout_s == float(choice)
+
+    monkeypatch.setenv("AAE_FAST_BUDGET_S", "90")
+    env_limits = research_mode_limits("fast")
+    assert env_limits.timeout_s == 90.0
+    assert env_limits.llm_timeout_s == 90.0
+
+    with pytest.raises(ValueError, match="Fast Mode budget"):
+        research_mode_limits("fast", fast_timeout_s=45)
+
+
+def test_partial_fallback_drops_intros_headings_and_bare_list_numbers() -> None:
+    res, store, payload = _sample_result_and_store()
+    provider = _StreamProvider(
+        [
+            "Вот результаты анализа:\n",
+            "### Retention\n",
+            "1.\n",
+            "Датасет содержит [[ev_rows]] строк. ",
+            "2) **Вывод**:",
+        ],
+        error=TimeoutError("Ollama stream exceeded deadline (90.0s)."),
+    )
+
+    synth = synthesize_research_answer(
+        provider,
+        question="Сравни retention.",
+        result=res,
+        store=store,
+        payload=payload,
+        max_repair_attempts=0,
+        on_token=lambda _tok: None,
+    )
+
+    assert synth.fallback_reason == "timeout"
+    assert synth.partial_preserved is True
+    assert "Датасет содержит 100 строк." in synth.text
+    assert "Вот результаты анализа:" not in synth.text
+    assert "### Retention" not in synth.text
+    assert "2) **Вывод**:" not in synth.text
+    assert "\n1.\n" not in synth.text
+
+
+def test_synthesis_prompt_limits_answer_to_150_200_words() -> None:
+    from aae.agent.synthesis import _REPAIR_PROMPT, _SYNTHESIS_PROMPT
+
+    assert "150-200 words" in _SYNTHESIS_PROMPT
+    assert "150-200 words" in _REPAIR_PROMPT
