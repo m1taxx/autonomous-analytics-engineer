@@ -19,78 +19,130 @@ from aae.agent.validator import (
 from aae.llm import DisabledProvider, LLMProvider
 from aae.llm.models import LLMRequest
 
-_CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
-_TERMINAL_PUNCT_RE = re.compile(r"[.!?…]\s*$")
+_CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁіїєґІЇЄҐ]")
+_UK_ONLY_RE = re.compile(r"[іїєґІЇЄҐ]")
+_RU_ONLY_RE = re.compile(r"[ыэъёЫЭЪЁ]")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_WORD_RE = re.compile(r"\b[a-zA-Z]{2,}\b")
+_TERMINAL_PUNCT_RE = re.compile(r"[.!?…。！？]\s*$")
 _EMPTY_HEADING_RE = re.compile(r"^#{1,6}\s+[^.!?…]*$")
 _BARE_LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*$")
 _DANGLING_LIST_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*(?:\*\*[^*]*\*\*)?\s*:?\s*$")
 
+_LANGUAGE_NAMES: dict[str, str] = {
+    "ru": "Russian",
+    "uk": "Ukrainian",
+    "en": "English",
+    "zh": "Chinese",
+}
+
+_LOCALIZED_LABELS: dict[str, dict[str, str]] = {
+    "ru": {
+        "hypothesis": "Гипотеза:",
+        "recommendation": "Рекомендация:",
+        "next_step": "Следующий шаг:",
+    },
+    "uk": {
+        "hypothesis": "Гіпотеза:",
+        "recommendation": "Рекомендація:",
+        "next_step": "Наступний крок:",
+    },
+    "en": {
+        "hypothesis": "Hypothesis:",
+        "recommendation": "Recommendation:",
+        "next_step": "Next step:",
+    },
+    "zh": {
+        "hypothesis": "假设:",
+        "recommendation": "建议:",
+        "next_step": "下一步:",
+    },
+}
+
 _HYPOTHESIS_RE = re.compile(
-    r"\b("
-    r"hypothesi[sz]|might|could|may\s+(?:explain|indicate|reflect|suggest|be)|"
-    r"likely\s+due|possibly|potentially|worth\s+testing|one\s+possibility|"
-    r"it\s+is\s+possible|could\s+be\s+driven|"
-    r"гипотез\w*|возможно|вероятн\w*|предполож\w*|может\s+быть|"
-    r"потенциальн\w*|не\s+исключено|стоит\s+проверить|могла?\s+бы|"
-    r"одна\s+из\s+возможн\w*"
+    r"("
+    r"\bhypothesi[sz]|\bmight\b|\bcould\b|\bmay\s+(?:explain|indicate|reflect|suggest|be)\b|"
+    r"\blikely\s+due\b|\bpossibly\b|\bpotentially\b|\bworth\s+testing\b|\bone\s+possibility\b|"
+    r"\bit\s+is\s+possible\b|\bcould\s+be\s+driven\b|"
+    r"гипотез\w*|гіпотез\w*|возможно|можливо|вероятн\w*|імовірн\w*|ймовірн\w*|"
+    r"предполож\w*|припуст\w*|припуска\w*|может\s+быть|може\s+бути|"
+    r"потенциальн\w*|потенційн\w*|не\s+исключено|не\s+виключено|"
+    r"стоит\s+проверить|варто\s+перевірити|могла?\s+бы|могла?\s+б|"
+    r"одна\s+из\s+возможн\w*|одна\s+з\s+можлив\w*|假设|可能|或许"
     r")",
     re.IGNORECASE,
 )
 
 _RECOMMENDATION_RE = re.compile(
-    r"\b("
-    r"recommend\w*|next\s+step|suggest\s+(?:running|checking|segmenting|testing)|"
-    r"consider\s+(?:running|testing|checking|segmenting|investigating)|"
-    r"run\s+an?\s+a/b|segment\s+by|investigate\s+whether|check\s+whether|"
-    r"follow\s+up|you\s+should|would\s+propose|"
-    r"рекоменду\w*|предлага\w*|предложил\w*|следующ\w*\s+шаг|"
+    r"("
+    r"\brecommend\w*|\bnext\s+step\b|\bsuggest\s+(?:running|checking|segmenting|testing)\b|"
+    r"\bconsider\s+(?:running|testing|checking|segmenting|investigating)\b|"
+    r"\brun\s+an?\s+a/b\b|\bsegment\s+by\b|\binvestigate\s+whether\b|\bcheck\s+whether\b|"
+    r"\bfollow\s+up\b|\byou\s+should\b|\bwould\s+propose\b|"
+    r"рекоменду\w*|предлага\w*|предложил\w*|пропоную|запропону\w*|"
+    r"следующ\w*\s+шаг|наступн\w*\s+крок|"
     r"стоит\s+(?:провести|сегментировать|сравнить|проанализировать|разобрать)|"
-    r"проверьте|сегментируйте|проведите\s+a/b|целесообразно\s+проверить"
+    r"варто\s+(?:провести|сегментувати|порівняти|проаналізувати|перевірити)|"
+    r"проверьте|перевірте|сегментируйте|сегментуйте|проведите\s+a/b|проведіть\s+a/b|"
+    r"целесообразно\s+проверить|建议|下一步"
     r")",
     re.IGNORECASE,
 )
 
 _STAT_SIGNIFICANT_RE = re.compile(
-    r"\b("
-    r"statistically\s+significant|significant\s+difference|significantly\s+"
-    r"(?:higher|lower|better|worse|different|outperform\w*)|"
-    r"статистически\s+значим\w*|значим\w*\s+различи\w*|значимо\s+"
-    r"(?:выше|ниже|лучше|хуже|отличается)"
+    r"("
+    r"\bstatistically\s+significant\b|\bsignificant\s+difference\b|\bsignificantly\s+"
+    r"(?:higher|lower|better|worse|different|outperform\w*)\b|"
+    r"статистически\s+значим\w*|статистично\s+значущ\w*|"
+    r"значим\w*\s+различи\w*|значущ\w*\s+різниц\w*|"
+    r"значимо\s+(?:выше|ниже|лучше|хуже|отличается)|"
+    r"значуще\s+(?:вище|нижче|краще|гірше|відрізняється)"
     r")",
     re.IGNORECASE,
 )
 
 _STAT_NEGATION_RE = re.compile(
-    r"\b(not|no|never|without|insignificant|не|нет|незначим\w*)\s+"
-    r"(?:\w+\s+){0,2}(?:statistically\s+|статистически\s+)?$",
+    r"\b(not|no|never|without|insignificant|не|нет|ні|незначим\w*|незначущ\w*)\s+"
+    r"(?:\w+\s+){0,2}(?:statistically\s+|статистически\s+|статистично\s+)?$",
     re.IGNORECASE,
 )
 
 _SYNTHESIS_PROMPT = (
     "You are an insightful senior data analyst answering the user's question in a "
-    "natural, conversational style (match the language of the user's question). "
+    "natural, conversational style. "
+    "STRICT LANGUAGE RULE: Write your ENTIRE response strictly in the language "
+    "specified by `response_language` (use `section_labels` for labels). "
+    "Never switch unexpectedly to another language (for example, do not output "
+    "Chinese characters unless `response_language` is Chinese). "
     "Keep the entire answer concise: 150-200 words maximum, no filler intros. "
     "Maintain dialogue context, explain what the data actually shows, and suggest "
     "useful next analyses instead of listing tool names. "
-    "Clearly distinguish three types of statements:\n"
+    "CORRELATION RULE: When a correlation entry has "
+    "`interpretation_note='possible_derived_or_flag'`, do NOT present it as an "
+    "independent discovery — note it may reflect a derived metric or technical flag. "
+    "When column origin is unknown (`origin_unknown`), state that uncertainty clearly. "
+    "Clearly distinguish three types of statements (using `section_labels`):\n"
     "1. Verified facts grounded strictly in the provided evidence and analytical "
     "context. For every number, rate, count, or p-value from evidence, use its "
     "exact [[ev_id]] placeholder (e.g. [[ev_rows]]) — double square brackets only.\n"
-    "2. Hypotheses explicitly framed as tentative assumptions (e.g. 'Hypothesis:' / "
-    "'Гипотеза:', 'could be', 'might explain', 'возможно') grounded in context.\n"
-    "3. Recommendations for next analytical steps (e.g. 'Next step:' / "
-    "'Рекомендую проверить').\n"
+    "2. Testable hypotheses grounded in the available columns/schema and framed "
+    "explicitly as tentative assumptions using the localized hypothesis label. "
+    "If testing a hypothesis requires columns missing from "
+    "`analytical_context.columns`, explicitly mention which data/columns are "
+    "missing.\n"
+    "3. Recommendations for next analytical steps using the localized recommendation "
+    "or next-step label.\n"
     "Never invent numbers, trends, units, or group winners, and never disguise an "
-    "unverified factual claim as a hypothesis."
+    "unverified factual or statistical claim as a hypothesis."
 )
 
 _REPAIR_PROMPT = (
     "Revise the draft analytical answer to fix ONLY the listed verification issues. "
-    "Match the language of the user's question and preserve natural prose "
+    "Write strictly in `response_language` using localized `section_labels` "
     "(150-200 words maximum). "
     "Use exact [[ev_id]] references (double brackets) for numbers from evidence. "
     "Keep valid hypotheses and recommendations clearly framed as assumptions or "
-    "next steps, and remove any unsupported factual claim."
+    "next steps, and remove any unsupported factual or statistical claim."
 )
 
 
@@ -112,10 +164,79 @@ class SynthesisResult:
     raw_streamed: str = ""
     has_hypotheses: bool = False
     has_recommendations: bool = False
+    response_language: str = "en"
+
+
+def detect_language(text: str) -> str | None:
+    """Detect language code (zh, uk, ru, en) from user or model text."""
+    s = (text or "").strip()
+    if not s:
+        return None
+    if len(_CJK_RE.findall(s)) >= 1:
+        return "zh"
+    cyr = _CYRILLIC_RE.findall(s)
+    lat = _LATIN_WORD_RE.findall(s)
+    if cyr:
+        uk_hits = len(_UK_ONLY_RE.findall(s))
+        ru_hits = len(_RU_ONLY_RE.findall(s))
+        if uk_hits > ru_hits:
+            return "uk"
+        if ru_hits > uk_hits:
+            return "ru"
+        return "ru"
+    if lat:
+        return "en"
+    return None
+
+
+def resolve_response_language(
+    question: str, history: Sequence[dict[str, str]] | None = None
+) -> str:
+    """Resolve target language from the last substantive user query."""
+    cleaned_q = (question or "").strip()
+    if len(re.sub(r"[\s\d\W_]+", "", cleaned_q)) >= 4:
+        detected = detect_language(cleaned_q)
+        if detected is not None:
+            return detected
+    if history:
+        for msg in reversed(history):
+            if str(msg.get("role", "")).lower() != "user":
+                continue
+            content = str(msg.get("content", "")).strip()
+            if len(re.sub(r"[\s\d\W_]+", "", content)) >= 4:
+                detected = detect_language(content)
+                if detected is not None:
+                    return detected
+    return detect_language(cleaned_q) or "en"
+
+
+def has_language_mismatch(text: str, target_lang: str) -> bool:
+    """Detect unexpected language switching against the user's target language."""
+    s = (text or "").strip()
+    if not s or target_lang == "zh":
+        # Never forbid Chinese when the user genuinely writes in Chinese.
+        return False
+    cjk_count = len(_CJK_RE.findall(s))
+    if cjk_count >= 2:
+        return True
+    cyr_count = len(_CYRILLIC_RE.findall(s))
+    lat_words = _LATIN_WORD_RE.findall(s)
+    if target_lang == "en":
+        return cyr_count >= 6
+    if target_lang in {"ru", "uk"}:
+        if cyr_count == 0 and len(lat_words) >= 6:
+            return True
+        uk_hits = len(_UK_ONLY_RE.findall(s))
+        ru_hits = len(_RU_ONLY_RE.findall(s))
+        if target_lang == "uk" and ru_hits >= 2 and uk_hits == 0:
+            return True
+        if target_lang == "ru" and uk_hits >= 2 and ru_hits == 0:
+            return True
+    return False
 
 
 def _is_ru(text: str) -> bool:
-    return bool(_CYRILLIC_RE.search(text or ""))
+    return detect_language(text) in {"ru", "uk"}
 
 
 def _is_timeout_error(exc: Exception) -> bool:
@@ -186,6 +307,10 @@ def build_compact_analytical_context(
             for a in anomalies[:6]
             if isinstance(a, dict)
         ]
+    derived_re = re.compile(
+        r"(?:^|_)(?:is|has|flag|total|sum|avg|mean|rate|pct|ratio|diff|score|count)(?:_|$)",
+        re.IGNORECASE,
+    )
     correlations = src.get("correlations") or []
     if correlations:
         ctx["correlations"] = [
@@ -194,6 +319,12 @@ def build_compact_analytical_context(
                 "column_b": c.get("column_b"),
                 "pearson_r": c.get("pearson_r"),
                 "strength": c.get("strength"),
+                "interpretation_note": (
+                    "possible_derived_or_flag"
+                    if derived_re.search(str(c.get("column_a", "")))
+                    or derived_re.search(str(c.get("column_b", "")))
+                    else "origin_unknown"
+                ),
             }
             for c in correlations[:6]
             if isinstance(c, dict)
@@ -337,6 +468,10 @@ def _fallback_note(
             "Модель вернула пустой ответ; ниже приведена проверенная "
             "аналитическая сводка."
         ),
+        "language_mismatch": (
+            "Модель неожиданно переключилась на другой язык; ниже приведена "
+            "локализованная проверенная аналитическая сводка."
+        ),
     }
     labels_en = {
         "timeout": (
@@ -360,6 +495,10 @@ def _fallback_note(
         "empty_response": (
             "Model returned an empty response; showing the verified "
             "analytical summary below."
+        ),
+        "language_mismatch": (
+            "Model unexpectedly switched languages; showing the localized "
+            "verified analytical summary below."
         ),
     }
     table = labels_ru if ru else labels_en
@@ -503,11 +642,9 @@ def _verify_and_partition_sentences(
         category = classify_sentence(sentence)
         resolved, ground_check = validate_synthesized_text(sentence, store)
         ctx_issues, ctx_check = verify_claims_with_context(resolved, store)
-        stat_issue = (
-            _check_statistical_conclusion(resolved, store)
-            if category == "factual_claim"
-            else None
-        )
+        # Never allow statistical claims to bypass validation by being framed
+        # as hypotheses or recommendations.
+        stat_issue = _check_statistical_conclusion(resolved, store)
         ok = (
             ground_check.status == "ok"
             and ctx_check.status == "ok"
@@ -632,9 +769,13 @@ def synthesize_research_answer(
             ],
         )
 
+    target_lang = resolve_response_language(question, history)
+    ru = target_lang in {"ru", "uk"}
     compact_evidence = store.to_list()[:32]
     analytical_context = build_compact_analytical_context(payload, result, store)
     llm_payload: dict[str, Any] = {
+        "response_language": _LANGUAGE_NAMES.get(target_lang, "English"),
+        "section_labels": _LOCALIZED_LABELS.get(target_lang, _LOCALIZED_LABELS["en"]),
         "question": question[:600],
         "history": list(history or [])[-4:],
         "analytical_context": analytical_context,
@@ -690,6 +831,7 @@ def synthesize_research_answer(
                 diagnostics=diags,
                 has_hypotheses=has_hyp,
                 has_recommendations=has_rec,
+                response_language=target_lang,
             )
         reason = "timeout" if _is_timeout_error(exc) else "provider_error"
         verified_part, diags, kept, _, has_hyp, has_rec = (
@@ -720,6 +862,7 @@ def synthesize_research_answer(
             diagnostics=diags,
             has_hypotheses=has_hyp,
             has_recommendations=has_rec,
+            response_language=target_lang,
             checks=[
                 ValidationCheck(name="synthesis_error", status="warn", message=msg)
             ],
@@ -741,11 +884,50 @@ def synthesize_research_answer(
             streamed_preliminary=streamed,
             fallback_reason="empty_response",
             raw_streamed=raw_streamed,
+            response_language=target_lang,
             checks=[
                 ValidationCheck(
                     name="synthesis_error",
                     status="warn",
                     message="Model returned empty response; used verified summary.",
+                )
+            ],
+        )
+
+    if has_language_mismatch(draft, target_lang):
+        lang_msg = (
+            f"Draft language did not match target language '{target_lang}'; "
+            "returned localized verified summary."
+        )
+        composed, _ = _compose_partial_fallback(
+            verified_part="",
+            summary_text=fallback_text,
+            reason="language_mismatch",
+            ru=ru,
+        )
+        return SynthesisResult(
+            text=composed,
+            mode="deterministic_fallback",
+            verified=False,
+            used_fallback=True,
+            streamed_preliminary=streamed,
+            fallback_reason="language_mismatch",
+            partial_preserved=False,
+            raw_streamed=raw_streamed,
+            response_language=target_lang,
+            diagnostics=[
+                {
+                    "claim": draft[:240],
+                    "reason": "language_mismatch",
+                    "expected": _LANGUAGE_NAMES.get(target_lang, target_lang),
+                    "category": "factual_claim",
+                }
+            ],
+            checks=[
+                ValidationCheck(
+                    name="language_consistency",
+                    status="warn",
+                    message=lang_msg,
                 )
             ],
         )
@@ -764,6 +946,7 @@ def synthesize_research_answer(
             raw_streamed=raw_streamed,
             has_hypotheses=has_hyp,
             has_recommendations=has_rec,
+            response_language=target_lang,
         )
 
     repaired_text = resolved
@@ -778,6 +961,10 @@ def synthesize_research_answer(
             else timeout_s
         )
         repair_payload: dict[str, Any] = {
+            "response_language": _LANGUAGE_NAMES.get(target_lang, "English"),
+            "section_labels": _LOCALIZED_LABELS.get(
+                target_lang, _LOCALIZED_LABELS["en"]
+            ),
             "question": question[:600],
             "draft_answer": repaired_text,
             "issues_to_fix": issues[:6],

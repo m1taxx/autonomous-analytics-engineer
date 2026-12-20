@@ -154,6 +154,8 @@ function fallbackReasonLabel(reason: string): string {
       return "Time budget exhausted — verified summary shown";
     case "provider_error":
       return "Provider error — verified summary shown";
+    case "language_mismatch":
+      return "Language mismatch — localized summary shown";
     case "malformed_evidence_reference":
       return "Malformed evidence reference";
     case "unknown_evidence_reference":

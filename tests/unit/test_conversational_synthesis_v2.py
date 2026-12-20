@@ -16,6 +16,9 @@ from aae.agent.research_runner import ResearchLoopResult
 from aae.agent.synthesis import (
     build_compact_analytical_context,
     classify_sentence,
+    detect_language,
+    has_language_mismatch,
+    resolve_response_language,
     synthesize_research_answer,
 )
 from aae.llm.models import LLMRequest, LLMResponse
@@ -242,9 +245,9 @@ def test_open_ended_question_receives_compact_universal_context() -> None:
     assert any(g["type"] == "retention_cohorts" for g in ctx["groupings"])
 
     provider = _RecordingProvider(
-        "Dataset has [[ev_rows]] rows. "
-        "Hypothesis: session outliers might explain variance in D7 retention. "
-        "Recommendation: segment users by activity before running a follow-up test."
+        "В датасете [[ev_rows]] строк. "
+        "Гипотеза: выбросы по сессиям могут объяснять разброс D7 retention. "
+        "Рекомендую сегментировать пользователей по активности перед следующим тестом."
     )
     synth = synthesize_research_answer(
         provider,
@@ -257,11 +260,13 @@ def test_open_ended_question_receives_compact_universal_context() -> None:
     assert provider.calls == 1
     assert provider.last_request is not None
     assert "analytical_context" in provider.last_request.payload
+    assert provider.last_request.payload["response_language"] == "Russian"
     assert synth.verified is True
+    assert synth.response_language == "ru"
     assert synth.has_hypotheses is True
     assert synth.has_recommendations is True
     assert "200" in synth.text
-    assert "Hypothesis:" in synth.text
+    assert "Гипотеза:" in synth.text
 
 
 def test_hypotheses_and_recommendations_preserved_without_fake_fact_flag() -> None:
@@ -424,3 +429,149 @@ def test_invalid_statistical_conclusion_diagnostic() -> None:
     assert "200" in synth.text
     assert synth.diagnostics[0]["reason"] == "invalid_statistical_conclusion"
     assert synth.diagnostics[0]["expected"] is not None
+
+
+def test_statistical_claim_disguised_as_hypothesis_is_rejected() -> None:
+    res, store, payload = _make_domain_case("product")
+    provider = _RecordingProvider(
+        "Dataset has [[ev_rows]] rows. "
+        "Hypothesis: the A/B test showed a statistically significant difference."
+    )
+    synth = synthesize_research_answer(
+        provider,
+        question="What hypotheses should we test?",
+        result=res,
+        store=store,
+        payload=payload,
+        max_repair_attempts=0,
+    )
+    assert synth.verified is False
+    assert synth.fallback_reason == "invalid_statistical_conclusion"
+    assert synth.partial_preserved is True
+    assert "200" in synth.text
+    assert any(
+        d["reason"] == "invalid_statistical_conclusion"
+        and d["category"] == "hypothesis"
+        for d in synth.diagnostics
+    )
+
+
+def test_language_consistency_guard_ru_uk_en_and_zh() -> None:
+    assert detect_language("Какие гипотезы проверить?") == "ru"
+    assert detect_language("Які гіпотези варто перевірити?") == "uk"
+    assert detect_language("What hypotheses should we test?") == "en"
+    assert detect_language("这个数据集有什么有趣的发现？") == "zh"
+
+    # Follow-up without clear letters falls back to last substantive user query
+    assert (
+        resolve_response_language(
+            "123?",
+            history=[{"role": "user", "content": "Що цікавого є в цьому датасеті?"}],
+        )
+        == "uk"
+    )
+
+    # Unexpected switches are flagged; Chinese is allowed for Chinese users
+    assert has_language_mismatch("分析结果如下：数据共200行。", "ru") is True
+    assert has_language_mismatch("分析结果如下：数据共200行。", "uk") is True
+    assert has_language_mismatch("分析结果如下：数据共200行。", "en") is True
+    assert has_language_mismatch("分析结果如下：数据共200行。", "zh") is False
+    assert (
+        has_language_mismatch(
+            "В датасете есть интересные выбросы и зависимости.", "uk"
+        )
+        is True
+    )
+    assert (
+        has_language_mismatch(
+            "У датасеті є цікаві викиди та залежності.", "ru"
+        )
+        is True
+    )
+
+
+def test_language_mismatch_triggers_localized_fallback_and_passes_labels() -> None:
+    res, store, payload = _make_domain_case("product")
+
+    # Russian user, model unexpectedly switches to Chinese -> language_mismatch
+    bad_provider = _RecordingProvider("数据集包含 [[ev_rows]] 行，假设存在异常值。")
+    synth_ru = synthesize_research_answer(
+        bad_provider,
+        question="Что интересного ты заметил в этом датасете?",
+        result=res,
+        store=store,
+        payload=payload,
+        max_repair_attempts=0,
+    )
+    assert bad_provider.last_request is not None
+    assert bad_provider.last_request.payload["response_language"] == "Russian"
+    assert bad_provider.last_request.payload["section_labels"] == {
+        "hypothesis": "Гипотеза:",
+        "recommendation": "Рекомендация:",
+        "next_step": "Следующий шаг:",
+    }
+    assert synth_ru.verified is False
+    assert synth_ru.used_fallback is True
+    assert synth_ru.fallback_reason == "language_mismatch"
+    assert synth_ru.response_language == "ru"
+    assert "переключилась на другой язык" in synth_ru.text
+
+    # Ukrainian user gets Ukrainian labels and localized response check
+    uk_provider = _RecordingProvider(
+        "У датасеті [[ev_rows]] рядків. "
+        "Гіпотеза: викиди за сесіями можуть впливати на утримання."
+    )
+    synth_uk = synthesize_research_answer(
+        uk_provider,
+        question="Що цікавого є в цьому датасеті?",
+        result=res,
+        store=store,
+        payload=payload,
+        max_repair_attempts=0,
+    )
+    assert uk_provider.last_request is not None
+    assert uk_provider.last_request.payload["response_language"] == "Ukrainian"
+    assert uk_provider.last_request.payload["section_labels"]["hypothesis"] == (
+        "Гіпотеза:"
+    )
+    assert synth_uk.verified is True
+    assert synth_uk.response_language == "uk"
+
+    # Chinese user is allowed to receive Chinese output
+    zh_provider = _RecordingProvider(
+        "数据集共有 [[ev_rows]] 行。假设：会话异常值可能影响留存。"
+    )
+    synth_zh = synthesize_research_answer(
+        zh_provider,
+        question="这个数据集有什么有趣的发现？",
+        result=res,
+        store=store,
+        payload=payload,
+        max_repair_attempts=0,
+    )
+    assert zh_provider.last_request is not None
+    assert zh_provider.last_request.payload["response_language"] == "Chinese"
+    assert synth_zh.verified is True
+    assert synth_zh.fallback_reason is None
+    assert synth_zh.response_language == "zh"
+
+
+def test_correlation_interpretation_note_marks_derived_and_unknown() -> None:
+    res, store, payload = _make_domain_case("product")
+    payload["correlations"] = [
+        {
+            "column_a": "sessions",
+            "column_b": "total_revenue",
+            "pearson_r": 0.91,
+            "strength": "strong",
+        },
+        {
+            "column_a": "sessions",
+            "column_b": "retained_d7",
+            "pearson_r": 0.62,
+            "strength": "moderate",
+        },
+    ]
+    ctx = build_compact_analytical_context(payload, res, store)
+    notes = [c["interpretation_note"] for c in ctx["correlations"]]
+    assert notes == ["possible_derived_or_flag", "origin_unknown"]
