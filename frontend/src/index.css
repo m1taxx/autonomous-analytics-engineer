@@ -1,6 +1,15 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Self-hosted variable Manrope; no runtime request to a font CDN. */
+@font-face {
+  font-family: "Manrope";
+  src: url("./assets/fonts/manrope.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+}
+
 @layer base {
   :root {
     --aae-bg: #f5f1f0;
@@ -16,23 +25,23 @@
     color-scheme: light;
   }
   .dark {
-    --aae-bg: #171415;
-    --aae-surface: #221e20;
-    --aae-surface-muted: #2c272b;
-    --aae-border: #443a40;
-    --aae-text: #f5eeeb;
-    --aae-text-muted: #c1b4bb;
-    --aae-accent: #c9adee;
-    --aae-accent-hover: #dfc9fa;
-    --aae-control: #c9adee;
-    --aae-treatment: #928784;
+    --aae-bg: #101113;
+    --aae-surface: #1c1d20;
+    --aae-surface-muted: #27282d;
+    --aae-border: #34363c;
+    --aae-text: #f1f1f4;
+    --aae-text-muted: #b4b4bf;
+    --aae-accent: #bba5ed;
+    --aae-accent-hover: #d5c7ff;
+    --aae-control: #bba5ed;
+    --aae-treatment: #85858f;
     color-scheme: dark;
   }
   html, body, #root {
     min-height: 100%;
     background-color: var(--aae-bg);
     color: var(--aae-text);
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "Manrope", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }
   button, summary { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
@@ -42,14 +51,23 @@
 
 .aae-shell { background: var(--aae-bg); }
 .dark .aae-shell {
-  background: radial-gradient(ellipse at 13% 0%, #362831 0, transparent 32%), var(--aae-bg);
+  /* Localized optical light: brighter at the upper sidebar/content seam,
+     fading into neutral graphite before the lower report area. */
+  background:
+    radial-gradient(ellipse 310px 240px at clamp(180px, 23vw, 420px) 108px, rgb(181 154 249 / .22), rgb(126 92 215 / .10) 48%, transparent 94%),
+    radial-gradient(ellipse 560px 440px at clamp(160px, 20vw, 380px) 168px, rgb(100 65 186 / .43), rgb(85 54 159 / .24) 40%, transparent 91%),
+    radial-gradient(ellipse 420px 310px at 96% 13%, rgb(83 75 142 / .09), transparent 85%),
+    var(--aae-bg);
 }
 .aae-sidebar > div { position: sticky; top: 0; height: 100vh; height: 100dvh; }
 .aae-sidebar { background: color-mix(in srgb, var(--aae-bg) 90%, transparent); }
+.dark .aae-sidebar {
+  background: linear-gradient(90deg, var(--aae-bg) 4%, rgb(16 17 19 / .91) 48%, rgb(16 17 19 / .58) 100%);
+}
 .aae-brand { display: flex; align-items: center; gap: 12px; }
 .aae-wordmark { font-family: Georgia, serif; font-size: 35px; font-style: italic; line-height: 1; letter-spacing: -2px; }
 .aae-brand-name { border-left: 1px solid var(--aae-border); padding-left: 10px; font-size: 9px; line-height: 1.45; text-transform: uppercase; letter-spacing: .09em; }
-.aae-page-title { font-family: Georgia, "Times New Roman", serif; font-weight: 400; font-size: clamp(1.9rem, 3.3vw, 3.2rem); line-height: 1.1; letter-spacing: -.025em; }
+.aae-page-title { font-family: "Manrope", ui-sans-serif, system-ui, sans-serif; font-weight: 550; font-size: clamp(1.8rem, 2.6vw, 2.5rem); line-height: 1.12; letter-spacing: -.035em; }
 .aae-nav-item { border: 0; border-radius: 14px; position: relative; isolation: isolate; transition: background-color 180ms ease, box-shadow 180ms ease, color 180ms ease; }
 .aae-glass.aae-dataset-empty, .aae-photo {
   position: relative;
@@ -86,10 +104,10 @@
   isolation: isolate;
 }
 .dark .aae-shell {
-  --glass-tint: rgb(112 105 110 / .29);
-  --glass-shine: rgb(255 248 242 / .30);
+  --glass-tint: rgb(115 117 130 / .25);
+  --glass-shine: rgb(244 245 255 / .29);
   --glass-refraction-opacity: .18;
-  --glass-bevel: rgb(255 250 246 / .27);
+  --glass-bevel: rgb(244 245 255 / .25);
   --glass-shadow: rgb(0 0 0 / .25);
 }
 .aae-shell::before {
@@ -105,7 +123,7 @@
   mask-composite: intersect;
   opacity: .09;
 }
-.dark .aae-shell::before { opacity: .16; }
+.dark .aae-shell::before { display: none; }
 .aae-glass, .aae-nav-item:is(.aae-nav-active, :hover), .aae-glass-action {
   --glass-x: 22%;
   --glass-y: 0%;
@@ -225,7 +243,7 @@ button.aae-glass, label.aae-glass, .aae-glass-action { border-radius: 12px; min-
   background: color-mix(in srgb, var(--aae-surface) 65%, transparent);
 }
 .dark .aae-nav-item:not(.aae-nav-active):hover {
-  --glass-tint: rgb(112 105 110 / .18);
+  --glass-tint: rgb(115 117 130 / .16);
 }
 :root:not(.dark) .aae-nav-item:not(.aae-nav-active):hover {
   --glass-tint: rgb(250 247 245 / .44);
@@ -236,4 +254,45 @@ button.aae-glass, label.aae-glass, .aae-glass-action { border-radius: 12px; min-
 .aae-nav-item:not(.aae-nav-active):hover::after,
 .aae-nav-item:not(.aae-nav-active):hover[data-glass-tracking]::after {
   opacity: .39;
+}
+
+/* Graphite Minimal: optical photography stays in the dataset banner. */
+.dark .aae-glass::before,
+.dark .aae-nav-item:is(.aae-nav-active, :hover)::before,
+.dark .aae-glass-action::before {
+  background: radial-gradient(ellipse 560px 440px at clamp(160px, 20vw, 380px) 168px, rgb(136 103 215 / .36), transparent 91%) fixed;
+}
+.dark .aae-glass.aae-dataset {
+  background: linear-gradient(90deg, #1c1d20 13%, rgb(28 29 32 / .97) 37%, rgb(28 29 32 / .58) 71%, rgb(16 17 19 / .27)), url("./assets/graphite-glass.webp") right 48% / cover no-repeat;
+}
+.dark .aae-glass.aae-dataset::before { opacity: 0; }
+.dark .aae-photo { background-image: none; }
+.dark .aae-data-panel {
+  background: radial-gradient(ellipse 100% 112% at 100% 0%, rgb(111 83 173 / .09), transparent 76%), var(--aae-surface);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .035);
+}
+.aae-bar-track { border-radius: 999px; height: 17px; }
+.aae-bar-fill { border-radius: 999px; animation-duration: 760ms; transition: width 650ms cubic-bezier(.18,.8,.2,1); }
+.dark .aae-bar-control { background: linear-gradient(180deg, #ddd0ff 0%, #ac91ed 50%, #866ac5 100%); }
+.dark .aae-bar-treatment { background: linear-gradient(180deg, #b9b8c5 0%, #858591 65%, #646471 100%); }
+.aae-allocation-track { transform-origin: left center; animation: aae-bar-reveal 760ms cubic-bezier(.18,.8,.2,1) both; }
+.aae-bars > div:nth-child(2) .aae-bar-fill { animation-delay: 65ms; }
+.aae-bars > div:nth-child(3) .aae-bar-fill { animation-delay: 130ms; }
+.aae-plot-surface { min-width: 0; border-radius: 16px; }
+.dark .aae-plot-surface {
+  background: radial-gradient(ellipse 75% 70% at 100% 0%, rgb(112 84 172 / .09), transparent 85%), var(--aae-surface);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .035);
+}
+@media (max-width: 640px) {
+  .dark .aae-shell {
+    background:
+      radial-gradient(ellipse 310px 280px at 8% 60px, rgb(116 79 207 / .31), transparent 91%),
+      var(--aae-bg);
+  }
+  .dark .aae-glass.aae-dataset {
+    background: linear-gradient(90deg, #1c1d20 14%, rgb(28 29 32 / .96) 47%, rgb(28 29 32 / .70)), url("./assets/graphite-glass.webp") right center / cover no-repeat;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aae-allocation-track, .aae-bar-fill { animation: none !important; transition: none !important; }
 }

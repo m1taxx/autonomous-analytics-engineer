@@ -91,6 +91,15 @@ jobs:
       - name: Playwright E2E tests
         run: npm run test:e2e
 
+      - name: Upload visual previews
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-previews-${{ github.sha }}
+          path: frontend/test-results/**/visual-*.png
+          if-no-files-found: warn
+          retention-days: 14
+
   docker:
     name: Docker (linux/amd64) smoke test
     runs-on: ubuntu-latest

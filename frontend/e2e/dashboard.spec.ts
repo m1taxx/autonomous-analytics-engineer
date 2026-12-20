@@ -147,6 +147,21 @@ test.describe("AAE Web Dashboard E2E", () => {
     await page.goto("/");
 
     await expect(page.getByText("API v0.3.0b0")).toBeVisible();
+    const loaded = await page.evaluate(async () => {
+      const faces = await Promise.all([400, 550, 700].map(
+        (weight) => document.fonts.load(`${weight} 38px Manrope`),
+      ));
+      await document.fonts.ready;
+      return faces.every((group) => group.length > 0 && group.every((face) => face.status === "loaded"));
+    });
+    expect(loaded).toBe(true);
+    await expect(page.locator(".aae-page-title")).toHaveCSS("font-family", /Manrope/);
+    const wordmarks = page.locator(".aae-wordmark");
+    await expect(wordmarks).toHaveCount(2);
+    for (const wordmark of await wordmarks.all()) {
+      await expect(wordmark).toHaveCSS("font-family", /Georgia/);
+    }
+    await expect(page.locator("#root")).toHaveCSS("font-family", /Manrope/);
     await expect(
       page.getByRole("heading", { name: "Dataset Profile" }),
     ).toBeVisible();
@@ -299,4 +314,131 @@ test.describe("AAE Web Dashboard E2E", () => {
       page.getByText("Only read-only SELECT queries are allowed."),
     ).toBeVisible();
   });
+  test("animates Plotly marks and respects reduced-motion", async ({ page }) => {
+    await mockBaseApi(page);
+    await page.route("**/api/v1/ab", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(AB_FIXTURE) }),
+    );
+    await page.addInitScript(() => {
+      const original = Element.prototype.animate;
+      Element.prototype.animate = function (frames, options) {
+        if (this.matches(".barlayer .point > path")) {
+          document.documentElement.dataset.aaeBarAnimated = "true";
+        }
+        return original.call(this, frames, options);
+      };
+    });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto("/");
+    await page.getByRole("button", { name: "A/B Experiment" }).click();
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "sample.csv", mimeType: "text/csv", buffer: SAMPLE_CSV,
+    });
+    await page.getByRole("button", { name: /Evaluate A\/B/i }).click();
+    const diagnostics = page.getByText("Interactive charts and SRM diagnostics");
+    await diagnostics.click();
+    await expect(page.locator(".barlayer .point path").first()).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-aae-bar-animated", "true");
+    await diagnostics.click();
+    await expect(page.locator(".barlayer .point path")).toHaveCount(0);
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(() => delete document.documentElement.dataset.aaeBarAnimated);
+    await diagnostics.click();
+    await expect(page.locator(".barlayer .point path").first()).toBeVisible();
+    await expect(page.getByText("Loading chart…")).toHaveCount(0);
+    await expect(page.locator("html")).not.toHaveAttribute("data-aae-bar-animated", "true");
+    await expect(page.getByRole("cell", { name: "100.00%" })).toBeVisible();
+  });
+
+  test("captures visual previews on desktop and mobile", async ({ page }, testInfo) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mockBaseApi(page);
+    await page.route("**/api/v1/ab", (route) => route.fulfill({ json: AB_FIXTURE }));
+    await page.route("**/api/v1/profile", (route) => route.fulfill({ json: PROFILE_FIXTURE }));
+    const retention = {
+      source_name: "sample.csv",
+      total_users: 4,
+      overall_windows: [
+        { label: "D1", cohort_size: 4, retained_count: 3, rate: 0.75 },
+        { label: "D7", cohort_size: 4, retained_count: 2, rate: 0.5 },
+      ],
+      cohorts: [
+        { cohort_key: "control", cohort_size: 2, is_empty: false, windows: [
+          { label: "D1", cohort_size: 2, retained_count: 2, rate: 1 },
+          { label: "D7", cohort_size: 2, retained_count: 1, rate: 0.5 },
+        ] },
+        { cohort_key: "treatment", cohort_size: 2, is_empty: false, windows: [
+          { label: "D1", cohort_size: 2, retained_count: 1, rate: 0.5 },
+          { label: "D7", cohort_size: 2, retained_count: 1, rate: 0.5 },
+        ] },
+      ],
+      charts: { retention: {
+        data: [
+          { type: "scatter", name: "Overall", x: ["D1", "D7"], y: [0.75, 0.5], mode: "lines+markers", connectgaps: false },
+          { type: "scatter", name: "control", x: ["D1", "D7"], y: [1, 0.5], mode: "lines+markers", connectgaps: false },
+          { type: "scatter", name: "treatment", x: ["D1", "D7"], y: [0.5, 0.5], mode: "lines+markers", connectgaps: false },
+        ],
+        layout: { title: { text: "Retention Curves" }, yaxis: { title: { text: "Retention Rate" }, range: [0, 1] } },
+      } },
+    };
+    await page.route("**/api/v1/retention", (route) => route.fulfill({ json: retention }));
+
+    const capture = async (name: string) => {
+      await page.waitForLoadState("networkidle");
+      await page.evaluate(async () => { await document.fonts.ready; });
+      await page.mouse.move(0, 0);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: testInfo.outputPath(`visual-${name}.png`),
+        fullPage: true,
+        animations: "disabled",
+        caret: "hide",
+      });
+    };
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await page.getByRole("button", { name: "Schema Validation" }).click();
+    await expect(page.getByRole("heading", { name: "Schema Validation" })).toBeVisible();
+    await capture("01-schema-dark");
+
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "sample.csv", mimeType: "text/csv", buffer: SAMPLE_CSV,
+    });
+    await page.getByRole("button", { name: "Dataset Profile" }).click();
+    await page.getByRole("button", { name: /Run Profile/i }).click();
+    await expect(page.getByText("Rows", { exact: true })).toBeVisible();
+    await expect(page.locator(".aae-plot-surface .main-svg").first()).toBeAttached();
+    await expect(page.getByText("Loading chart…")).toHaveCount(0);
+    await capture("02-profile-dark");
+
+    await page.getByRole("button", { name: "A/B Experiment" }).click();
+    await page.getByRole("button", { name: /Evaluate A\/B/i }).click();
+    await expect(page.getByText("SRM: ok")).toBeVisible();
+    await capture("03-ab-dark");
+    await page.getByText("Interactive charts and SRM diagnostics").click();
+    await expect(page.locator(".barlayer .point path").first()).toBeVisible();
+    await expect(page.getByText("Loading chart…")).toHaveCount(0);
+    await capture("04-ab-charts-dark");
+
+    await page.getByRole("button", { name: "Retention", exact: true }).click();
+    await page.getByRole("button", { name: "Compute Retention" }).click();
+    await expect(page.locator(".scatterlayer .js-line").first()).toBeVisible();
+    await expect(page.getByText("Loading chart…")).toHaveCount(0);
+    await capture("05-retention-dark");
+    await page.getByRole("button", { name: "Light theme" }).click();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+    await expect(page.locator(".scatterlayer .js-line").first()).toBeVisible();
+    await expect(page.getByText("Loading chart…")).toHaveCount(0);
+    await capture("06-retention-light");
+    await page.getByRole("button", { name: "Dark theme" }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expect(page.locator(".scatterlayer .js-line").first()).toBeVisible();
+    await expect(page.getByText("Loading chart…")).toHaveCount(0);
+    await capture("07-retention-mobile");
+  });
+
 });

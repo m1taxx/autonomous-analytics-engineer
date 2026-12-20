@@ -37,7 +37,9 @@ describe("deferred Plotly charts", () => {
     await waitFor(() => expect(library.react).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
     const [host, data, layout] = library.react.mock.calls[0];
-    expect(data).toEqual(figure.data);
+    expect(data).toMatchObject(figure.data);
+    expect(data[0]).toMatchObject({ marker: { color: "#bba5ed" } });
+    expect(figure.data[0]).not.toHaveProperty("marker");
     expect(layout).toMatchObject({ title: "Example", paper_bgcolor: "rgba(0,0,0,0)" });
     unmount();
     expect(library.purge).toHaveBeenCalledWith(host);

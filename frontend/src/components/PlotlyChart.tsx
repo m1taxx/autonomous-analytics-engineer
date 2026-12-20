@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { loadPlotly } from "./loadPlotly";
+import { animateChartMarks } from "./chartMotion";
 import type { PlotlyFigure } from "../types/api";
 
 interface PlotlyChartProps {
@@ -25,43 +26,63 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
     let rendering = false;
     let plotly: Awaited<ReturnType<typeof loadPlotly>> | undefined;
     let observer: ResizeObserver | undefined;
+    let animations: Animation[] = [];
     setStatus("loading");
 
-    const textColor = dark ? "#eee9e7" : "#31292d";
-    const gridColor = dark ? "#40383c" : "#ded5df";
+    const textColor = dark ? "#ededf2" : "#31292d";
+    const gridColor = dark ? "#303139" : "#ded5df";
     const surfaceBg = "rgba(0,0,0,0)";
 
     const baseLayout = figure.layout ?? {};
+    const palette = dark ? ["#bba5ed", "#91919f", "#91c5b5", "#d8ae83", "#98b4e8"] : ["#7653aa", "#70656a", "#407d63", "#a06631", "#3762a6"];
+    const yaxis = baseLayout.yaxis as Record<string, unknown> | undefined;
+    const yTitle = yaxis?.title;
+    const yTitleText = typeof yTitle === "string" ? yTitle : (yTitle as { text?: string } | undefined)?.text;
+    const isRateAxis = /rate|ratio|share/i.test(yTitleText ?? "");
     const themedLayout: Record<string, unknown> = {
       ...baseLayout,
       autosize: true,
       height,
       paper_bgcolor: surfaceBg,
       plot_bgcolor: surfaceBg,
-      colorway: dark ? ["#c3a7ed", "#8d8280", "#8fb4a3", "#d4a478"] : ["#7653aa", "#70656a", "#407d63", "#a06631"],
+      colorway: palette,
+      barcornerradius: 7,
+      bargap: 0.32,
+      legend: { ...(baseLayout.legend as Record<string, unknown> | undefined), orientation: "h", y: 1.04, x: 0, font: { size: 11 } },
+      hoverlabel: { bgcolor: dark ? "#27282d" : "#fffdfc", bordercolor: gridColor, font: { color: textColor, size: 12 } },
       font: {
         color: textColor,
-        family: "Inter, ui-sans-serif, system-ui, sans-serif",
+        family: "Manrope, ui-sans-serif, system-ui, sans-serif",
       },
       xaxis: {
         ...(baseLayout.xaxis as Record<string, unknown> | undefined),
         gridcolor: gridColor,
         zerolinecolor: gridColor,
+        showgrid: false,
+        automargin: true,
       },
       yaxis: {
-        ...(baseLayout.yaxis as Record<string, unknown> | undefined),
+        ...yaxis,
+        ...(isRateAxis ? { tickformat: ".0%" } : {}),
+        automargin: true,
         gridcolor: gridColor,
         zerolinecolor: gridColor,
       },
-      margin: { t: 48, r: 20, b: 48, l: 56 },
+      margin: { t: 78, r: 24, b: 56, l: 62 },
     };
 
-    const palette = dark ? ["#c3a7ed", "#8d8280"] : ["#7653aa", "#70656a"];
     const traces = figure.data.map((trace, index) => {
       const marker = trace.marker as Record<string, unknown> | undefined;
-      return marker && typeof marker.color === "string"
-        ? { ...trace, marker: { ...marker, color: palette[index % palette.length] } }
-        : trace;
+      const color = palette[index % palette.length];
+      if (trace.type === "bar") {
+        return { ...trace, marker: { ...marker, color, line: { width: 0 } } };
+      }
+      if (trace.type === "scatter") {
+        const line = trace.line as Record<string, unknown> | undefined;
+        return { ...trace, line: { ...line, width: index === 0 ? 3.5 : 2.5, color },
+          marker: { ...marker, color, size: index === 0 ? 7 : 5 } };
+      }
+      return trace;
     });
     void (async () => {
       try {
@@ -74,6 +95,7 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
           displaylogo: false,
         });
         if (!active) return;
+        animations = animateChartMarks(el);
         setStatus("ready");
 
         // Resize the existing plot rather than rebuilding it on every
@@ -105,6 +127,7 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
     return () => {
       active = false;
       observer?.disconnect();
+      animations.forEach((animation) => animation.cancel());
       el.remove();
       if (plotly && !rendering) plotly.purge(el);
     };
@@ -116,7 +139,7 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
 
   return (
     <div
-      className="w-full rounded-xl bg-[var(--aae-surface)] p-3"
+      className="aae-plot-surface w-full rounded-xl bg-[var(--aae-surface)] p-3"
       style={{ minHeight: height }}
     >
       <div ref={containerRef} />
