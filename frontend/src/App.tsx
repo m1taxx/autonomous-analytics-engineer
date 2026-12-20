@@ -9,12 +9,14 @@ import {
   Menu,
   Moon,
   ShieldCheck,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
 import {
   fetchHealth,
   runABTest,
+  runAutonomous,
   runProfile,
   runRetention,
   runValidate,
@@ -24,24 +26,27 @@ import { GlassOptics } from "./components/GlassOptics";
 import { trackGlassLight, releaseGlassLight } from "./components/glassInteraction";
 import type {
   ABResponse,
+  AutonomousResponse,
   HealthResponse,
   ProfileResponse,
   RetentionResponse,
   ValidationResponse,
 } from "./types/api";
 import { ABTestView, type ABFormState } from "./views/ABTestView";
+import { AutonomousAnalysisView } from "./views/AutonomousAnalysisView";
 import { ProfileView } from "./views/ProfileView";
 import { RetentionView } from "./views/RetentionView";
 import { SqlEditorView } from "./views/SqlEditorView";
 import { DEFAULT_SCHEMA_JSON, ValidateView } from "./views/ValidateView";
 
-type TabId = "profile" | "validate" | "ab" | "retention" | "sql";
+type TabId = "profile" | "validate" | "ab" | "retention" | "autonomous" | "sql";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
   { id: "profile", label: "Dataset Profile", icon: BarChart3 },
   { id: "validate", label: "Schema Validation", icon: ShieldCheck },
   { id: "ab", label: "A/B Experiment", icon: FlaskConical },
   { id: "retention", label: "Retention", icon: LineChart },
+  { id: "autonomous", label: "Autonomous Analysis", icon: Sparkles },
   { id: "sql", label: "SQL Editor", icon: Database },
 ];
 
@@ -94,6 +99,11 @@ export default function App() {
   const [retError, setRetError] = useState<string | null>(null);
   const [retReport, setRetReport] = useState<RetentionResponse | null>(null);
 
+  const [autoQuestion, setAutoQuestion] = useState("");
+  const [autoLoading, setAutoLoading] = useState(false);
+  const [autoError, setAutoError] = useState<string | null>(null);
+  const [autoReport, setAutoReport] = useState<AutonomousResponse | null>(null);
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     try {
@@ -127,6 +137,8 @@ export default function App() {
     setAbError(null);
     setRetReport(null);
     setRetError(null);
+    setAutoReport(null);
+    setAutoError(null);
   };
 
   const handleRunProfile = async () => {
@@ -180,6 +192,21 @@ export default function App() {
       setRetError(err instanceof Error ? err.message : String(err));
     } finally {
       setRetLoading(false);
+    }
+  };
+
+  const handleRunAutonomous = async () => {
+    if (!file) return;
+    setAutoLoading(true);
+    setAutoError(null);
+    try {
+      setAutoReport(
+        await runAutonomous({ file, question: autoQuestion, sheet, summarize }),
+      );
+    } catch (err) {
+      setAutoError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutoLoading(false);
     }
   };
 
@@ -373,6 +400,20 @@ export default function App() {
               error={retError}
               report={retReport}
               onRun={() => void handleRunRetention()}
+            />
+          ) : null}
+
+          {activeTab === "autonomous" ? (
+            <AutonomousAnalysisView
+              file={file}
+              question={autoQuestion}
+              onQuestionChange={setAutoQuestion}
+              summarize={summarize}
+              onSummarizeChange={setSummarize}
+              loading={autoLoading}
+              error={autoError}
+              report={autoReport}
+              onRun={() => void handleRunAutonomous()}
             />
           ) : null}
 
