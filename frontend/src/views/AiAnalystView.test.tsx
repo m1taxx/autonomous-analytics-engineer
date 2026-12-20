@@ -139,8 +139,11 @@ describe("AiAnalystView", () => {
     fireEvent.click(screen.getByLabelText("Send message"));
 
     expect(await screen.findByText("ab")).toBeInTheDocument();
-    expect(screen.getByText("Verified")).toBeInTheDocument();
-    expect(screen.getByText("Rows:")).toBeInTheDocument();
+    expect(await screen.findByText("Calculations validated")).toBeInTheDocument();
+    const disclosure = screen.getByText("Evidence (1)");
+    expect(disclosure.closest("details")?.open).toBe(false);
+    fireEvent.click(disclosure);
+    expect(screen.getByText("Rows")).toBeInTheDocument();
     expect(screen.getByTestId("mock-plotly-chart")).toBeInTheDocument();
     expect(screen.getByText(/deterministic · aae-agent-v1/i)).toBeInTheDocument();
 
