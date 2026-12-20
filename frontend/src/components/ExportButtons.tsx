@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Copy, Download, FileJson } from "lucide-react";
-import { downloadTextFile, exportJsonReport } from "../utils/export";
+import { Copy, Download, FileJson, Printer } from "lucide-react";
+import { downloadTextFile, exportJsonReport, exportPdfReport } from "../utils/export";
 
 interface ExportButtonsProps {
   baseName: string;
@@ -31,7 +31,7 @@ export function ExportButtons({ baseName, data, markdown }: ExportButtonsProps) 
   }
 
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="aae-no-print flex flex-wrap gap-2">
       <button
         type="button"
         onClick={() => exportJsonReport(`${baseName}.json`, data)}
@@ -53,6 +53,14 @@ export function ExportButtons({ baseName, data, markdown }: ExportButtonsProps) 
       >
         <Download className="h-3.5 w-3.5 text-[var(--aae-accent)]" />
         Export Markdown
+      </button>
+      <button
+        type="button"
+        onClick={() => exportPdfReport(baseName, markdown)}
+        className="aae-glass inline-flex items-center gap-1.5 rounded-lg bg-[var(--aae-surface)] px-3 py-1.5 text-xs font-medium"
+      >
+        <Printer className="h-3.5 w-3.5 text-[var(--aae-accent)]" />
+        Export PDF
       </button>
       <button
         type="button"
