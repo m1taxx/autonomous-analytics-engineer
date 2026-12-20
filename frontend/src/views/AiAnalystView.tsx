@@ -61,6 +61,7 @@ function saveChatHistory(messages: AgentChatMessage[]): void {
       plan: m.plan,
       phases: m.phases,
       interrupted: m.interrupted,
+      errorMessage: m.errorMessage,
       tools: m.tools,
       validation: m.validation,
       evidence: m.evidence,
@@ -165,7 +166,7 @@ export function AiAnalystView({
       charts: [],
     };
 
-    const priorHistory = messages.slice(-20).map((m) => ({
+    const priorHistory = messages.filter((m) => !m.interrupted && m.content.trim()).slice(-20).map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -256,7 +257,7 @@ export function AiAnalystView({
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
       setMessages((prev) =>
-        prev.map((m) => m.id === assistantId ? { ...m, interrupted: true } : m),
+        prev.map((m) => m.id === assistantId ? { ...m, interrupted: true, errorMessage: msg } : m),
       );
     } finally {
       if (abortRef.current === controller) {

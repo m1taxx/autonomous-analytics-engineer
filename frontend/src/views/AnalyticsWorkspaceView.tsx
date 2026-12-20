@@ -96,6 +96,7 @@ function saveSessions(sessions: WorkspaceChatSession[]): void {
         plan: m.plan,
         phases: m.phases,
         interrupted: m.interrupted,
+        errorMessage: m.errorMessage,
         tools: m.tools,
         validation: m.validation,
         evidence: m.evidence,
@@ -290,6 +291,7 @@ export function AnalyticsWorkspaceView({
     };
 
     const nextHistory = activeSession.messages
+      .filter((m) => !m.interrupted && m.content.trim())
       .slice(-20)
       .map((m) => ({ role: m.role, content: m.content }));
 
@@ -374,10 +376,10 @@ export function AnalyticsWorkspaceView({
         controller.signal,
       );
     } catch (err) {
-      patchAssistant((m) => ({ ...m, interrupted: true }));
-      if ((err as { name?: string })?.name !== "AbortError") {
-        setError(err instanceof Error ? err.message : "Agent request failed.");
-      }
+      const aborted = (err as { name?: string })?.name === "AbortError";
+      const errorMessage = aborted ? undefined : err instanceof Error ? err.message : "Agent request failed.";
+      patchAssistant((m) => ({ ...m, interrupted: true, errorMessage }));
+      if (errorMessage) setError(errorMessage);
     } finally {
       setSending(false);
       setActiveResponseId(null);

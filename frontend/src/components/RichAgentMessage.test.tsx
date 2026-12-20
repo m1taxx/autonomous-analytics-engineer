@@ -60,6 +60,17 @@ describe("Rich analytical response", () => {
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
+  it("shows the request error and exposes retry after interruption", () => {
+    const retry = vi.fn();
+    render(<RichAgentMessage message={{ ...message, interrupted: true,
+      errorMessage: "Agent analysis failed. Retry or check server logs." }}
+      dark active={false} onRetry={retry}/>);
+    expect(screen.getByRole("alert")).toHaveTextContent("Agent analysis failed");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Export Markdown" })).not.toBeInTheDocument();
+  });
+
   it("labels model prose separately from numerical validation", () => {
     render(<RichAgentMessage message={{ ...message, evidence: [], content: "Result.\n**AI Interpretation:**\nUnverified meaning. [[ev_id,ev_x]]" }} dark active={false}/>);
     expect(screen.getByText("Meaning not independently verified")).toBeInTheDocument();

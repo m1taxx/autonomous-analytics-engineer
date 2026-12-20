@@ -1,6 +1,7 @@
 """Bounded LangGraph Agentic AI Engine with real LLM planning and live SSE."""
 
 import json
+import logging
 import re
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -36,6 +37,9 @@ from aae.llm import DisabledProvider, LLMGateway, LLMProvider
 from aae.llm.sanitizer import _safe_text
 
 
+logger = logging.getLogger(__name__)
+
+
 class AgentState(TypedDict, total=False):
     message: str
     history: list[dict[str, str]]
@@ -68,6 +72,21 @@ class AgentState(TypedDict, total=False):
     llm_provider_factory: Callable[[], LLMProvider] | None
 
 
+def _choice_followup(question: str) -> bool:
+    return bool(re.search(
+        r"\b(?:choose|recommend|pick|which (?:one|is better))\b"
+        r"|посовет|рекоменд|выбрат|выбер|какой лучше|какая лучше",
+        question.lower(),
+    ))
+
+
+def _significance_followup(question: str) -> bool:
+    return bool(re.search(
+        r"\bsignifican|p[- ]?value|значим|статистическ",
+        question.lower(),
+    ))
+
+
 def _retention_group_question(question: str, history: Sequence[Any] = ()) -> bool:
     lower = question.lower()
     retention = re.search(
@@ -79,14 +98,24 @@ def _retention_group_question(question: str, history: Sequence[Any] = ()) -> boo
         r"|групп|вариант|верси|когорт|сегмент",
         lower,
     )
-    if not group:
-        return False
-    if retention:
+    if group and retention:
         return True
-    if re.search(r"a/b|experiment|эксперимент|correlat|коррел", lower):
+    if not (group or _choice_followup(question)
+            or _significance_followup(question)):
         return False
-    previous = next((m for m in reversed(history) if m.role == "user"), None)
-    return bool(previous and _retention_group_question(previous.content))
+    if re.search(r"a/b|experiment|эксперимент|correlat|коррел|\bsql\b|regress|регресс", lower):
+        return False
+    # Only prior user turns are trusted to establish the analytical topic.
+    # Walk back through short follow-ups, stopping at an unrelated request.
+    for previous in reversed(history):
+        if previous.role != "user":
+            continue
+        if _retention_group_question(previous.content):
+            return True
+        if not (_choice_followup(previous.content)
+                or _significance_followup(previous.content)):
+            break
+    return False
 
 
 def _build_evidence_reply(
@@ -200,6 +229,15 @@ def _build_evidence_reply(
                             f"{label}: лучший retention — {names}." if ru else
                             f"{label}: highest retention — {names}."
                         )
+                if _choice_followup(question) and wins:
+                    parts.append(
+                        "**Рекомендация:** если цель — удержание, предпочтение группе "
+                        "с более высоким наблюдаемым retention; перед внедрением "
+                        "проверьте SRM и статистическую значимость." if ru else
+                        "**Recommendation:** if retention is the goal, prefer the "
+                        "group with higher observed retention; check SRM and "
+                        "statistical significance before rolling out the change."
+                    )
                 parts.append(
                     "Сравнение описательное; значимость требует отдельного теста."
                     if ru else
@@ -245,6 +283,20 @@ def _build_evidence_reply(
                 parts.append(
                     f"**Correlations**: **[[ev_corr_count]]** pairs found "
                     f"(strongest: {pair}, r = [[ev_corr_top_r]])."
+                )
+
+    if "group_agg" in executed_tools:
+        result = (payload.get("workspace_results") or {}).get("group_agg") or {}
+        if result:
+            title = "Агрегация по группам" if ru else "Group aggregation"
+            parts.append(
+                f"**{title}**: {result['agg']}({result['metric']}) "
+                f"by {result['group_by']}."
+            )
+            for i, _ in enumerate(result.get("groups", [])[:20]):
+                parts.append(
+                    f"**[[ev_group_{i}_name]]**: [[ev_group_{i}_value]] "
+                    f"(n = [[ev_group_{i}_count]])."
                 )
 
     if "sql_query" in executed_tools:
@@ -330,12 +382,21 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
 
     # A clear retention-by-group request needs no expensive LLM tool selection.
     # Preserve the planner for mixed or ambiguous analytical requests.
-    if _retention_group_question(state["message"], history_msgs) and set(
-        select_chat_tools(state["message"], history_msgs)
-    ) <= {"profile", "retention"}:
+    group_context = _retention_group_question(state["message"], history_msgs)
+    selected = set(select_chat_tools(state["message"], history_msgs))
+    significance = _significance_followup(state["message"])
+    if group_context and (
+        selected <= {"profile", "retention"}
+        or (significance and selected <= {"profile", "retention", "ab"})
+        or (_choice_followup(state["message"])
+            and selected <= {"profile", "retention", "ab"})
+    ):
+        planned = [{"tool": "retention", "params": {}}]
+        if significance:
+            planned.append({"tool": "ab", "params": {}})
         return {
             "iteration": iteration,
-            "planned_raw": [{"tool": "retention", "params": {}}],
+            "planned_raw": planned,
             "plan_mode": "deterministic",
             "plan_error": None,
         }
@@ -493,7 +554,18 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
         handler = TOOL_HANDLERS.get(call.tool)
         if handler is None:
             continue
-        summary = handler(table, call.params, ctx)
+        try:
+            summary = handler(table, call.params, ctx)
+        except Exception:
+            # A tool failure must not terminate an otherwise useful SSE response.
+            # Log the traceback server-side; do not expose local paths or raw data.
+            logger.exception("Agent tool failed: %s", call.tool)
+            records.append(ToolExecutionRecord(
+                tool=call.tool,
+                status="error",
+                summary="Tool execution failed; see server logs.",
+            ))
+            continue
         executed_names.append(call.tool)
         records.append(
             ToolExecutionRecord(tool=call.tool, status="ok", summary=summary)
@@ -503,7 +575,7 @@ def _tool_executor_node(state: AgentState) -> dict[str, Any]:
         "source_name": table.source_name,
         "rows": ctx.get("rows", len(table.rows)),
         "columns": ctx.get("columns", len(table.columns)),
-        "duplicate_rows": ctx.get("duplicate_rows", 0),
+        "duplicate_rows": ctx.get("duplicate_rows"),
         "numeric_columns": list(ctx.get("numeric_columns", ())),
         "categorical_columns": list(ctx.get("categorical_columns", ())),
         "binary_columns": list(ctx.get("binary_columns", ())),
@@ -540,6 +612,14 @@ def _result_validator_node(state: AgentState) -> dict[str, Any]:
         state.get("executed_tools") or [],
         store,
     )
+    for record in state.get("tool_records") or []:
+        if record.status != "ok":
+            checks.append(ValidationCheck(
+                name="tool_execution",
+                status="error",
+                message=f"{record.tool}: {record.summary}",
+            ))
+            is_valid = False
     return {
         "validation_checks": checks,
         "validation_ok": is_valid,
@@ -552,6 +632,18 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
     executed_tools = state.get("executed_tools") or []
 
     template_text = _build_evidence_reply(state["message"], executed_tools, payload)
+    failed_tools = [
+        record.tool for record in state.get("tool_records") or []
+        if record.status != "ok"
+    ]
+    if failed_tools:
+        failed = ", ".join(failed_tools)
+        warning = (
+            f"Не все расчёты завершены: {failed}. Результат неполный."
+            if _is_cyrillic(state["message"]) else
+            f"Some tools failed: {failed}. Results are incomplete."
+        )
+        template_text = f"{warning}\n\n{template_text}"
     resolved_text, grounding_check = validate_synthesized_text(template_text, store)
 
     used_fallback = True
@@ -578,6 +670,7 @@ def _synthesizer_node(state: AgentState) -> dict[str, Any]:
         and not state.get("llm_unavailable")
         and remaining > 0
         and not group_comparison
+        and not failed_tools
     ):
         provider = factory()
         if not isinstance(provider, DisabledProvider):
@@ -769,7 +862,7 @@ def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def stream_agent_live(
+def _stream_agent_live(
     table: AnalyticsTable,
     message: str,
     *,
@@ -893,6 +986,30 @@ def stream_agent_live(
             "elapsed_ms": round((time.monotonic() - started_at) * 1000),
         },
     )
+
+
+def stream_agent_live(
+    table: AnalyticsTable,
+    message: str,
+    *,
+    history: Sequence[dict[str, str]] | None = None,
+    limits: AgentLimits | None = None,
+    use_llm: bool = False,
+    llm_provider_factory: Callable[[], LLMProvider] | None = None,
+    extra_tables: dict[str, AnalyticsTable] | None = None,
+) -> Iterator[str]:
+    """Report unexpected stream failures without leaking exception details."""
+    try:
+        yield from _stream_agent_live(
+            table, message, history=history, limits=limits, use_llm=use_llm,
+            llm_provider_factory=llm_provider_factory, extra_tables=extra_tables,
+        )
+    except Exception:
+        logger.exception("Agent stream failed")
+        yield _sse("error", {
+            "code": "agent_stream_failed",
+            "message": "Agent analysis failed. Retry or check server logs.",
+        })
 
 
 def stream_agent_events(result: dict[str, Any]) -> Iterator[str]:

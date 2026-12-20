@@ -320,6 +320,9 @@ export async function streamAgent(
     if (dataLines.length === 0) return;
     const payload = JSON.parse(dataLines.join("\n")) as unknown;
     if (eventName === "phase") handlers.onPhase?.(payload as AgentPhaseEvent);
+    else if (eventName === "error") {
+      throw new Error((payload as { message?: string }).message || "Agent analysis failed.");
+    }
     else if (eventName === "plan") handlers.onPlan?.(payload as AgentPlanEvent);
     else if (eventName === "tool") handlers.onTool?.(payload as ChatToolCall);
     else if (eventName === "validation") {

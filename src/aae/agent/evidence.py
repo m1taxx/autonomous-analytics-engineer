@@ -212,6 +212,23 @@ def populate_evidence_from_payload(
                     win.get("retained_count"), "retention", digits=0,
                 )
 
+    if "group_agg" in executed_tools:
+        result = (payload.get("workspace_results") or {}).get("group_agg") or {}
+        for i, group in enumerate(result.get("groups", [])[:20]):
+            prefix = f"ev_group_{i}"
+            store.add(
+                f"{prefix}_name", f"Group {i + 1} name",
+                group["group"], "group_agg",
+            )
+            store.add(
+                f"{prefix}_value", f"Group {i + 1} aggregate",
+                group["value"], "group_agg", digits=6,
+            )
+            store.add(
+                f"{prefix}_count", f"Group {i + 1} size",
+                group["count"], "group_agg", digits=0,
+            )
+
     anomalies = payload.get("anomalies") or []
     if "anomalies" in executed_tools:
         store.add(
