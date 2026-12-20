@@ -9,7 +9,13 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from aae.llm.models import LLMRequest, LLMResponse
+from aae.llm.models import (
+    ConnectionTestResult,
+    LLMRequest,
+    LLMResponse,
+    ModelInfo,
+    ProviderCapabilities,
+)
 
 DEFAULT_OLLAMA_HOST = "127.0.0.1"
 DEFAULT_OLLAMA_PORT = 11434
@@ -50,6 +56,63 @@ class OllamaProvider:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.keep_alive = keep_alive
+        self.capabilities = ProviderCapabilities(
+            streaming=True,
+            model_listing=True,
+            tool_calling=False,
+            json_mode=False,
+            is_local=True,
+            requires_api_key=False,
+            supports_custom_endpoint=True,
+        )
+
+    def list_models(self, *, timeout_s: float = 3.0) -> list[ModelInfo]:
+        """List locally pulled models via Ollama /api/tags."""
+        with urllib.request.urlopen(
+            f"{self.base_url}/api/tags", timeout=timeout_s
+        ) as resp:
+            payload = json.loads(resp.read(1_048_576).decode("utf-8"))
+        models: list[ModelInfo] = []
+        for item in payload.get("models", []):
+            if isinstance(item, dict) and item.get("name"):
+                name = str(item["name"])
+                models.append(ModelInfo(id=name, name=name))
+        return models
+
+    def test_connection(self, *, timeout_s: float = 3.0) -> ConnectionTestResult:
+        """Probe Ollama /api/tags and verify the configured model is available."""
+        started = time.perf_counter()
+        try:
+            models = self.list_models(timeout_s=timeout_s)
+            ids = [m.id for m in models]
+            available = self.model in ids or (
+                ":" not in self.model and f"{self.model}:latest" in ids
+            )
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            return ConnectionTestResult(
+                ok=True,
+                provider=self.name,
+                model=self.model,
+                status="ready" if available else "model_missing",
+                latency_ms=latency_ms,
+                models=ids[:100],
+                message=(
+                    f"Ollama ready with model '{self.model}'."
+                    if available
+                    else f"Ollama reachable, but model '{self.model}' is missing."
+                ),
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            return ConnectionTestResult(
+                ok=False,
+                provider=self.name,
+                model=self.model,
+                status="unreachable",
+                latency_ms=latency_ms,
+                error_code="unreachable",
+                message=f"Ollama is unreachable: {exc}",
+            )
 
     def _build_prompt(self, request: LLMRequest) -> str:
         # Compact JSON reduces prompt tokens significantly on CPU-only Ollama.
@@ -103,9 +166,7 @@ class OllamaProvider:
             ) from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, TimeoutError):
-                raise TimeoutError(
-                    f"Ollama request timed out: {exc.reason}"
-                ) from exc
+                raise TimeoutError(f"Ollama request timed out: {exc.reason}") from exc
             raise RuntimeError(f"Ollama is unreachable: {exc.reason}") from exc
 
         try:
@@ -120,11 +181,16 @@ class OllamaProvider:
         if not isinstance(text, str) or not text.strip():
             raise RuntimeError("Ollama returned an empty or missing 'response' field.")
 
+        in_tok = _parse_token_count(data.get("prompt_eval_count"))
+        out_tok = _parse_token_count(data.get("eval_count"))
+        usage_known = "prompt_eval_count" in data or "eval_count" in data
         return LLMResponse(
             text=text.strip(),
-            input_tokens=_parse_token_count(data.get("prompt_eval_count")),
-            output_tokens=_parse_token_count(data.get("eval_count")),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
             estimated_cost_usd=0.0,
+            cost_known=True,
+            usage_known=usage_known,
         )
 
     def generate_stream(
@@ -198,9 +264,7 @@ class OllamaProvider:
             ) from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, TimeoutError):
-                raise TimeoutError(
-                    f"Ollama stream timed out: {exc.reason}"
-                ) from exc
+                raise TimeoutError(f"Ollama stream timed out: {exc.reason}") from exc
             raise RuntimeError(f"Ollama is unreachable: {exc.reason}") from exc
 
         text = "".join(chunks).strip()

@@ -97,7 +97,8 @@ def local_llm_status(factory: Callable[[], LLMProvider]) -> dict[str, Any]:
         ) as response:
             payload = json.loads(response.read(1_048_576))
         model_names = {
-            item.get("name") for item in payload.get("models", [])
+            item.get("name")
+            for item in payload.get("models", [])
             if isinstance(item, dict)
         }
         available = provider.model in model_names or (
@@ -147,6 +148,10 @@ def attach_optional_summary(
     summarize: bool,
     gateway_method: str,
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
+    allow_external: bool = False,
+    on_usage: Callable[[Any], None] | None = None,
+    max_tokens_per_request: int | None = None,
+    max_cost_usd_per_request: float | None = None,
 ) -> dict[str, Any]:
     """Optionally attach an allowlist-sanitized LLM summary (with fallback)."""
     if not summarize:
@@ -157,9 +162,14 @@ def attach_optional_summary(
         if llm_provider_factory is not None
         else DisabledProvider()
     )
-    gateway = LLMGateway(provider)
+    gateway = LLMGateway(
+        provider,
+        on_usage=on_usage,
+        max_tokens_per_request=max_tokens_per_request,
+        max_cost_usd_per_request=max_cost_usd_per_request,
+    )
     summarize_fn = getattr(gateway, gateway_method)
-    summary_result = summarize_fn(payload)
+    summary_result = summarize_fn(payload, allow_external=allow_external)
 
     enriched = dict(payload)
     enriched["summary"] = summary_to_dict(summary_result)

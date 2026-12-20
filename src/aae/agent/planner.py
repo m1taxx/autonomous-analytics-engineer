@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from aae.agent.tools import TOOL_SCHEMAS
-from aae.llm import DisabledProvider, LLMProvider
+from aae.llm import LLMProvider, is_provider_call_allowed
 from aae.llm.models import LLMRequest
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
@@ -68,15 +68,17 @@ def plan_with_llm(
     tables: dict[str, list[str]] | None = None,
     prior_errors: list[str] | None = None,
     timeout_s: float = 30.0,
+    allow_external: bool = False,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """Ask a local LLM provider to produce a structured JSON tool plan.
+    """Ask an allowed LLM provider to produce a structured JSON tool plan.
 
     Only dataset column names (no raw rows) are included in the payload.
     """
-    if isinstance(provider, DisabledProvider):
-        return None, "LLM provider is disabled."
-    if getattr(provider, "is_external", False):
-        return None, "External LLM providers are blocked by default for planning."
+    allowed, block_reason = is_provider_call_allowed(
+        provider, allow_external=allow_external
+    )
+    if not allowed:
+        return None, block_reason or "LLM provider is blocked."
 
     payload: dict[str, Any] = {
         "question": message,

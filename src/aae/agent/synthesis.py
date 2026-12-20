@@ -16,7 +16,7 @@ from aae.agent.validator import (
     validate_synthesized_text,
     verify_claims_with_context,
 )
-from aae.llm import DisabledProvider, LLMProvider
+from aae.llm import LLMProvider
 from aae.llm.models import LLMRequest
 
 _CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁіїєґІЇЄҐ]")
@@ -417,9 +417,7 @@ def _classify_reason_and_expected(
     return "unsupported_claim", None
 
 
-def _check_statistical_conclusion(
-    sentence: str, store: EvidenceStore
-) -> str | None:
+def _check_statistical_conclusion(sentence: str, store: EvidenceStore) -> str | None:
     """Flag claims of statistical significance contradicted by Evidence."""
     match = _STAT_SIGNIFICANT_RE.search(sentence)
     if not match:
@@ -690,9 +688,7 @@ def _compose_partial_fallback(
         not has_partial or summary_text.strip() not in verified_part
     ):
         heading = (
-            "**Проверенная сводка по данным:**"
-            if ru
-            else "**Verified data summary:**"
+            "**Проверенная сводка по данным:**" if ru else "**Verified data summary:**"
         )
         sections.append(f"{heading}\n\n{summary_text.strip()}")
     return "\n\n".join(sections), has_partial
@@ -710,8 +706,11 @@ def synthesize_research_answer(
     max_repair_attempts: int = 1,
     budget: Any = None,
     on_token: Callable[[str], None] | None = None,
+    allow_external: bool = False,
 ) -> SynthesisResult:
     """Generate a natural, verified answer from research observations."""
+    from aae.llm.security import is_provider_call_allowed
+
     ru = _is_ru(question)
     fallback_text = _deterministic_summary(
         result,
@@ -732,17 +731,19 @@ def synthesize_research_answer(
             verified=False,
             fallback_reason="cancelled",
         )
-    if (
-        provider is None
-        or isinstance(provider, DisabledProvider)
-        or getattr(provider, "is_external", False)
-    ):
+    allowed, block_reason = is_provider_call_allowed(
+        provider, allow_external=allow_external
+    )
+    if not allowed:
+        is_ext_block = bool(
+            provider is not None and getattr(provider, "is_external", False)
+        )
         return SynthesisResult(
             text=fallback_text,
             mode="deterministic_fallback",
             verified=True,
             used_fallback=True,
-            fallback_reason="deterministic",
+            fallback_reason=("consent_required" if is_ext_block else "deterministic"),
         )
     if budget is not None and budget.is_exhausted():
         text, _ = _compose_partial_fallback(

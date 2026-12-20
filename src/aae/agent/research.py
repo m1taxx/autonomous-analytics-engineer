@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from aae.agent.tools import TOOL_SCHEMAS
-from aae.llm import DisabledProvider, LLMProvider
+from aae.llm import LLMProvider
 from aae.llm.models import LLMRequest
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
@@ -24,7 +24,7 @@ _RESEARCH_PROMPT = (
     '"params": {...}, "reason": "<brief rationale>"}\n'
     '  {"action": "clarify", "question": "<specific question for the user>"}\n'
     '  {"action": "finish", "reason": "<why evidence is sufficient>"}\n'
-    "Use 'text_to_sql' with {\"question\": \"...\"} when custom aggregations, "
+    'Use \'text_to_sql\' with {"question": "..."} when custom aggregations, '
     "JOINs, filters, or window queries are needed; it validates and self-corrects "
     "SQL automatically. "
     "Prefer calling tools to verify hypotheses before finishing. "
@@ -106,9 +106,7 @@ def _compact_tool_catalog() -> dict[str, str]:
         props = meta["parameters"].get("properties", {})
         param_names = ", ".join(props.keys())
         desc = str(meta["description"]).split(".", 1)[0]
-        catalog[name] = (
-            f"{desc} (params: {param_names})" if param_names else desc
-        )
+        catalog[name] = f"{desc} (params: {param_names})" if param_names else desc
     return catalog
 
 
@@ -123,12 +121,16 @@ def decide_next_research_step(
     prior_errors: list[str] | None = None,
     timeout_s: float = 30.0,
     cancel_event: Any = None,
+    allow_external: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Ask the LLM to decide the next step in the multi-step research loop."""
-    if isinstance(provider, DisabledProvider):
-        return None, "LLM provider is disabled."
-    if getattr(provider, "is_external", False):
-        return None, "External LLM providers are blocked by default for planning."
+    from aae.llm.security import is_provider_call_allowed
+
+    allowed, block_reason = is_provider_call_allowed(
+        provider, allow_external=allow_external
+    )
+    if not allowed:
+        return None, block_reason or "LLM provider is blocked."
     if cancel_event is not None and cancel_event.is_set():
         return None, "Research step cancelled."
 

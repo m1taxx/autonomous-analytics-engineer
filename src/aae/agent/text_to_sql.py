@@ -9,7 +9,7 @@ from typing import Any
 
 from aae.agent.schema import build_warehouse_schema_metadata
 from aae.analytics import AnalyticsTable
-from aae.llm import DisabledProvider, LLMProvider
+from aae.llm import LLMProvider
 from aae.llm.models import LLMRequest
 from aae.sql.models import SQLValidationError
 from aae.sql.validator import validate_read_only_sql
@@ -22,7 +22,7 @@ _TEXT_TO_SQL_PROMPT = (
     "Generate a single safe, read-only SELECT or WITH query answering the user's "
     "question using ONLY the table aliases and column names from the provided schema. "
     "Never use filesystem, network, DDL, DML, COPY, ATTACH, INSTALL, or LOAD. "
-    "Return ONLY the SQL query (or JSON {\"sql\": \"...\"}), with no explanation."
+    'Return ONLY the SQL query (or JSON {"sql": "..."}), with no explanation.'
 )
 
 
@@ -79,19 +79,18 @@ def run_text_to_sql(
     timeout_s: float = 10.0,
     llm_timeout_s: float = 30.0,
     budget: Any = None,
+    allow_external: bool = False,
 ) -> TextToSQLResult:
     """Generate, validate, execute, and self-correct a read-only analytical query."""
-    if isinstance(provider, DisabledProvider):
+    from aae.llm.security import is_provider_call_allowed
+
+    allowed, block_reason = is_provider_call_allowed(
+        provider, allow_external=allow_external
+    )
+    if not allowed:
         return TextToSQLResult(
             ok=False,
-            errors=["LLM provider is disabled."],
-        )
-    if getattr(provider, "is_external", False):
-        return TextToSQLResult(
-            ok=False,
-            errors=[
-                "External LLM providers are blocked by default for SQL generation."
-            ],
+            errors=[block_reason or "LLM provider is blocked."],
         )
     if not tables:
         return TextToSQLResult(ok=False, errors=["No tables registered."])
@@ -114,9 +113,7 @@ def run_text_to_sql(
 
         attempts += 1
         step_llm_timeout = (
-            budget.step_timeout(llm_timeout_s)
-            if budget is not None
-            else llm_timeout_s
+            budget.step_timeout(llm_timeout_s) if budget is not None else llm_timeout_s
         )
         payload: dict[str, Any] = {
             "question": question[:600],
