@@ -507,7 +507,15 @@ export function AnalyticsWorkspaceView({
                   <li key={s.id} className="group flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => setActiveSessionId(s.id)}
+                      onClick={() => {
+                        setActiveSessionId(s.id);
+                        if (
+                          s.datasetId &&
+                          datasets.some((d) => d.id === s.datasetId)
+                        ) {
+                          setActiveDatasetId(s.datasetId);
+                        }
+                      }}
                       className={`min-w-0 flex-1 truncate rounded-xl px-2.5 py-2 text-left text-sm transition ${
                         active
                           ? "bg-white/10 font-medium text-[var(--aae-text)]"

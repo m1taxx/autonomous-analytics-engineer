@@ -124,6 +124,12 @@ def load_parquet_rows(
     )
 
 
+def _row_to_tuple(row: Any, cols: list[str]) -> tuple[Any, ...]:
+    if isinstance(row, dict):
+        return tuple(row.get(c) for c in cols)
+    return tuple(row)
+
+
 def _sqlite_value(value: Any) -> Any:
     if value is None or isinstance(value, (int, float, str, bytes)):
         return value
@@ -203,7 +209,9 @@ class WarehouseSession:
         timer.daemon = True
         try:
             for name, table in self._tables.items():
-                frame = pd.DataFrame(list(table.rows), columns=list(table.columns))
+                cols = list(table.columns)
+                normalized = [_row_to_tuple(r, cols) for r in table.rows]
+                frame = pd.DataFrame(normalized, columns=cols)
                 conn.register(f"__src_{name}", frame)
                 conn.execute(
                     f'CREATE TABLE "{name}" AS SELECT * FROM "__src_{name}"'
@@ -259,20 +267,18 @@ class WarehouseSession:
                 cols = list(table.columns)
                 if not cols:
                     continue
+                normalized = [_row_to_tuple(r, cols) for r in table.rows]
                 col_defs = []
-                for col in cols:
-                    sample = [r.get(col) for r in table.rows[:100]]
+                for idx, col in enumerate(cols):
+                    sample = [r[idx] for r in normalized[:100]]
                     col_defs.append(f'"{col}" {_infer_sqlite_type(sample)}')
                 conn.execute(f'CREATE TABLE "{name}" ({", ".join(col_defs)})')
-                if table.rows:
+                if normalized:
                     placeholders = ", ".join("?" for _ in cols)
                     quoted_cols = ", ".join(f'"{c}"' for c in cols)
                     conn.executemany(
                         f'INSERT INTO "{name}" ({quoted_cols}) VALUES ({placeholders})',
-                        [
-                            tuple(_sqlite_value(r.get(c)) for c in cols)
-                            for r in table.rows
-                        ],
+                        [tuple(_sqlite_value(v) for v in r) for r in normalized],
                     )
 
             conn.set_progress_handler(_check_timeout, 1000)

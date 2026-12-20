@@ -312,3 +312,38 @@ def test_api_warehouse_and_workspace_endpoints() -> None:
     )
     assert tool_resp.status_code == 200
     assert tool_resp.json()["result"]["slope"] == pytest.approx(5.0)
+
+
+def test_agent_stream_multitable_join_e2e() -> None:
+    client = TestClient(create_app())
+    players_csv = (
+        b"user_id,variant,spend\n"
+        b"1,gate_30,10\n"
+        b"2,gate_30,20\n"
+        b"3,gate_40,30\n"
+        b"4,gate_40,40\n"
+    )
+    events_csv = (
+        b"user_id,retention_1\n"
+        b"1,1\n"
+        b"2,0\n"
+        b"3,1\n"
+        b"4,1\n"
+    )
+
+    resp = client.post(
+        "/api/v1/agent/stream",
+        files=[
+            ("file", ("players.csv", players_csv, "text/csv")),
+            ("extra_files", ("events.csv", events_csv, "text/csv")),
+        ],
+        data={
+            "message": "Join players and events on user_id",
+            "use_llm": "false",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.text
+    assert '"tool": "sql_query"' in body
+    assert '"status": "ok"' in body
+    assert "4 row(s)" in body or "4**" in body

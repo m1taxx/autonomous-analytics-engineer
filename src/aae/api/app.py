@@ -59,6 +59,7 @@ from aae.warehouse import (
     get_warehouse_status,
     load_parquet_rows,
 )
+from aae.warehouse.engine import sanitize_table_name
 
 
 class SQLQueryRequest(BaseModel):
@@ -479,14 +480,26 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
-                _ = extra_files  # Accepted for multi-dataset workspace clients
-                return run_agent_turn(
-                    table,
-                    message,
-                    history=history,
-                    use_llm=use_llm,
-                    llm_provider_factory=resolved_llm_factory,
-                )
+            extra_tables: dict[str, AnalyticsTable] = {
+                sanitize_table_name(file.filename or "dataset"): table
+            }
+            for idx, extra in enumerate(extra_files[:10]):
+                async with save_upload_tempfile(
+                    extra, max_upload_bytes=max_upload_bytes
+                ) as extra_path:
+                    extra_tbl = _load_uploaded_table(str(extra_path), None)
+                alias = sanitize_table_name(extra.filename or f"table_{idx + 1}")
+                if alias in extra_tables:
+                    alias = f"{alias}_{idx + 1}"
+                extra_tables[alias] = extra_tbl
+            return run_agent_turn(
+                table,
+                message,
+                history=history,
+                use_llm=use_llm,
+                llm_provider_factory=resolved_llm_factory,
+                extra_tables=extra_tables,
+            )
         except WarehouseDependencyError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
@@ -507,7 +520,18 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
-            _ = extra_files  # Accepted for multi-dataset workspace clients
+            extra_tables: dict[str, AnalyticsTable] = {
+                sanitize_table_name(file.filename or "dataset"): table
+            }
+            for idx, extra in enumerate(extra_files[:10]):
+                async with save_upload_tempfile(
+                    extra, max_upload_bytes=max_upload_bytes
+                ) as extra_path:
+                    extra_tbl = _load_uploaded_table(str(extra_path), None)
+                alias = sanitize_table_name(extra.filename or f"table_{idx + 1}")
+                if alias in extra_tables:
+                    alias = f"{alias}_{idx + 1}"
+                extra_tables[alias] = extra_tbl
         except WarehouseDependencyError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
@@ -520,6 +544,7 @@ def create_app(
                 history=history,
                 use_llm=use_llm,
                 llm_provider_factory=resolved_llm_factory,
+                extra_tables=extra_tables,
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
