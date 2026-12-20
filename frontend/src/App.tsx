@@ -203,10 +203,10 @@ export default function App() {
                   setMobileMenuOpen(false);
                 }}
                 aria-current={active ? "page" : undefined}
-                className={`aae-nav-item flex w-full items-center gap-2.5 rounded-lg px-3 py-3 text-sm font-medium transition ${
+                className={`aae-nav-item flex w-full items-center gap-2.5 px-3 py-3 text-sm font-medium ${
                   active
                     ? "aae-nav-active text-[var(--aae-text)]"
-                    : "text-[var(--aae-text-muted)] hover:bg-[var(--aae-surface-muted)] hover:text-[var(--aae-text)]"
+                    : "text-[var(--aae-text-muted)]"
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />

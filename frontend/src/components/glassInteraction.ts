@@ -1,6 +1,6 @@
 import type { PointerEvent } from "react";
 
-const GLASS_SELECTOR = ".aae-glass, .aae-nav-active, .aae-glass-action";
+const GLASS_SELECTOR = ".aae-glass, .aae-nav-item, .aae-glass-action";
 
 function getGlass(target: EventTarget | null): HTMLElement | null {
   return target instanceof Element ? target.closest<HTMLElement>(GLASS_SELECTOR) : null;
