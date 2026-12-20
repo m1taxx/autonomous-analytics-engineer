@@ -19,6 +19,7 @@ from aae.analytics import (
     compute_retention_from_flags,
     evaluate_ab_experiment,
     load_analytics_table,
+    run_autonomous_eda,
 )
 from aae.api.helpers import (
     DEFAULT_MAX_SQL_ROWS,
@@ -40,6 +41,7 @@ from aae.data import profile_csv, profile_excel
 from aae.llm import LLMProvider
 from aae.reporting import (
     ab_report_to_dict,
+    autonomous_report_to_dict,
     profile_to_dict,
     query_result_to_dict,
     retention_to_dict,
@@ -332,6 +334,30 @@ def create_app(
                 "retention": viz.build_retention_chart(payload),
             }
         return result
+
+    @application.post("/api/v1/autonomous")
+    async def api_autonomous(
+        file: UploadFile = File(...),  # noqa: B008
+        question: str | None = Form(default=None),
+        sheet: str | None = Form(default=None),
+        summarize: bool = Form(default=False),
+    ) -> dict[str, Any]:
+        try:
+            async with save_upload_tempfile(
+                file, max_upload_bytes=max_upload_bytes
+            ) as temp_path:
+                table = _load_uploaded_table(str(temp_path), sheet)
+                report = run_autonomous_eda(table, question=question)
+        except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        payload = autonomous_report_to_dict(report)
+        return attach_optional_summary(
+            payload,
+            summarize=summarize,
+            gateway_method="generate_autonomous_summary",
+            llm_provider_factory=resolved_llm_factory,
+        )
 
     dist_dir = (
         Path(frontend_dist_dir).resolve()
