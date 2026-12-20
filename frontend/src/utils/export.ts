@@ -279,3 +279,56 @@ export function autonomousToMarkdown(
   }
   return lines.join("\n");
 }
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function buildPrintableReportHtml(title: string, markdown: string): string {
+  const safeTitle = escapeHtml(title);
+  const safeBody = escapeHtml(markdown);
+  return [
+    "<!doctype html>",
+    '<html lang="en"><head><meta charset="utf-8">',
+    `<title>${safeTitle}</title>`,
+    "<style>",
+    "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827;margin:24px;line-height:1.5;}",
+    "h1{font-size:18px;margin:0 0 12px;border-bottom:1px solid #d1d5db;padding-bottom:6px;}",
+    "pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:#f9fafb;padding:12px;border:1px solid #e5e7eb;border-radius:6px;}",
+    "@media print{body{margin:12px;}pre{background:#fff;border:none;padding:0;}}",
+    "</style></head><body>",
+    `<h1>${safeTitle}</h1>`,
+    `<pre>${safeBody}</pre>`,
+    "</body></html>",
+  ].join("");
+}
+
+export function exportPdfReport(title: string, markdown: string): void {
+  const html = buildPrintableReportHtml(title, markdown);
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  document.body.appendChild(iframe);
+
+  const win = iframe.contentWindow;
+  if (!win) {
+    iframe.remove();
+    return;
+  }
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+  win.focus();
+  win.print();
+  window.setTimeout(() => iframe.remove(), 1000);
+}

@@ -296,3 +296,9 @@ button.aae-glass, label.aae-glass, .aae-glass-action { border-radius: 12px; min-
 @media (prefers-reduced-motion: reduce) {
   .aae-allocation-track, .aae-bar-fill { animation: none !important; transition: none !important; }
 }
+@media print {
+  .aae-sidebar, .aae-mobile-menu, .aae-no-print, header { display: none !important; }
+  .aae-main { max-width: none !important; padding: 0 !important; }
+  .aae-glass { background: #fff !important; border: 1px solid #d1d5db !important; backdrop-filter: none !important; box-shadow: none !important; }
+  body { background: #fff !important; color: #111827 !important; }
+}

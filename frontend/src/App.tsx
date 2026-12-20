@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import {
   Activity,
   BarChart3,
   BookOpen,
   Database,
   FlaskConical,
+  FolderOpen,
   LineChart,
   Menu,
   Moon,
@@ -23,6 +24,7 @@ import {
 } from "./api/client";
 import { FileDropzone } from "./components/FileDropzone";
 import { GlassOptics } from "./components/GlassOptics";
+import { LoadingBanner } from "./components/StatusBanner";
 import { trackGlassLight, releaseGlassLight } from "./components/glassInteraction";
 import type {
   ABResponse,
@@ -32,14 +34,46 @@ import type {
   RetentionResponse,
   ValidationResponse,
 } from "./types/api";
+import {
+  abToMarkdown,
+  autonomousToMarkdown,
+  profileToMarkdown,
+  retentionToMarkdown,
+  validationToMarkdown,
+} from "./utils/export";
+import {
+  clearWorkspaceHistory,
+  deleteAnalysisRecord,
+  extractABMetrics,
+  extractAutonomousMetrics,
+  extractProfileMetrics,
+  extractRetentionMetrics,
+  extractValidationMetrics,
+  loadWorkspaceHistory,
+  saveAnalysisRecord,
+  type SavedAnalysisRecord,
+} from "./utils/workspace";
 import { ABTestView, type ABFormState } from "./views/ABTestView";
 import { AutonomousAnalysisView } from "./views/AutonomousAnalysisView";
 import { ProfileView } from "./views/ProfileView";
 import { RetentionView } from "./views/RetentionView";
-import { SqlEditorView } from "./views/SqlEditorView";
 import { DEFAULT_SCHEMA_JSON, ValidateView } from "./views/ValidateView";
 
-type TabId = "profile" | "validate" | "ab" | "retention" | "autonomous" | "sql";
+const SqlEditorView = lazy(() =>
+  import("./views/SqlEditorView").then((m) => ({ default: m.SqlEditorView })),
+);
+const WorkspaceView = lazy(() =>
+  import("./views/WorkspaceView").then((m) => ({ default: m.WorkspaceView })),
+);
+
+type TabId =
+  | "profile"
+  | "validate"
+  | "ab"
+  | "retention"
+  | "autonomous"
+  | "workspace"
+  | "sql";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
   { id: "profile", label: "Dataset Profile", icon: BarChart3 },
@@ -47,6 +81,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof BarChart3 }> = [
   { id: "ab", label: "A/B Experiment", icon: FlaskConical },
   { id: "retention", label: "Retention", icon: LineChart },
   { id: "autonomous", label: "Autonomous Analysis", icon: Sparkles },
+  { id: "workspace", label: "Workspace", icon: FolderOpen },
   { id: "sql", label: "SQL Editor", icon: Database },
 ];
 
@@ -104,6 +139,10 @@ export default function App() {
   const [autoError, setAutoError] = useState<string | null>(null);
   const [autoReport, setAutoReport] = useState<AutonomousResponse | null>(null);
 
+  const [history, setHistory] = useState<SavedAnalysisRecord[]>(() =>
+    loadWorkspaceHistory(),
+  );
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     try {
@@ -146,7 +185,18 @@ export default function App() {
     setProfileLoading(true);
     setProfileError(null);
     try {
-      setProfileReport(await runProfile(file, sheet, summarize));
+      const report = await runProfile(file, sheet, summarize);
+      setProfileReport(report);
+      setHistory((prev) =>
+        saveAnalysisRecord(prev, {
+          kind: "profile",
+          title: `Profile · ${report.info.source_name}`,
+          sourceName: report.info.source_name,
+          metrics: extractProfileMetrics(report),
+          payload: report,
+          markdown: profileToMarkdown(report),
+        }),
+      );
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -159,7 +209,18 @@ export default function App() {
     setValidateLoading(true);
     setValidateError(null);
     try {
-      setValidateReport(await runValidate(file, schemaJson, sheet));
+      const report = await runValidate(file, schemaJson, sheet);
+      setValidateReport(report);
+      setHistory((prev) =>
+        saveAnalysisRecord(prev, {
+          kind: "validate",
+          title: `Validation · ${report.source_name}`,
+          sourceName: report.source_name,
+          metrics: extractValidationMetrics(report),
+          payload: report,
+          markdown: validationToMarkdown(report),
+        }),
+      );
     } catch (err) {
       setValidateError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -172,7 +233,18 @@ export default function App() {
     setAbLoading(true);
     setAbError(null);
     try {
-      setAbReport(await runABTest({ file, sheet, summarize, ...abForm }));
+      const report = await runABTest({ file, sheet, summarize, ...abForm });
+      setAbReport(report);
+      setHistory((prev) =>
+        saveAnalysisRecord(prev, {
+          kind: "ab",
+          title: `A/B · ${report.source_name}`,
+          sourceName: report.source_name,
+          metrics: extractABMetrics(report),
+          payload: report,
+          markdown: abToMarkdown(report),
+        }),
+      );
     } catch (err) {
       setAbError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -185,8 +257,23 @@ export default function App() {
     setRetLoading(true);
     setRetError(null);
     try {
-      setRetReport(
-        await runRetention({ file, flagCols, cohortCol, sheet, summarize }),
+      const report = await runRetention({
+        file,
+        flagCols,
+        cohortCol,
+        sheet,
+        summarize,
+      });
+      setRetReport(report);
+      setHistory((prev) =>
+        saveAnalysisRecord(prev, {
+          kind: "retention",
+          title: `Retention · ${report.source_name}`,
+          sourceName: report.source_name,
+          metrics: extractRetentionMetrics(report),
+          payload: report,
+          markdown: retentionToMarkdown(report),
+        }),
       );
     } catch (err) {
       setRetError(err instanceof Error ? err.message : String(err));
@@ -200,13 +287,46 @@ export default function App() {
     setAutoLoading(true);
     setAutoError(null);
     try {
-      setAutoReport(
-        await runAutonomous({ file, question: autoQuestion, sheet, summarize }),
+      const report = await runAutonomous({
+        file,
+        question: autoQuestion,
+        sheet,
+        summarize,
+      });
+      setAutoReport(report);
+      setHistory((prev) =>
+        saveAnalysisRecord(prev, {
+          kind: "autonomous",
+          title: `Autonomous · ${report.source_name}`,
+          sourceName: report.source_name,
+          metrics: extractAutonomousMetrics(report),
+          payload: report,
+          markdown: autonomousToMarkdown(report),
+        }),
       );
     } catch (err) {
       setAutoError(err instanceof Error ? err.message : String(err));
     } finally {
       setAutoLoading(false);
+    }
+  };
+
+  const handleOpenSaved = (record: SavedAnalysisRecord) => {
+    if (record.kind === "profile") {
+      setProfileReport(record.payload as ProfileResponse);
+      setActiveTab("profile");
+    } else if (record.kind === "validate") {
+      setValidateReport(record.payload as ValidationResponse);
+      setActiveTab("validate");
+    } else if (record.kind === "ab") {
+      setAbReport(record.payload as ABResponse);
+      setActiveTab("ab");
+    } else if (record.kind === "retention") {
+      setRetReport(record.payload as RetentionResponse);
+      setActiveTab("retention");
+    } else if (record.kind === "autonomous") {
+      setAutoReport(record.payload as AutonomousResponse);
+      setActiveTab("autonomous");
     }
   };
 
@@ -337,7 +457,7 @@ export default function App() {
         </header>
 
         <main className="aae-main mx-auto w-full max-w-[1440px] flex-1 space-y-6 p-4 md:p-7 lg:p-9">
-          {activeTab !== "sql" ? (
+          {activeTab !== "sql" && activeTab !== "workspace" ? (
             <FileDropzone
               file={file}
               sheet={sheet}
@@ -417,7 +537,22 @@ export default function App() {
             />
           ) : null}
 
-          {activeTab === "sql" ? <SqlEditorView /> : null}
+          {activeTab === "workspace" ? (
+            <Suspense fallback={<LoadingBanner label="Loading workspace..." />}>
+              <WorkspaceView
+                records={history}
+                onOpen={handleOpenSaved}
+                onDelete={(id) => setHistory((prev) => deleteAnalysisRecord(prev, id))}
+                onClearAll={() => setHistory(clearWorkspaceHistory())}
+              />
+            </Suspense>
+          ) : null}
+
+          {activeTab === "sql" ? (
+            <Suspense fallback={<LoadingBanner label="Loading SQL editor..." />}>
+              <SqlEditorView />
+            </Suspense>
+          ) : null}
         </main>
       </div>
     </div>

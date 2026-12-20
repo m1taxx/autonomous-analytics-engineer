@@ -44,9 +44,14 @@ describe("AAE Web Dashboard", () => {
       screen.getByRole("heading", { name: "Retention Analysis" }),
     ).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+    expect(
+      await screen.findByRole("heading", { name: "Workspace & Reporting" }),
+    ).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "SQL Editor" }));
     expect(
-      screen.getByRole("heading", { name: "Read-Only SQL Editor" }),
+      await screen.findByRole("heading", { name: "Read-Only SQL Editor" }),
     ).toBeInTheDocument();
     expect(
       await screen.findByText("No allowlisted databases configured"),
