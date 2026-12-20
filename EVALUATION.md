@@ -92,6 +92,20 @@ Controlled run (`mode=fast`, `budget_s=90.0`, `num_ctx=4096`, max 1 LLM call, fu
 - Allowing synthesis to use the full remaining `90s` budget eliminated timeouts (`0.333 → 0.0`) and let `product` complete cleanly as verified `llm_synthesis`.
 - `ecommerce` hit `malformed evidence reference`, which motivated safe unambiguous normalization of existing `[[ev_id]]` typos and granular diagnostic reason codes (`malformed_evidence_reference`, `unknown_evidence_reference`, `unsupported_number`, `context_mismatch`, `unsupported_claim`, `invalid_statistical_conclusion`) in PR #42.
 
+### Measured CPU-only `qwen2.5:7b` Fast Mode after PR #42 Normalization & Claim Categories (`821963c`)
+
+Controlled run (`mode=fast`, `budget_s=90.0`, `num_ctx=4096`, max 1 LLM call):
+
+| Case | Start | First tool | TTFT | Total | Verified | Outcome |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| `ecommerce` | cold | `0.001s` | `22.962s` | `37.528s` | `True` | `llm_synthesis` (`validation_issues: []`) |
+| `product` | warm | `0.025s` | `40.835s` | `58.094s` | `True` | `llm_synthesis` (`validation_issues: []`) |
+| `marketing` | warm | `0.001s` | `4.232s` | `22.275s` | `True` | `llm_synthesis` (`validation_issues: []`) |
+
+- Aggregate metrics: **`success_rate: 1.0`**, **`timeout_rate: 0.0`**, **`fallback_rate: 0.0`**, **`self_repair_rate: 0.0`**.
+- `replaced: true` reflects the expected swap of preliminary streamed tokens with final verified text containing resolved Evidence values (no repair call ran).
+- These numbers cover the 3 synthetic Fast Mode benchmark cases only; open-ended conversational prompts on `cookie_cats.csv` and Deep Research mode remain part of manual verification before tagging `v2.0.0`.
+
 ## Methodology & Limitations
 
 - **Independent ground truth:** Expected numeric values (`rows`, `D1`/`D7` retention rates, `A/B` control/treatment rates, `diff=0.0`, `Pearson r=1.0`, `2` IQR outliers) are computed directly from raw synthetic rows rather than from AAE outputs.
