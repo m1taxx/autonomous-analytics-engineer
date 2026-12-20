@@ -265,7 +265,13 @@ export interface AgentStreamHandlers {
   onChart?: (chart: ChatChartItem) => void;
   onEvidence?: (items: AgentEvidenceRef[]) => void;
   onToken?: (text: string) => void;
-  onReplace?: (payload: { text: string; verified?: boolean }) => void;
+  onReplace?: (payload: {
+    text: string;
+    verified?: boolean;
+    preliminary?: boolean;
+    fallback_reason?: string | null;
+    partial_preserved?: boolean;
+  }) => void;
   onDone?: (meta: AgentMessageMeta) => void;
 }
 

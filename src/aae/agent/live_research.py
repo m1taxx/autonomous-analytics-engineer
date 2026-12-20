@@ -356,6 +356,7 @@ def run_live_research_turn(
         question=message,
         result=result,
         store=store,
+        payload=payload,
         history=history,
         timeout_s=active_limits.llm_timeout_s,
         max_repair_attempts=max_repairs,
@@ -373,6 +374,7 @@ def run_live_research_turn(
         and not result.clarifying_question
         and result.plan_mode != "cancelled"
     )
+    fallback_reason = synthesis.fallback_reason or result.fallback_reason
 
     return {
         "reply": reply_text,
@@ -384,6 +386,7 @@ def run_live_research_turn(
         "suggest_deep_research": suggest_deep,
         "synthesis_mode": synthesis.mode,
         "synthesis_repaired": synthesis.used_repair,
+        "partial_preserved": synthesis.partial_preserved,
         "iterations": result.iterations,
         "retries": result.retries,
         "duplicates_blocked": result.duplicates_blocked,
@@ -400,7 +403,7 @@ def run_live_research_turn(
         "charts": result.ctx.get("charts") or [],
         "workspace_results": payload["workspace_results"],
         "used_fallback": result.used_fallback or synthesis.used_fallback,
-        "fallback_reason": result.fallback_reason,
+        "fallback_reason": fallback_reason,
         "elapsed_s": round(budget.elapsed(), 3),
         "provider": getattr(provider, "provider_name", "ollama"),
         "model": getattr(provider, "model", "local"),
@@ -594,7 +597,9 @@ def stream_live_research(
         max_repairs = 0 if mode_name == "fast" else 1
 
         def _on_token(delta: str) -> None:
-            synth_q.put(("token", {"text": delta, "verified": False}))
+            synth_q.put(
+                ("token", {"text": delta, "verified": False, "preliminary": True})
+            )
 
         def _run_synth() -> None:
             try:
@@ -605,6 +610,7 @@ def stream_live_research(
                     question=message,
                     result=result,
                     store=store,
+                    payload=payload,
                     history=history,
                     timeout_s=active_limits.llm_timeout_s,
                     max_repair_attempts=max_repairs,
@@ -658,19 +664,30 @@ def stream_live_research(
             and synthesis.verified
             and not result.clarifying_question
         )
+        fallback_reason = synthesis.fallback_reason or result.fallback_reason
         if synthesis.streamed_preliminary:
             if (
                 synthesis.used_repair
                 or synthesis.used_fallback
                 or not is_verified
                 or suggest_deep
+                or final_text != synthesis.raw_streamed
             ):
                 yield _sse(
                     "replace",
-                    {"text": final_text, "verified": is_verified},
+                    {
+                        "text": final_text,
+                        "verified": is_verified,
+                        "preliminary": False,
+                        "fallback_reason": fallback_reason,
+                        "partial_preserved": synthesis.partial_preserved,
+                    },
                 )
         else:
-            yield _sse("token", {"text": final_text, "verified": is_verified})
+            yield _sse(
+                "token",
+                {"text": final_text, "verified": is_verified, "preliminary": False},
+            )
 
         yield _sse(
             "done",
@@ -683,6 +700,7 @@ def stream_live_research(
                 "suggest_deep_research": suggest_deep,
                 "synthesis_mode": synthesis.mode,
                 "synthesis_repaired": synthesis.used_repair,
+                "partial_preserved": synthesis.partial_preserved,
                 "iterations": result.iterations,
                 "retries": result.retries,
                 "tool_calls_used": len(result.tool_records),
@@ -690,7 +708,7 @@ def stream_live_research(
                 "verified": is_verified,
                 "cancelled": False,
                 "used_fallback": result.used_fallback or synthesis.used_fallback,
-                "fallback_reason": result.fallback_reason,
+                "fallback_reason": fallback_reason,
                 "elapsed_s": round(budget.elapsed(), 3),
                 "provider": getattr(provider, "provider_name", "ollama"),
                 "model": getattr(provider, "model", "local"),

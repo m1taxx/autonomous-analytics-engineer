@@ -146,15 +146,39 @@ function AbReport({ evidence }: { evidence: AgentEvidenceRef[] }) {
   </section>;
 }
 
+function fallbackReasonLabel(reason: string): string {
+  switch (reason) {
+    case "timeout":
+      return "Timeout — verified summary shown";
+    case "budget_exhausted":
+      return "Time budget exhausted — verified summary shown";
+    case "provider_error":
+      return "Provider error — verified summary shown";
+    case "unverified_claim":
+      return "Unverified claim removed";
+    case "empty_response":
+      return "Empty model response — verified summary shown";
+    case "cancelled":
+      return "Generation cancelled";
+    default:
+      return reason.replaceAll("_", " ");
+  }
+}
+
 export function RichAgentMessage({ message, dark, active, onRetry }: {
   message: AgentChatMessage; dark: boolean; active: boolean; onRetry?: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   const evidence = message.evidence ?? [];
   const comparison = retentionComparison(evidence);
-  const failed = message.meta?.validation_ok === false || message.validation?.some((c) => c.status === "error");
+  const failed = message.meta?.validation_ok === false || message.meta?.verified === false || message.validation?.some((c) => c.status === "error");
   const warned = message.validation?.some((c) => c.status === "warn");
   const done = Boolean(message.meta) && !message.interrupted && !active;
+  const isPreliminary = Boolean(message.preliminary && message.content && !done);
+  const fallbackReason =
+    done && message.meta?.used_fallback && message.meta?.fallback_reason && message.meta.fallback_reason !== "deterministic"
+      ? fallbackReasonLabel(message.meta.fallback_reason)
+      : null;
   const compact = message.meta?.response_mode === "compact";
   const clarification = message.meta?.response_mode === "clarification";
   const rich = done && !failed && !clarification;
@@ -172,11 +196,18 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
     <header className="aae-rich-header">
       <span className="aae-rich-avatar"><Bot size={19} /></span>
       <div><strong>AAE Analyst</strong>{message.meta?.source_name && <small>{message.meta.source_name}</small>}</div>
+      {isPreliminary && <span className="aae-rich-status warning" data-testid="preliminary-badge">
+        <AlertTriangle size={13}/>Preliminary · verifying
+      </span>}
       {done && (failed || warned || message.meta?.validation_ok === true) && <span className={"aae-rich-status " + (failed ? "error" : warned ? "warning" : "success")}>
         {failed || warned ? <AlertTriangle size={13}/> : <ShieldCheck size={13}/>}
-        {failed ? "Validation failed" : warned ? "Calculation warning" : "Calculations validated"}
+        {failed ? (fallbackReason ?? "Validation failed") : warned ? (fallbackReason ?? "Calculation warning") : "Calculations validated"}
       </span>}
     </header>
+    {fallbackReason && <small className="aae-rich-note" data-testid="fallback-reason-note">
+      Fallback reason: {fallbackReason}
+      {message.meta?.partial_preserved ? " (verified partial statements kept)" : ""}
+    </small>}
     {(message.tools ?? []).length > 0 && <div className="aae-rich-tools">
       {(message.tools ?? []).map((tool, i) => {
         const state = ["ok", "done"].includes(tool.status) ? "success" : ["error", "failed"].includes(tool.status) ? "error" : "warning";

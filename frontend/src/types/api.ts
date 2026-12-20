@@ -322,6 +322,8 @@ export interface AgentMessageMeta extends ChatStreamMeta {
   full_reply?: string;
   cached_tools?: string[];
   validation_ok?: boolean;
+  verified?: boolean;
+  partial_preserved?: boolean;
   elapsed_ms?: number;
 }
 
@@ -329,6 +331,7 @@ export interface AgentChatMessage extends Omit<ChatMessage, "meta"> {
   plan?: AgentPlanEvent;
   phases?: AgentPhaseEvent[];
   interrupted?: boolean;
+  preliminary?: boolean;
   errorMessage?: string;
   validation?: AgentValidationCheck[];
   evidence?: AgentEvidenceRef[];

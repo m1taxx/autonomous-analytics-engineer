@@ -240,7 +240,28 @@ export function AiAnalystView({
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? { ...m, content: `${m.content}${piece}` }
+                  ? { ...m, content: `${m.content}${piece}`, preliminary: true }
+                  : m,
+              ),
+            );
+          },
+          onReplace: ({
+            text,
+            verified,
+            preliminary,
+          }: {
+            text: string;
+            verified?: boolean;
+            preliminary?: boolean;
+          }) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: text.trim() ? text : m.content,
+                      preliminary: preliminary ?? !verified,
+                    }
                   : m,
               ),
             );
@@ -248,7 +269,9 @@ export function AiAnalystView({
           onDone: (meta: AgentMessageMeta) => {
             setLastMeta(meta);
             setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, meta } : m)),
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, meta, preliminary: false } : m,
+              ),
             );
           },
         },

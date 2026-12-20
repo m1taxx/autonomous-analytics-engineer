@@ -378,11 +378,27 @@ export function AnalyticsWorkspaceView({
               charts: [...(m.charts ?? []), chart],
             })),
           onToken: (delta: string) =>
-            patchAssistant((m) => ({ ...m, content: m.content + delta })),
-          onReplace: ({ text }: { text: string; verified?: boolean }) =>
-            patchAssistant((m) => ({ ...m, content: text })),
+            patchAssistant((m) => ({
+              ...m,
+              content: m.content + delta,
+              preliminary: true,
+            })),
+          onReplace: ({
+            text,
+            verified,
+            preliminary,
+          }: {
+            text: string;
+            verified?: boolean;
+            preliminary?: boolean;
+          }) =>
+            patchAssistant((m) => ({
+              ...m,
+              content: text.trim() ? text : m.content,
+              preliminary: preliminary ?? !verified,
+            })),
           onDone: (meta: AgentMessageMeta) =>
-            patchAssistant((m) => ({ ...m, meta })),
+            patchAssistant((m) => ({ ...m, meta, preliminary: false })),
         },
         controller.signal,
       );
