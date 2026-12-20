@@ -325,9 +325,13 @@ export function AnalyticsWorkspaceView({
 
     try {
       await streamAgent(
-        activeDataset.file,
-        trimmed,
-        nextHistory,
+        {
+          file: activeDataset.file,
+          message: trimmed,
+          history: nextHistory,
+          sheet,
+          useLlm,
+        },
         {
           onPlan: (plan: AgentPlanEvent) =>
             patchAssistant((m) => ({ ...m, plan })),
@@ -341,19 +345,24 @@ export function AnalyticsWorkspaceView({
                   : [...existing, tool];
               return { ...m, tools: next };
             }),
-          onValidation: (checks: AgentValidationCheck[]) =>
-            patchAssistant((m) => ({ ...m, validation: checks })),
+          onValidation: (check: AgentValidationCheck) =>
+            patchAssistant((m) => ({
+              ...m,
+              validation: [...(m.validation ?? []), check],
+            })),
           onEvidence: (refs: AgentEvidenceRef[]) =>
             patchAssistant((m) => ({ ...m, evidence: refs })),
-          onCharts: (charts: ChatChartItem[]) =>
-            patchAssistant((m) => ({ ...m, charts })),
+          onChart: (chart: ChatChartItem) =>
+            patchAssistant((m) => ({
+              ...m,
+              charts: [...(m.charts ?? []), chart],
+            })),
           onToken: (delta: string) =>
             patchAssistant((m) => ({ ...m, content: m.content + delta })),
           onDone: (meta: AgentMessageMeta) =>
             patchAssistant((m) => ({ ...m, meta })),
-          onError: (msg: string) => setError(msg),
         },
-        { sheet, useLlm, signal: controller.signal },
+        controller.signal,
       );
     } catch (err) {
       if ((err as { name?: string })?.name !== "AbortError") {
