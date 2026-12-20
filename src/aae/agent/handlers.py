@@ -1,5 +1,6 @@
 """Dedicated deterministic handlers for each allowlisted agent tool."""
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -70,10 +71,39 @@ def handle_ab(
     group_col, control, treatment = group_info
     binary_cols: tuple[str, ...] = ctx["binary_columns"]
     numeric_cols: tuple[str, ...] = ctx["numeric_columns"]
-    prop_metrics = tuple(c for c in binary_cols if c != group_col)
-    cont_metrics = tuple(
-        c for c in numeric_cols if c != group_col and c not in prop_metrics
-    )
+    question = str(ctx.get("question", "")).lower()
+    flags, _ = _find_retention_flags(table)
+
+    def eligible(column: str) -> bool:
+        if column == group_col:
+            return False
+        name = column.lower()
+        # Automatic selection is heuristic, not an assertion of business meaning.
+        technical = (
+            name in {"id", "userid", "rowid", "index"}
+            or name.endswith("_id")
+            or bool(re.search(
+                r"(?:^|_)(?:outlier|outliers|anomaly|missing)(?:_|$)", name
+            ))
+        )
+        explicit = bool(re.search(
+            rf"(?<!\w){re.escape(name)}(?!\w)", question
+        ))
+        return not technical or explicit
+
+    if ctx.get("compare_retention_groups"):
+        prop_metrics = tuple(c for c in flags.values() if c in binary_cols)
+        cont_metrics = ()
+    else:
+        prop_metrics = tuple(c for c in binary_cols if eligible(c))
+        cont_metrics = tuple(
+            c for c in numeric_cols if eligible(c) and c not in prop_metrics
+        )
+    ctx["ab_excluded_columns"] = [
+        c for c in (*binary_cols, *numeric_cols)
+        if c != group_col and c not in prop_metrics and c not in cont_metrics
+    ]
+    ctx["ab_excluded_columns"] = list(dict.fromkeys(ctx["ab_excluded_columns"]))
     if not prop_metrics and not cont_metrics:
         ctx["ab_report"] = None
         return "Skipped A/B test: no numeric or binary metrics available."
@@ -124,6 +154,7 @@ def handle_retention(
                 cohort = None
                 break
     report = compute_retention_from_flags(table, flags, cohort_column=cohort)
+    ctx["retention_flag_columns"] = flags
     ctx["retention_group_column"] = cohort
     ctx["retention_report"] = retention_to_dict(report)
     labels = ", ".join(flags.keys())

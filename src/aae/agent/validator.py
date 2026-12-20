@@ -5,6 +5,7 @@ from typing import Any
 
 from aae.agent.evidence import EvidenceStore, resolve_evidence_refs
 from aae.agent.models import ValidationCheck
+from aae.agent.reasoning import finite, probability
 
 
 def _is_valid_prob(value: Any) -> bool:
@@ -83,6 +84,36 @@ def validate_agent_results(
                     message="SRM check passed.",
                 )
             )
+
+        alpha = ab.get("alpha")
+        invalid = not probability(alpha) or alpha in (0, 1)
+        for test in ab.get("proportion_tests") or []:
+            r1, r2, diff = (
+                test.get("control_rate"), test.get("treatment_rate"),
+                test.get("absolute_diff"),
+            )
+            if probability(r1) and probability(r2):
+                invalid |= not finite(diff) or not math.isclose(
+                    diff, r2 - r1, abs_tol=1e-12
+                )
+            elif any(x is not None and not probability(x) for x in (r1, r2)):
+                invalid = True
+        for test in [
+            *(ab.get("proportion_tests") or []),
+            *(ab.get("continuous_tests") or []),
+        ]:
+            p = test.get("adjusted_p_value")
+            invalid |= not _is_valid_prob(p) or not _is_valid_prob(test.get("p_value"))
+            if probability(p) and probability(alpha):
+                invalid |= test.get("significant") is not (p < alpha)
+            elif p is None:
+                invalid |= bool(test.get("significant"))
+        if invalid:
+            checks.append(ValidationCheck(
+                name="ab_result_consistency", status="error",
+                message="A/B rates, differences, alpha or significance disagree.",
+            ))
+            has_error = True
 
         bad_prop_p = False
         for test in ab.get("proportion_tests") or []:
@@ -188,33 +219,38 @@ def validate_synthesized_text(
     )
 
 
-def _extract_candidate_numbers(text: str) -> list[tuple[str, float, bool]]:
+def _extract_candidate_numbers(text: str) -> list[tuple[str, float, str]]:
     import re
 
     stripped = re.sub(r"\bv\d+\.\d+(?:\.\d+)?\b", " ", text, flags=re.IGNORECASE)
     stripped = re.sub(r"\bD\d+\b", " ", stripped)
     stripped = re.sub(r"\[unverified:[^\]]+\]", " ", stripped)
-    matches: list[tuple[str, float, bool]] = []
-    # Match optional Unicode minus (\u2212) or ASCII minus before digits.
-    pattern = r"(?<![A-Za-z_])([-\u2212+]?\d[\d,]*(?:\.\d+)?%?)"
+    matches: list[tuple[str, float, str]] = []
+    pattern = r"(?<![A-Za-z_])([-\u2212+]?\d[\d,]*(?:\.\d+)?(?:%| pp| п\.п\.)?)"
     for raw in re.findall(pattern, stripped):
-        is_pct = raw.endswith("%")
-        clean = raw.replace("\u2212", "-").replace(",", "").rstrip("%")
+        unit = "pct" if raw.endswith("%") else (
+            "pp" if raw.endswith((" pp", " п.п.")) else "number"
+        )
+        clean = raw.replace("\u2212", "-").replace(",", "")
+        clean = clean.removesuffix("%").removesuffix(" pp").removesuffix(" п.п.")
         try:
             val = float(clean)
         except ValueError:
             continue
         if not math.isfinite(val):
             continue
-        if "." in raw or is_pct or abs(val) >= 10:
-            matches.append((raw, val, is_pct))
+        if "." in raw or unit != "number" or abs(val) >= 10:
+            matches.append((raw, val, unit))
     return matches
 
 
-def _store_numeric_pool(store: EvidenceStore) -> tuple[list[float], list[float]]:
-    """Return (percent_values_0_100, plain_numeric_values) with exact signs."""
+def _store_numeric_pool(
+    store: EvidenceStore,
+) -> tuple[list[float], list[float], list[float]]:
+    """Return separate percent, plain number, and percentage-point pools."""
     pct_pool: list[float] = []
     num_pool: list[float] = []
+    pp_pool: list[float] = []
     for ref in store.all():
         val = ref.value
         if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -223,19 +259,21 @@ def _store_numeric_pool(store: EvidenceStore) -> tuple[list[float], list[float]]
                 continue
             if ref.display.endswith("%"):
                 pct_pool.append(fval * 100.0)
+            elif ref.display.endswith(" pp"):
+                pp_pool.append(fval * 100.0)
             else:
                 num_pool.append(fval)
-    return pct_pool, num_pool
+    return pct_pool, num_pool, pp_pool
 
 
 def verify_numeric_claims(
     text: str, store: EvidenceStore, *, rel_tol: float = 0.015, abs_tol: float = 0.02
 ) -> tuple[list[str], ValidationCheck]:
     """Verify numeric claims with strict sign and unit-type matching."""
-    pct_pool, num_pool = _store_numeric_pool(store)
+    pct_pool, num_pool, pp_pool = _store_numeric_pool(store)
     unverified: list[str] = []
-    for raw, val, is_pct in _extract_candidate_numbers(text):
-        pool = pct_pool if is_pct else num_pool
+    for raw, val, unit in _extract_candidate_numbers(text):
+        pool = pct_pool if unit == "pct" else pp_pool if unit == "pp" else num_pool
         matched = any(
             math.isclose(val, expected, rel_tol=rel_tol, abs_tol=abs_tol)
             for expected in pool
