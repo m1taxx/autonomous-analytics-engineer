@@ -317,11 +317,23 @@ export interface AgentEvidenceRef {
   source: string;
 }
 
+export interface AgentDiagnosticItem {
+  claim: string;
+  reason: string;
+  expected?: string | null;
+  category?: "factual_claim" | "hypothesis" | "recommendation";
+}
+
 export interface AgentMessageMeta extends ChatStreamMeta {
   response_mode?: "full" | "compact" | "clarification";
   full_reply?: string;
   cached_tools?: string[];
   validation_ok?: boolean;
+  verified?: boolean;
+  partial_preserved?: boolean;
+  diagnostics?: AgentDiagnosticItem[];
+  has_hypotheses?: boolean;
+  has_recommendations?: boolean;
   elapsed_ms?: number;
 }
 
@@ -329,6 +341,7 @@ export interface AgentChatMessage extends Omit<ChatMessage, "meta"> {
   plan?: AgentPlanEvent;
   phases?: AgentPhaseEvent[];
   interrupted?: boolean;
+  preliminary?: boolean;
   errorMessage?: string;
   validation?: AgentValidationCheck[];
   evidence?: AgentEvidenceRef[];

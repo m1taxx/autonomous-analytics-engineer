@@ -120,7 +120,8 @@ def test_adaptive_research_mode_limits() -> None:
     fast = research_mode_limits("fast")
     deep = research_mode_limits("deep")
     assert fast.max_iterations == 1
-    assert fast.timeout_s == pytest.approx(60.0)
+    assert fast.timeout_s == pytest.approx(90.0)
+    assert fast.llm_timeout_s == pytest.approx(90.0)
     assert deep.max_iterations == 5
     assert deep.timeout_s == pytest.approx(120.0)
 

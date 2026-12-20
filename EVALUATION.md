@@ -75,8 +75,36 @@ Controlled comparison under identical conditions (`mode=fast`, `max_iterations=1
 - Aggregate metrics for both `4096` and `2048`: **`success_rate: 0.667`**, **`timeout_rate: 0.333`**, **`fallback_rate: 0.333`**.
 - `num_ctx=4096` was strictly faster on every case (`-1.2s` ecommerce, `-2.2s` marketing, `-16.7s` product), confirming `4096` as the default.
 - Post-benchmark fixes applied:
-  1. `OllamaProvider.generate_stream()` now checks a wall-clock deadline (`time.monotonic() + request.timeout_s`) on each streamed NDJSON line so active token streaming cannot bypass the `60s` global budget via per-read socket timeout resets.
+  1. `OllamaProvider.generate_stream()` now checks a wall-clock deadline (`time.monotonic() + request.timeout_s`) on each streamed NDJSON line so active token streaming cannot bypass the global budget via per-read socket timeout resets.
   2. `scripts/benchmark_ollama_agent.py` tracks `event: replace` separately from `self_repaired` (`synthesis_repaired`), since `replace` also fires for `suggest_deep_research` hints and deterministic fallbacks.
+
+### Measured CPU-only `qwen2.5:7b` Fast Mode with `90s` Budget (PR #42, `56f3220`)
+
+Controlled run (`mode=fast`, `budget_s=90.0`, `num_ctx=4096`, max 1 LLM call, full remaining global budget available to synthesis):
+
+| Case | Start | First tool | TTFT | Total | Verified | Outcome |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| `ecommerce` | cold | `0.002s` | `12.057s` | `20.340s` | `False` | `deterministic_fallback` (`malformed evidence reference`, `partial_preserved: true`) |
+| `product` | warm | `0.002s` | `50.070s` | `73.246s` | `True` | `llm_synthesis` (`replaced: false`, `validation_issues: []`) |
+| `marketing` | warm | `0.001s` | `3.695s` | `19.699s` | `True` | `llm_synthesis` (`validation_issues: []`) |
+
+- Aggregate metrics: **`success_rate: 0.667`**, **`timeout_rate: 0.0`**, **`fallback_rate: 0.333`**, **`self_repair_rate: 0.0`**.
+- Allowing synthesis to use the full remaining `90s` budget eliminated timeouts (`0.333 → 0.0`) and let `product` complete cleanly as verified `llm_synthesis`.
+- `ecommerce` hit `malformed evidence reference`, which motivated safe unambiguous normalization of existing `[[ev_id]]` typos and granular diagnostic reason codes (`malformed_evidence_reference`, `unknown_evidence_reference`, `unsupported_number`, `context_mismatch`, `unsupported_claim`, `invalid_statistical_conclusion`) in PR #42.
+
+### Measured CPU-only `qwen2.5:7b` Fast Mode after PR #42 Normalization & Claim Categories (`821963c`)
+
+Controlled run (`mode=fast`, `budget_s=90.0`, `num_ctx=4096`, max 1 LLM call):
+
+| Case | Start | First tool | TTFT | Total | Verified | Outcome |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| `ecommerce` | cold | `0.001s` | `22.962s` | `37.528s` | `True` | `llm_synthesis` (`validation_issues: []`) |
+| `product` | warm | `0.025s` | `40.835s` | `58.094s` | `True` | `llm_synthesis` (`validation_issues: []`) |
+| `marketing` | warm | `0.001s` | `4.232s` | `22.275s` | `True` | `llm_synthesis` (`validation_issues: []`) |
+
+- Aggregate metrics: **`success_rate: 1.0`**, **`timeout_rate: 0.0`**, **`fallback_rate: 0.0`**, **`self_repair_rate: 0.0`**.
+- `replaced: true` reflects the expected swap of preliminary streamed tokens with final verified text containing resolved Evidence values (no repair call ran).
+- These numbers cover the 3 synthetic Fast Mode benchmark cases only; open-ended conversational prompts on `cookie_cats.csv` and Deep Research mode remain part of manual verification before tagging `v2.0.0`.
 
 ## Methodology & Limitations
 

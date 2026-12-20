@@ -1,10 +1,35 @@
 """Frozen contracts and configurable autonomy limits for the AAE agent."""
 
 import math
+import os
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
+
+FAST_BUDGET_CHOICES: tuple[int, ...] = (60, 90, 120)
+DEFAULT_FAST_BUDGET_S = 90.0
+
+
+def resolve_fast_budget_s(explicit: float | int | None = None) -> float:
+    """Resolve Fast Mode global budget from explicit arg or AAE_FAST_BUDGET_S."""
+    if explicit is not None:
+        val = int(explicit)
+        if val not in FAST_BUDGET_CHOICES:
+            raise ValueError(
+                f"Fast Mode budget must be one of {FAST_BUDGET_CHOICES}, "
+                f"got {explicit}."
+            )
+        return float(val)
+    raw = os.getenv("AAE_FAST_BUDGET_S", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+        except ValueError:
+            return DEFAULT_FAST_BUDGET_S
+        if val in FAST_BUDGET_CHOICES:
+            return float(val)
+    return DEFAULT_FAST_BUDGET_S
 
 
 @dataclass(frozen=True)
@@ -41,9 +66,12 @@ def normalize_research_mode(mode: str | None) -> str:
 
 
 def research_mode_limits(
-    mode: str | None, base: AgentLimits | None = None
+    mode: str | None,
+    base: AgentLimits | None = None,
+    *,
+    fast_timeout_s: float | int | None = None,
 ) -> AgentLimits:
-    """Return AgentLimits tuned for Fast Mode (30s) or Deep Research (120s)."""
+    """Return AgentLimits tuned for Fast Mode (60/90/120s) or Deep Research (120s)."""
     normalized = normalize_research_mode(mode)
     if normalized == "deep":
         timeout_s = min(base.timeout_s, 120.0) if base else 120.0
@@ -56,8 +84,18 @@ def research_mode_limits(
             max_history=12,
             llm_timeout_s=llm_timeout_s,
         )
-    timeout_s = min(base.timeout_s, 60.0) if base else 60.0
-    llm_timeout_s = min(base.llm_timeout_s, 45.0) if base else 45.0
+    if fast_timeout_s is not None:
+        timeout_s = resolve_fast_budget_s(fast_timeout_s)
+    elif base is not None and float(base.timeout_s) in {
+        float(v) for v in FAST_BUDGET_CHOICES
+    }:
+        timeout_s = float(base.timeout_s)
+    else:
+        configured_fast = resolve_fast_budget_s(None)
+        timeout_s = min(base.timeout_s, configured_fast) if base else configured_fast
+    # Fast Mode makes at most 1 LLM call, so allow synthesis to use the full
+    # remaining global budget instead of aborting early on a smaller cap.
+    llm_timeout_s = timeout_s
     return AgentLimits(
         max_iterations=1,
         max_tool_calls=4,

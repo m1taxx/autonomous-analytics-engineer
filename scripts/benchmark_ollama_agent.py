@@ -64,7 +64,11 @@ def _run_case(
     question: str,
     mode: str,
     phase: str,
+    *,
+    fast_budget_s: float | None = None,
 ) -> dict[str, Any]:
+    from aae.agent.models import research_mode_limits
+
     print(f"[{mode}/{phase}] Starting {name}...", file=sys.stderr, flush=True)
     started = time.monotonic()
     ttft: float | None = None
@@ -73,10 +77,16 @@ def _run_case(
     done_meta: dict[str, Any] = {}
     validation_issues: list[str] = []
     replaced = False
+    limits = (
+        research_mode_limits(mode, fast_timeout_s=fast_budget_s)
+        if mode == "fast" and fast_budget_s is not None
+        else research_mode_limits(mode)
+    )
 
     for chunk in stream_live_research(
         table,
         question,
+        limits=limits,
         use_llm=True,
         research_mode=mode,
         llm_provider_factory=lambda: provider,
@@ -112,13 +122,14 @@ def _run_case(
 
     total = time.monotonic() - started
     plan_mode = str(done_meta.get("plan_mode", ""))
-    budget_s = _MODE_BUDGET_S.get(mode, 120.0)
+    budget_s = limits.timeout_s
     used_fallback = bool(done_meta.get("used_fallback", False)) or (
         plan_mode == ""
     )
     timed_out = (
         "timeout" in plan_mode
         or "budget_exhausted" in plan_mode
+        or done_meta.get("fallback_reason") in {"timeout", "budget_exhausted"}
         or (used_fallback and total >= budget_s - 0.5)
     )
     verified_flag = done_meta.get("verified", False)
@@ -132,6 +143,7 @@ def _run_case(
     return {
         "case": name,
         "mode": mode,
+        "budget_s": budget_s,
         "start_type": phase,
         "ttft_s": round(ttft, 3) if ttft is not None else None,
         "time_to_first_tool_s": round(tt_tool, 3) if tt_tool is not None else None,
@@ -141,6 +153,8 @@ def _run_case(
         "self_repaired": bool(done_meta.get("synthesis_repaired", False)),
         "replaced": replaced,
         "used_fallback": used_fallback,
+        "fallback_reason": done_meta.get("fallback_reason"),
+        "partial_preserved": bool(done_meta.get("partial_preserved", False)),
         "timed_out": timed_out,
         "plan_mode": plan_mode,
         "synthesis_mode": done_meta.get("synthesis_mode"),
@@ -153,6 +167,13 @@ def main() -> int:
     parser.add_argument("--model", default="qwen2.5:7b")
     parser.add_argument("--base-url", default=DEFAULT_OLLAMA_URL)
     parser.add_argument("--mode", choices=["fast", "deep", "both"], default="both")
+    parser.add_argument(
+        "--fast-budget",
+        type=int,
+        choices=[60, 90, 120],
+        default=90,
+        help="Configurable Fast Mode budget in seconds (60, 90, or 120).",
+    )
     parser.add_argument(
         "--num-ctx",
         type=int,
@@ -180,7 +201,17 @@ def main() -> int:
         for mode in modes:
             for idx, (name, table, question) in enumerate(_benchmark_cases()):
                 phase = "cold" if idx == 0 else "warm"
-                results.append(_run_case(provider, name, table, question, mode, phase))
+                results.append(
+                    _run_case(
+                        provider,
+                        name,
+                        table,
+                        question,
+                        mode,
+                        phase,
+                        fast_budget_s=args.fast_budget,
+                    )
+                )
     except Exception as exc:
         print(
             json.dumps(
