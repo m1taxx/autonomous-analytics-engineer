@@ -6,7 +6,7 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-**`v0.3.0-beta`** (`0.3.0b0` Python/API, `0.3.0-beta` frontend) introduces the Graphite Liquid Glass dashboard while preserving the deterministic analytics core, read-only SQL Editor and server-configured AI Insights. See [`CHANGELOG.md`](CHANGELOG.md) for release notes. CI covers Ubuntu and Windows, frontend typechecking/tests/build, and AMD64/ARM64 Docker builds.
+**`v0.4.0-beta`** (`0.4.0b0` Python/API, `0.4.0-beta` frontend) ships deferred Plotly startup performance, Playwright browser E2E checks, reproducible 100k/1M-row benchmarks, MCP resource limits, complete Markdown/clipboard exports, and neutral graphite UI polish with self-hosted Manrope typography. See [`CHANGELOG.md`](CHANGELOG.md) for release notes. CI covers Ubuntu and Windows, frontend typechecking/tests/build, and AMD64/ARM64 Docker builds.
 
 ## Dashboard preview
 
