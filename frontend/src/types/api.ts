@@ -290,6 +290,12 @@ export interface ChatResponse extends ChatStreamMeta {
   charts: ChatChartItem[];
 }
 
+export interface AgentPhaseEvent {
+  stage: string;
+  elapsed_ms: number;
+  previous_stage_ms: number;
+}
+
 export interface AgentPlanEvent {
   mode: string;
   iterations: number;
@@ -313,10 +319,13 @@ export interface AgentEvidenceRef {
 
 export interface AgentMessageMeta extends ChatStreamMeta {
   validation_ok?: boolean;
+  elapsed_ms?: number;
 }
 
 export interface AgentChatMessage extends Omit<ChatMessage, "meta"> {
   plan?: AgentPlanEvent;
+  phases?: AgentPhaseEvent[];
+  interrupted?: boolean;
   validation?: AgentValidationCheck[];
   evidence?: AgentEvidenceRef[];
   meta?: AgentMessageMeta;
