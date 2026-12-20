@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,7 @@ from aae.api.helpers import (
     parse_allowed_dbs,
     save_upload_tempfile,
 )
+from aae.chat import run_chat_turn, stream_chat_events
 from aae.cli_helpers import (
     parse_flag_columns,
     parse_float_list,
@@ -357,6 +358,71 @@ def create_app(
             summarize=summarize,
             gateway_method="generate_autonomous_summary",
             llm_provider_factory=resolved_llm_factory,
+        )
+
+    def _parse_chat_history(raw_history: str | None) -> list[dict[str, Any]]:
+        if not raw_history or not raw_history.strip():
+            return []
+        try:
+            parsed = json.loads(raw_history)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"history_json must be valid JSON: {exc}") from exc
+        if not isinstance(parsed, list):
+            raise ValueError("history_json must be a JSON array of messages.")
+        return parsed
+
+    @application.post("/api/v1/chat")
+    async def api_chat(
+        file: UploadFile = File(...),  # noqa: B008
+        message: str = Form(...),
+        history_json: str | None = Form(default=None),
+        sheet: str | None = Form(default=None),
+        use_llm: bool = Form(default=True),
+    ) -> dict[str, Any]:
+        try:
+            history = _parse_chat_history(history_json)
+            async with save_upload_tempfile(
+                file, max_upload_bytes=max_upload_bytes
+            ) as temp_path:
+                table = _load_uploaded_table(str(temp_path), sheet)
+                return run_chat_turn(
+                    table,
+                    message=message,
+                    history=history,
+                    use_llm=use_llm,
+                    llm_provider_factory=resolved_llm_factory,
+                )
+        except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/api/v1/chat/stream")
+    async def api_chat_stream(
+        file: UploadFile = File(...),  # noqa: B008
+        message: str = Form(...),
+        history_json: str | None = Form(default=None),
+        sheet: str | None = Form(default=None),
+        use_llm: bool = Form(default=True),
+    ) -> StreamingResponse:
+        try:
+            history = _parse_chat_history(history_json)
+            async with save_upload_tempfile(
+                file, max_upload_bytes=max_upload_bytes
+            ) as temp_path:
+                table = _load_uploaded_table(str(temp_path), sheet)
+                result = run_chat_turn(
+                    table,
+                    message=message,
+                    history=history,
+                    use_llm=use_llm,
+                    llm_provider_factory=resolved_llm_factory,
+                )
+        except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            stream_chat_events(result),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     dist_dir = (
