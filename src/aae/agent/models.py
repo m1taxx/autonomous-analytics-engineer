@@ -40,15 +40,28 @@ class EvidenceRef:
     value: Any
     display: str
     source: str
+    metric: str | None = None
+    group: str | None = None
+    unit: str | None = None
+    conditions: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "id": self.id,
             "label": self.label,
             "value": self.value,
             "display": self.display,
             "source": self.source,
         }
+        if self.metric is not None:
+            payload["metric"] = self.metric
+        if self.group is not None:
+            payload["group"] = self.group
+        if self.unit is not None:
+            payload["unit"] = self.unit
+        if self.conditions is not None:
+            payload["conditions"] = self.conditions
+        return payload
 
 
 @dataclass(frozen=True)
