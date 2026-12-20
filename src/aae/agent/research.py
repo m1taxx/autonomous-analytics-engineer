@@ -154,7 +154,7 @@ def decide_next_research_step(
                 payload=payload,
                 timeout_s=timeout_s,
                 num_predict=128,
-                num_ctx=2048,
+                num_ctx=4096,
                 keep_alive="10m",
                 cancel_event=cancel_event,
             )

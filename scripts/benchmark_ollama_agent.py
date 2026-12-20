@@ -17,7 +17,7 @@ from aae.agent.live_research import stream_live_research
 from aae.analytics import AnalyticsTable
 from aae.llm.ollama import DEFAULT_OLLAMA_URL, OllamaProvider
 
-_MODE_BUDGET_S: dict[str, float] = {"fast": 30.0, "deep": 120.0}
+_MODE_BUDGET_S: dict[str, float] = {"fast": 60.0, "deep": 120.0}
 
 
 def _benchmark_cases() -> list[tuple[str, AnalyticsTable, str]]:
@@ -152,9 +152,26 @@ def main() -> int:
     parser.add_argument("--model", default="qwen2.5:7b")
     parser.add_argument("--base-url", default=DEFAULT_OLLAMA_URL)
     parser.add_argument("--mode", choices=["fast", "deep", "both"], default="both")
+    parser.add_argument(
+        "--num-ctx",
+        type=int,
+        default=None,
+        help="Optional num_ctx override for controlled 2048 vs 4096 comparison.",
+    )
     args = parser.parse_args()
 
     provider = OllamaProvider(model=args.model, base_url=args.base_url)
+    if args.num_ctx is not None:
+        orig_build_body = provider._build_body
+
+        def _patched_body(request: Any, *, stream: bool) -> bytes:
+            data = json.loads(orig_build_body(request, stream=stream).decode("utf-8"))
+            opts = data.setdefault("options", {})
+            opts["num_ctx"] = int(args.num_ctx)
+            return json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+        provider._build_body = _patched_body  # type: ignore[method-assign]
+
     modes = ["fast", "deep"] if args.mode == "both" else [args.mode]
     results: list[dict[str, Any]] = []
 
@@ -178,6 +195,7 @@ def main() -> int:
 
     summary = {
         "model": args.model,
+        "num_ctx": args.num_ctx or "default(4096)",
         "runs": results,
         "success_rate": round(
             sum(1 for r in results if r["verified"]) / max(1, len(results)), 3

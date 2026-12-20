@@ -119,8 +119,8 @@ def _domain_table(domain: str) -> AnalyticsTable:
 def test_adaptive_research_mode_limits() -> None:
     fast = research_mode_limits("fast")
     deep = research_mode_limits("deep")
-    assert fast.max_iterations == 2
-    assert fast.timeout_s == pytest.approx(30.0)
+    assert fast.max_iterations == 1
+    assert fast.timeout_s == pytest.approx(60.0)
     assert deep.max_iterations == 5
     assert deep.timeout_s == pytest.approx(120.0)
 
@@ -238,7 +238,7 @@ def test_stream_live_research_emits_phases_tools_replace_and_cancel() -> None:
             _domain_table("ecommerce"),
             "Profile orders",
             use_llm=True,
-            research_mode="fast",
+            research_mode="deep",
             llm_provider_factory=lambda: provider,
             heartbeat_interval_s=0.5,
         )
@@ -253,6 +253,46 @@ def test_stream_live_research_emits_phases_tools_replace_and_cancel() -> None:
     assert '"verified": false' in joined
     assert "event: replace" in joined
     assert "event: done" in joined
+
+
+def test_fast_mode_uses_deterministic_tools_and_single_llm_call() -> None:
+    provider = _FakeStreamProvider(
+        responses=["Dataset has 3 rows and 3 columns."],
+        stream_chunks=["Dataset has 3 rows and 3 columns."],
+    )
+    events = list(
+        stream_live_research(
+            _domain_table("ecommerce"),
+            "Profile orders",
+            use_llm=True,
+            research_mode="fast",
+            llm_provider_factory=lambda: provider,
+        )
+    )
+    joined = "".join(events)
+    assert '"plan_mode": "fast_deterministic"' in joined
+    assert '"verified": true' in joined
+    assert len(provider.calls) == 1
+    assert provider.calls[0].task_type == "conversational_synthesis"
+
+
+def test_fast_mode_suggests_deep_research_when_tools_skipped() -> None:
+    provider = _FakeStreamProvider(
+        responses=["I could not find retention columns in this table."],
+        stream_chunks=["I could not find retention columns in this table."],
+    )
+    events = list(
+        stream_live_research(
+            _domain_table("ecommerce"),
+            "Compare D7 retention across variants",
+            use_llm=True,
+            research_mode="fast",
+            llm_provider_factory=lambda: provider,
+        )
+    )
+    joined = "".join(events)
+    assert '"suggest_deep_research": true' in joined
+    assert "Deep Research" in joined
 
 
 def test_stream_live_research_stops_when_cancelled() -> None:

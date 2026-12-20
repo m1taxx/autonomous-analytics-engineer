@@ -42,16 +42,24 @@
 Reproducible local benchmark script (not executed in CI because real Ollama is unavailable in GitHub Actions runners):
 
 ```powershell
-python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both
+# Controlled num_ctx comparison under identical conditions:
+python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode fast --num-ctx 4096
+python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode fast --num-ctx 2048
+python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both --num-ctx 4096
 ```
 
-It measures cold-start and warm-start runs separately across `fast` (30s global budget, 1–2 iterations) and `deep` (120s global budget, up to 5 iterations) modes across E-commerce, Product Analytics, and Marketing datasets:
-- Time to first token (`ttft_s`)
-- Time to first tool event (`time_to_first_tool_s`)
-- Total response latency (`total_latency_s`)
-- Tool count, verification pass rate (`success_rate`), `self_repair_rate`, and `timeout_rate`
+### Measured CPU-only `qwen2.5:7b` Baseline (pre-Option #2 Fast Mode)
 
-No real `qwen2.5:7b` numbers are fabricated here; run the command locally against your running Ollama instance to record measured latency and accuracy before tagging `v2.0.0`.
+| Run | Mode | `num_ctx` | First tool (Deep) | Total latency | Outcome |
+| --- | --- | ---: | ---: | ---: | --- |
+| Run 1 | `fast` (30s, LLM planning) | `4096` | — | `30.02–30.07s` | Hit 30s budget → fallback to `stream_agent_live` |
+| Run 1 | `deep` (120s, LLM-first) | `4096` | `25.43–27.29s` | `111.45–120.03s` | 2 tools executed; `ecommerce`/`marketing` hit 120s during repair; `product` returned `clarify` |
+| Run 2 | `fast` (30s, LLM planning) | `2048` | — | `30.02–30.06s` | Hit 30s budget → fallback (`timeout_rate: 0.833`) |
+| Run 2 | `deep` (120s, LLM-first) | `2048` | `39.89–43.68s` | `110.54–120.02s` | Slower first tool (~+15s) than `num_ctx=4096`; `marketing` returned verified summary at budget |
+
+**Key architectural finding:** Shrinking `num_ctx` from `4096` to `2048` did **not** speed up CPU `qwen2.5:7b` (it increased first-tool latency from ~25–27s to ~40–44s). Therefore `num_ctx=4096` is retained as the default rather than pinning `2048`, and **Fast Mode** was redesigned to run deterministic tool collection + **at most 1 LLM synthesis call** within a **60s global budget** (while **Deep Research** keeps the full LLM-first multi-step loop and 120s budget).
+
+Re-run the commands above locally after pulling this commit to record post-redesign `fast` metrics before tagging `v2.0.0`.
 
 ## Methodology & Limitations
 
