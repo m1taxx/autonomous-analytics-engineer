@@ -460,7 +460,7 @@ test.describe("AAE Web Dashboard E2E", () => {
         ["validation", { name: "evidence_grounding", status: "ok", message: "Verified tool outputs." }],
         ["evidence", { items: [{ id: "ev_joined", label: "Joined rows", value: 4, display: "4", source: "sql_query" }] }],
         ["chart", { id: "retention-demo", title: "Retention by group (demo)", figure: { data: [{ type: "bar", x: ["control", "treatment"], y: [0.5, 1] }], layout: { yaxis: { range: [0, 1], title: { text: "D1 retention" } } } } }],
-        ["token", { text: "Joined 4 rows. Control D1 retention is 50%; treatment D1 retention is 100%. Demonstration fixture." }],
+        ["token", { text: "Joined 4 rows. Control D1 retention is **50%**; treatment D1 retention is 100%. Demonstration fixture." }],
         ["done", { source_name: "players.csv", rows: 4, columns: 3, validation_ok: true, used_fallback: true, fallback_reason: "Demonstration fixture", provider: "deterministic", model: "aae-agent-v1" }],
       ];
       return route.fulfill({ contentType: "text/event-stream", body: events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
@@ -478,7 +478,10 @@ test.describe("AAE Web Dashboard E2E", () => {
     await page.getByRole("button", { name: "Send message" }).click();
     await expect(page.getByText(/Joined 4 rows\. Control D1 retention/)).toBeVisible();
     expect(receivedBoth).toBe(true);
-    await expect(page.getByText("sql_query", { exact: true })).toBeVisible();
+    await expect(page.getByText("sql_query", { exact: true })).toHaveAttribute("data-tool-state", "success");
+    await expect(page.locator("[data-tool-state] .animate-spin")).toHaveCount(0);
+    await expect(page.getByText("Validated", { exact: true })).toBeVisible();
+    await expect(page.locator("strong").filter({ hasText: /^50%$/ })).toBeVisible();
     await expect(page.getByText("Evidence (1)")).toBeVisible();
     await page.getByText("Evidence (1)").click();
     await expect(page.getByText("Joined rows", { exact: true })).toBeVisible();
@@ -486,6 +489,23 @@ test.describe("AAE Web Dashboard E2E", () => {
     await page.evaluate(async () => { await document.fonts.ready; });
     await page.mouse.move(0, 0);
     await page.screenshot({ path: testInfo.outputPath("visual-08-analytics-workspace-dark.png"), fullPage: true, animations: "disabled" });
+    // A failed tool must not look active or be marked as validated.
+    await page.route("**/api/v1/agent/stream", route => {
+      const events: Array<[string, unknown]> = [
+        ["tool", { tool: "profile", status: "error", summary: "Failed to profile." }],
+        ["validation", { name: "evidence_grounding", status: "error", message: "No evidence." }],
+        ["token", { text: "Unable to validate results." }],
+        ["done", { source_name: "players.csv", rows: 4, columns: 3, validation_ok: false, used_fallback: true, provider: "deterministic", model: "aae-agent-v1" }],
+      ];
+      return route.fulfill({ contentType: "text/event-stream", body: events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
+    });
+    await page.getByPlaceholder("Ask anything about your data...").fill("Profile the dataset.");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await expect(page.getByText("profile", { exact: true })).toHaveAttribute("data-tool-state", "error");
+    await expect(page.getByText("Validation failed", { exact: true })).toBeVisible();
+    await expect(page.getByText("Validated", { exact: true })).toHaveCount(1);
+    await expect(page.locator("[data-tool-state] .animate-spin")).toHaveCount(0);
+
   });
 
 });

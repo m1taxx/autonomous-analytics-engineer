@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowUp,
+  CircleX,
   CheckCircle2,
   Database,
   FileSpreadsheet,
@@ -53,6 +55,37 @@ interface WarehouseStatus {
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function renderInlineMarkdown(text: string) {
+  return text.split("\n").map((line, lineIndex) => (
+    <p key={lineIndex} className={lineIndex > 0 ? "mt-1.5" : undefined}>
+      {line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((segment, index) =>
+        segment.startsWith("**") && segment.endsWith("**") && segment.length > 4 ? (
+          <strong key={index}>{segment.slice(2, -2)}</strong>
+        ) : segment.startsWith("`") && segment.endsWith("`") && segment.length > 2 ? (
+          <code key={index} className="font-mono">{segment.slice(1, -1)}</code>
+        ) : (
+          <span key={index}>{segment}</span>
+        ),
+      )}
+    </p>
+  ));
+}
+
+function toolState(status: string): "success" | "error" | "warning" {
+  if (status === "ok" || status === "done") return "success";
+  if (status === "error" || status === "failed") return "error";
+  return "warning";
+}
+
+function validationState(msg: AgentChatMessage): "error" | "warning" | "success" | null {
+  if (msg.meta?.validation_ok === false || msg.validation?.some((check) => check.status === "error")) {
+    return "error";
+  }
+  if (msg.validation?.some((check) => check.status === "warn")) return "warning";
+  if (msg.meta?.validation_ok === true) return "success";
+  return null;
 }
 
 function detectFormat(name: string): WorkspaceDatasetItem["format"] {
@@ -572,23 +605,45 @@ export function AnalyticsWorkspaceView({
                 ) : (
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {(msg.tools ?? []).map((t) => (
-                        <span
-                          key={`${msg.id}-${t.tool}`}
-                          className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-xs text-emerald-300"
-                        >
-                          {t.status === "done" ? (
-                            <CheckCircle2 className="h-3 w-3" />
-                          ) : (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          )}
-                          {t.tool}
-                        </span>
-                      ))}
-                      {(msg.validation ?? []).length > 0 ? (
+                      {(msg.tools ?? []).map((t) => {
+                        const state = toolState(t.status);
+                        const color = state === "success"
+                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                          : state === "error"
+                            ? "border-rose-500/35 bg-rose-500/10 text-rose-300"
+                            : "border-amber-500/35 bg-amber-500/10 text-amber-300";
+                        return (
+                          <span
+                            key={`${msg.id}-${t.tool}`}
+                            data-tool-state={state}
+                            title={`${t.status}: ${t.summary}`}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs ${color}`}
+                          >
+                            {state === "success" ? (
+                              <CheckCircle2 className="h-3 w-3" />
+                            ) : state === "error" ? (
+                              <CircleX className="h-3 w-3" />
+                            ) : (
+                              <AlertTriangle className="h-3 w-3" />
+                            )}
+                            {t.tool}
+                          </span>
+                        );
+                      })}
+                      {validationState(msg) === "success" ? (
                         <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-xs text-emerald-300">
                           <ShieldCheck className="h-3 w-3" />
                           Validated
+                        </span>
+                      ) : validationState(msg) === "error" ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-xs text-rose-300">
+                          <CircleX className="h-3 w-3" />
+                          Validation failed
+                        </span>
+                      ) : validationState(msg) === "warning" ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 text-xs text-amber-300">
+                          <AlertTriangle className="h-3 w-3" />
+                          Validation warning
                         </span>
                       ) : null}
                       {(msg.evidence ?? []).length > 0 ? (
@@ -608,7 +663,7 @@ export function AnalyticsWorkspaceView({
 
                     {msg.content ? (
                       <div className="rounded-2xl border border-[var(--aae-border)] bg-white/[0.03] px-4 py-3 text-sm leading-relaxed text-[var(--aae-text)]">
-                        {msg.content}
+                        {renderInlineMarkdown(msg.content)}
                       </div>
                     ) : null}
 

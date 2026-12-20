@@ -199,6 +199,44 @@ After startup, the single hardened container serves both the Web Dashboard and F
 - Swagger UI: `/docs`
 - Healthcheck: `/health`
 
+### Optional local Ollama (Docker Desktop on Windows/macOS)
+
+The default Docker configuration does not start or download a model. Without
+`AAE_OLLAMA_URL`, AAE uses its deterministic fallback. Install Ollama on the host
+from [ollama.com/download](https://ollama.com/download), start it, and pull a model:
+
+```bash
+ollama pull qwen2.5:7b
+ollama list
+```
+
+From the repository root in PowerShell:
+
+```powershell
+$env:AAE_OLLAMA_URL = "http://host.docker.internal:11434"
+$env:AAE_OLLAMA_MODEL = "qwen2.5:7b"
+docker compose up --build -d --force-recreate api
+```
+
+On macOS with a POSIX shell, set the same variables using `export` instead of
+PowerShell's `$env:` syntax. Alternatively put the two values in an ignored
+local `.env` file at the repository root to persist the configuration.
+
+Check reachability from inside AAE's container:
+
+```bash
+docker compose exec api python -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:11434/api/tags', timeout=5).read().decode())"
+```
+
+Select **Ollama** at the top of Analytics Workspace or AI Analyst. Tool
+calculations remain deterministic, and a provider timeout, invalid output, or
+unreachable server can still trigger the verified fallback. Preloading the model
+with `ollama run qwen2.5:7b` may help with a cold-start timeout (exit the chat with
+`/bye`). If the container cannot reach the host service, check Docker Desktop
+networking and local firewall settings rather than exposing Ollama publicly.
+Ollama's local API is intended for trusted clients; this setup does not publish
+port 11434 from the AAE container.
+
 ### Frontend Development (`frontend/`)
 
 ```bash
