@@ -1,0 +1,216 @@
+"""Structured Evidence References for verifiable numeric grounding."""
+
+import math
+import re
+from typing import Any
+
+from aae.agent.models import EvidenceRef
+
+_EVIDENCE_REF_RE = re.compile(r"\[\[(ev_[a-zA-Z0-9_]+)\]\]")
+
+
+def _clean_value(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _fmt_number(value: Any, *, percent: bool = False, digits: int = 2) -> str:
+    cleaned = _clean_value(value)
+    if cleaned is None:
+        return "n/a"
+    if isinstance(cleaned, bool):
+        return "yes" if cleaned else "no"
+    if isinstance(cleaned, int):
+        return f"{cleaned:,}"
+    if isinstance(cleaned, float):
+        if percent:
+            return f"{cleaned * 100:.{digits}f}%"
+        return f"{cleaned:.{digits}f}"
+    return str(cleaned)
+
+
+class EvidenceStore:
+    """Registry mapping deterministic evidence IDs to verified tool outputs."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, EvidenceRef] = {}
+
+    def add(
+        self,
+        ev_id: str,
+        label: str,
+        value: Any,
+        source: str,
+        *,
+        percent: bool = False,
+        digits: int = 2,
+        display: str | None = None,
+    ) -> EvidenceRef:
+        cleaned = _clean_value(value)
+        rendered = (
+            display
+            if display is not None
+            else _fmt_number(cleaned, percent=percent, digits=digits)
+        )
+        ref = EvidenceRef(
+            id=ev_id,
+            label=label,
+            value=cleaned,
+            display=rendered,
+            source=source,
+        )
+        self._items[ev_id] = ref
+        return ref
+
+    def get(self, ev_id: str) -> EvidenceRef | None:
+        return self._items.get(ev_id)
+
+    def all(self) -> list[EvidenceRef]:
+        return list(self._items.values())
+
+    def to_list(self) -> list[dict[str, Any]]:
+        return [item.to_dict() for item in self._items.values()]
+
+
+def populate_evidence_from_payload(
+    store: EvidenceStore,
+    payload: dict[str, Any],
+    executed_tools: list[str],
+) -> None:
+    """Register verified metrics from an autonomous EDA payload."""
+    store.add("ev_rows", "Rows", payload.get("rows"), "profile", digits=0)
+    store.add("ev_cols", "Columns", payload.get("columns"), "profile", digits=0)
+    store.add(
+        "ev_duplicates",
+        "Duplicate rows",
+        payload.get("duplicate_rows", 0),
+        "profile",
+        digits=0,
+    )
+
+    ab = payload.get("ab_report")
+    if ab and "ab" in executed_tools:
+        srm = ab.get("srm") or {}
+        store.add(
+            "ev_ab_srm_status",
+            "SRM status",
+            srm.get("status", "unknown"),
+            "ab",
+            display=str(srm.get("status", "unknown")),
+        )
+        store.add(
+            "ev_ab_srm_p",
+            "SRM p-value",
+            srm.get("p_value"),
+            "ab",
+            digits=4,
+        )
+        for idx, prop in enumerate(ab.get("proportion_tests") or []):
+            metric = str(prop.get("metric", f"m{idx}"))
+            store.add(
+                f"ev_ab_prop_{idx}_control",
+                f"{metric} control rate",
+                prop.get("control_rate"),
+                "ab",
+                percent=True,
+            )
+            store.add(
+                f"ev_ab_prop_{idx}_treatment",
+                f"{metric} treatment rate",
+                prop.get("treatment_rate"),
+                "ab",
+                percent=True,
+            )
+            store.add(
+                f"ev_ab_prop_{idx}_diff",
+                f"{metric} absolute diff",
+                prop.get("absolute_diff"),
+                "ab",
+                percent=True,
+            )
+            store.add(
+                f"ev_ab_prop_{idx}_p",
+                f"{metric} adjusted p-value",
+                prop.get("adjusted_p_value")
+                if prop.get("adjusted_p_value") is not None
+                else prop.get("p_value"),
+                "ab",
+                digits=4,
+            )
+
+    ret = payload.get("retention_report")
+    if ret and "retention" in executed_tools:
+        store.add(
+            "ev_ret_users",
+            "Retention users",
+            ret.get("total_users"),
+            "retention",
+            digits=0,
+        )
+        for idx, win in enumerate(ret.get("overall_windows") or []):
+            label = str(win.get("label", f"W{idx}"))
+            store.add(
+                f"ev_ret_win_{idx}_rate",
+                f"{label} retention rate",
+                win.get("rate"),
+                "retention",
+                percent=True,
+            )
+
+    anomalies = payload.get("anomalies") or []
+    if "anomalies" in executed_tools:
+        store.add(
+            "ev_anomaly_cols",
+            "Columns with anomalies",
+            len(anomalies),
+            "anomalies",
+            digits=0,
+        )
+        if anomalies:
+            top = anomalies[0]
+            store.add(
+                "ev_anomaly_top_count",
+                f"{top.get('column')} IQR outliers",
+                top.get("iqr_outlier_count", 0),
+                "anomalies",
+                digits=0,
+            )
+
+    correlations = payload.get("correlations") or []
+    if "correlations" in executed_tools:
+        store.add(
+            "ev_corr_count",
+            "Notable correlations",
+            len(correlations),
+            "correlations",
+            digits=0,
+        )
+        if correlations:
+            top = correlations[0]
+            store.add(
+                "ev_corr_top_r",
+                f"Pearson r ({top.get('column_a')}, {top.get('column_b')})",
+                top.get("pearson_r"),
+                "correlations",
+                digits=3,
+            )
+
+
+def resolve_evidence_refs(text: str, store: EvidenceStore) -> tuple[str, list[str]]:
+    """Replace [[ev_id]] placeholders with exact verified display values.
+
+    Returns (resolved_text, unresolved_ids).
+    """
+    unresolved: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        ev_id = match.group(1)
+        ref = store.get(ev_id)
+        if ref is None:
+            if ev_id not in unresolved:
+                unresolved.append(ev_id)
+            return f"[unverified:{ev_id}]"
+        return ref.display
+
+    return _EVIDENCE_REF_RE.sub(_replace, text), unresolved

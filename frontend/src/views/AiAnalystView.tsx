@@ -1,21 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Bot,
+  CheckCircle2,
   Loader2,
   Send,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
   User,
   Wrench,
 } from "lucide-react";
-import { streamChat } from "../api/client";
+import { streamAgent } from "../api/client";
 import { PlotlyChart } from "../components/PlotlyChart";
 import { ErrorBanner } from "../components/StatusBanner";
 import type {
+  AgentChatMessage,
+  AgentEvidenceRef,
+  AgentMessageMeta,
+  AgentPlanEvent,
+  AgentValidationCheck,
   ChatChartItem,
-  ChatMessage,
-  ChatStreamMeta,
   ChatToolCall,
 } from "../types/api";
 
@@ -29,7 +35,7 @@ const STARTER_PROMPTS = [
   "Есть ли корреляции и выбросы в данных?",
 ];
 
-function loadChatHistory(): ChatMessage[] {
+function loadChatHistory(): AgentChatMessage[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
@@ -37,11 +43,11 @@ function loadChatHistory(): ChatMessage[] {
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter(
-        (item): item is ChatMessage =>
+        (item): item is AgentChatMessage =>
           Boolean(item) &&
           typeof item === "object" &&
-          (item as ChatMessage).role !== undefined &&
-          typeof (item as ChatMessage).content === "string",
+          (item as AgentChatMessage).role !== undefined &&
+          typeof (item as AgentChatMessage).content === "string",
       )
       .slice(-MAX_STORED_MESSAGES);
   } catch {
@@ -49,14 +55,17 @@ function loadChatHistory(): ChatMessage[] {
   }
 }
 
-function saveChatHistory(messages: ChatMessage[]): void {
+function saveChatHistory(messages: AgentChatMessage[]): void {
   try {
     const slim = messages.slice(-MAX_STORED_MESSAGES).map((m) => ({
       id: m.id,
       role: m.role,
       content: m.content,
       createdAt: m.createdAt,
+      plan: m.plan,
       tools: m.tools,
+      validation: m.validation,
+      evidence: m.evidence,
       meta: m.meta,
     }));
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
@@ -77,7 +86,10 @@ function renderInlineMarkdown(text: string) {
       <p key={`line-${lineIdx}`} className={lineIdx > 0 ? "mt-1.5" : undefined}>
         {segments.map((seg, segIdx) =>
           seg.startsWith("**") && seg.endsWith("**") && seg.length > 4 ? (
-            <strong key={`seg-${segIdx}`} className="font-semibold text-[var(--aae-text)]">
+            <strong
+              key={`seg-${segIdx}`}
+              className="font-semibold text-[var(--aae-text)]"
+            >
               {seg.slice(2, -2)}
             </strong>
           ) : (
@@ -104,11 +116,13 @@ export function AiAnalystView({
   useLlm,
   onUseLlmChange,
 }: AiAnalystViewProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadChatHistory());
+  const [messages, setMessages] = useState<AgentChatMessage[]>(() =>
+    loadChatHistory(),
+  );
   const [draft, setDraft] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lastMeta, setLastMeta] = useState<ChatStreamMeta | null>(null);
+  const [lastMeta, setLastMeta] = useState<AgentMessageMeta | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
@@ -151,25 +165,29 @@ export function AiAnalystView({
     const text = rawText.trim();
     if (!text || streaming) return;
     if (!file) {
-      setError("Upload a CSV or XLSX dataset above to start chatting with AI Analyst.");
+      setError(
+        "Upload a CSV or XLSX dataset above to start chatting with AI Analyst.",
+      );
       return;
     }
 
     setError(null);
     setDraft("");
-    const userMsg: ChatMessage = {
+    const userMsg: AgentChatMessage = {
       id: makeId("user"),
       role: "user",
       content: text,
       createdAt: new Date().toISOString(),
     };
     const assistantId = makeId("asst");
-    const assistantPlaceholder: ChatMessage = {
+    const assistantPlaceholder: AgentChatMessage = {
       id: assistantId,
       role: "assistant",
       content: "",
       createdAt: new Date().toISOString(),
       tools: [],
+      validation: [],
+      evidence: [],
       charts: [],
     };
 
@@ -185,7 +203,7 @@ export function AiAnalystView({
     abortRef.current = controller;
 
     try {
-      await streamChat(
+      await streamAgent(
         {
           file,
           message: text,
@@ -194,11 +212,25 @@ export function AiAnalystView({
           useLlm,
         },
         {
+          onPlan: (plan: AgentPlanEvent) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, plan } : m)),
+            );
+          },
           onTool: (tool: ChatToolCall) => {
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
                   ? { ...m, tools: [...(m.tools ?? []), tool] }
+                  : m,
+              ),
+            );
+          },
+          onValidation: (check: AgentValidationCheck) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, validation: [...(m.validation ?? []), check] }
                   : m,
               ),
             );
@@ -212,6 +244,13 @@ export function AiAnalystView({
               ),
             );
           },
+          onEvidence: (items: AgentEvidenceRef[]) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, evidence: items } : m,
+              ),
+            );
+          },
           onToken: (piece: string) => {
             setMessages((prev) =>
               prev.map((m) =>
@@ -221,7 +260,7 @@ export function AiAnalystView({
               ),
             );
           },
-          onDone: (meta: ChatStreamMeta) => {
+          onDone: (meta: AgentMessageMeta) => {
             setLastMeta(meta);
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, meta } : m)),
@@ -257,7 +296,7 @@ export function AiAnalystView({
               <Sparkles className="h-3 w-3 text-[var(--aae-accent)]" />
               {lastMeta && !lastMeta.used_fallback
                 ? `Local LLM · ${lastMeta.provider}`
-                : "Tool-grounded · Deterministic"}
+                : "Agentic · Evidence-verified"}
             </span>
           </div>
           <p className="text-sm text-[var(--aae-text-muted)]">
@@ -303,8 +342,8 @@ export function AiAnalystView({
                   Ask anything about your dataset
                 </h2>
                 <p className="text-sm text-[var(--aae-text-muted)]">
-                  Python computes verified profiling, A/B testing, retention, and
-                  anomaly metrics; the assistant summarizes results and embeds charts.
+                  The bounded LangGraph agent validates tool parameters, verifies
+                  statistics, and attaches Evidence References for every metric.
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-2 pt-2">
@@ -323,6 +362,8 @@ export function AiAnalystView({
           ) : (
             messages.map((msg) => {
               const isUser = msg.role === "user";
+              const hasWarn = msg.validation?.some((c) => c.status === "warn");
+              const hasErr = msg.validation?.some((c) => c.status === "error");
               return (
                 <div
                   key={msg.id}
@@ -341,9 +382,11 @@ export function AiAnalystView({
                         : "border border-[var(--aae-border)] bg-[var(--aae-bg)] text-[var(--aae-text)]"
                     }`}
                   >
-                    {!isUser && msg.tools && msg.tools.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {msg.tools.map((tool, idx) => (
+                    {!isUser &&
+                    ((msg.tools && msg.tools.length > 0) ||
+                      (msg.validation && msg.validation.length > 0)) ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(msg.tools ?? []).map((tool, idx) => (
                           <span
                             key={`${msg.id}-tool-${idx}`}
                             title={tool.summary}
@@ -353,6 +396,31 @@ export function AiAnalystView({
                             {tool.tool}
                           </span>
                         ))}
+                        {msg.validation && msg.validation.length > 0 ? (
+                          <span
+                            title={msg.validation
+                              .map((c) => `${c.name}: ${c.message}`)
+                              .join("\n")}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                              hasErr
+                                ? "border-red-500/40 text-red-400"
+                                : hasWarn
+                                  ? "border-amber-500/40 text-amber-400"
+                                  : "border-emerald-500/40 text-emerald-400"
+                            }`}
+                          >
+                            {hasErr || hasWarn ? (
+                              <AlertTriangle className="h-3 w-3" />
+                            ) : (
+                              <CheckCircle2 className="h-3 w-3" />
+                            )}
+                            {hasErr
+                              ? "Validation error"
+                              : hasWarn
+                                ? "Checks passed (warn)"
+                                : "Verified"}
+                          </span>
+                        ) : null}
                       </div>
                     ) : null}
 
@@ -366,7 +434,7 @@ export function AiAnalystView({
                       ) : (
                         <span className="inline-flex items-center gap-2 text-xs text-[var(--aae-text-muted)]">
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          Running analytical tools...
+                          Planning and verifying analytical tools...
                         </span>
                       )}
                     </div>
@@ -391,9 +459,28 @@ export function AiAnalystView({
                       </div>
                     ) : null}
 
+                    {!isUser && msg.evidence && msg.evidence.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 border-t border-[var(--aae-border)] pt-2">
+                        {msg.evidence.slice(0, 8).map((ev) => (
+                          <span
+                            key={`${msg.id}-${ev.id}`}
+                            title={`${ev.id} · source: ${ev.source}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--aae-border)] bg-[var(--aae-surface)] px-2 py-0.5 text-[11px] text-[var(--aae-text-muted)]"
+                          >
+                            <ShieldCheck className="h-3 w-3 text-[var(--aae-accent)]" />
+                            <span>{ev.label}:</span>
+                            <strong className="font-semibold text-[var(--aae-text)]">
+                              {ev.display}
+                            </strong>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+
                     {!isUser && msg.meta ? (
                       <p className="text-[11px] text-[var(--aae-text-muted)]">
                         {msg.meta.provider} · {msg.meta.model}
+                        {msg.plan ? ` · ${msg.plan.iterations} iter` : ""}
                         {msg.meta.used_fallback ? " (fallback)" : ""}
                       </p>
                     ) : null}

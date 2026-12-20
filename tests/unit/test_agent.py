@@ -1,0 +1,228 @@
+"""Unit tests for the bounded LangGraph agentic engine and API endpoints."""
+
+from fastapi.testclient import TestClient
+
+from aae.agent import (
+    AgentLimits,
+    EvidenceStore,
+    parse_llm_tool_plan,
+    resolve_evidence_refs,
+    run_agent_turn,
+    validate_tool_call,
+    verify_numeric_claims,
+)
+from aae.analytics import table_from_mappings
+from aae.api.app import create_app
+from aae.llm.models import LLMRequest, LLMResponse
+
+
+def _sample_rows() -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for i in range(40):
+        group = "control" if i < 20 else "treatment"
+        ret1 = 1 if (i % 2 == 0) else 0
+        ret7 = 1 if (i < 10 or (20 <= i < 28)) else 0
+        rows.append(
+            {
+                "userid": i + 1,
+                "version": group,
+                "sum_gamerounds": 10 + (i % 7),
+                "retention_1": ret1,
+                "retention_7": ret7,
+            }
+        )
+    return rows
+
+
+class _MockLocalProvider:
+    name = "mock-ollama"
+    model = "qwen2.5:7b"
+    is_external = False
+
+    def __init__(self, responses: dict[str, str]) -> None:
+        self._responses = responses
+        self.tasks: list[str] = []
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        self.tasks.append(request.task_type)
+        text = self._responses.get(request.task_type, "")
+        return LLMResponse(text=text, input_tokens=10, output_tokens=10)
+
+
+def test_agent_limits_reject_invalid_values() -> None:
+    try:
+        AgentLimits(max_iterations=0)
+        raise AssertionError("Expected ValueError for max_iterations=0")
+    except ValueError:
+        pass
+    limits = AgentLimits()
+    assert limits.max_iterations == 5
+    assert limits.max_tool_calls == 10
+    assert limits.max_plan_retries == 2
+    assert limits.timeout_s == 120.0
+    assert limits.max_history == 20
+
+
+def test_validate_tool_call_blocks_unknown_and_extra_params() -> None:
+    call, err = validate_tool_call("ab", {"alpha": 0.05})
+    assert err is None
+    assert call is not None
+    assert call.tool == "ab"
+    assert call.params == {"alpha": 0.05}
+
+    bad_tool, bad_err = validate_tool_call("exec_python", {"code": "import os"})
+    assert bad_tool is None
+    assert bad_err is not None
+    assert "not allowed" in bad_err
+
+    bad_param, param_err = validate_tool_call("ab", {"alpha": 1.5})
+    assert bad_param is None
+    assert param_err is not None
+
+    extra_param, extra_err = validate_tool_call("profile", {"shell": "rm -rf /"})
+    assert extra_param is None
+    assert extra_err is not None
+
+
+def test_evidence_store_and_numeric_claim_verifier() -> None:
+    store = EvidenceStore()
+    store.add("ev_rows", "Rows", 90189, "profile", digits=0)
+    store.add("ev_ret_rate", "D7 Retention", 0.1902, "retention", percent=True)
+
+    resolved, unresolved = resolve_evidence_refs(
+        "Analyzed [[ev_rows]] rows; D7 is [[ev_ret_rate]] (fake: [[ev_missing]]).",
+        store,
+    )
+    assert "90,189" in resolved
+    assert "19.02%" in resolved
+    assert "[unverified:ev_missing]" in resolved
+    assert unresolved == ["ev_missing"]
+
+    bad_nums, check = verify_numeric_claims(
+        "Analyzed 90,189 rows; fake uplift was 99.9%.", store
+    )
+    assert "99.9%" in bad_nums
+    assert check.status == "warn"
+
+    # Sign mismatch (-5% vs +5%) and unit mismatch (19.02 plain vs 19.02%) must fail.
+    store.add("ev_lift_neg", "Metric lift", -0.05, "ab", percent=True)
+    sign_bad, sign_check = verify_numeric_claims("Lift was +5.00%.", store)
+    assert "+5.00%" in sign_bad
+    assert sign_check.status == "warn"
+    sign_ok, sign_ok_check = verify_numeric_claims("Lift was -5.00%.", store)
+    assert sign_ok == []
+    assert sign_ok_check.status == "ok"
+
+
+def test_llm_planner_and_individual_tool_handlers() -> None:
+    parsed, err = parse_llm_tool_plan(
+        '```json\n[{"tool": "correlations", "params": {"min_abs_r": 0.9}}]\n```'
+    )
+    assert err is None
+    assert parsed == [{"tool": "correlations", "params": {"min_abs_r": 0.9}}]
+
+    provider = _MockLocalProvider(
+        {
+            "agent_planner": (
+                '[{"tool": "profile", "params": {}}, '
+                '{"tool": "correlations", "params": {"min_abs_r": 0.9}}]'
+            ),
+            "autonomous_summary": "Dataset has 40 rows and hallucinated 77.7% lift.",
+        }
+    )
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    result = run_agent_turn(
+        table,
+        "Check correlations only",
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+
+    assert "agent_planner" in provider.tasks
+    assert result["plan_mode"] == "llm_planner"
+    executed = [t["tool"] for t in result["tools"]]
+    assert executed == ["profile", "correlations"]
+    assert "ab" not in executed
+    assert "retention" not in executed
+    # Unverified AI interpretation MUST be replaced by verified fallback.
+    assert "77.7%" not in result["reply"]
+    assert result["used_fallback"] is True
+    num_check = next(
+        c for c in result["validation"] if c["name"] == "numeric_claims_check"
+    )
+    assert num_check["status"] == "warn"
+    assert "77.7%" in num_check["message"]
+
+
+def test_llm_planner_retries_and_falls_back_on_invalid_tool() -> None:
+    provider = _MockLocalProvider(
+        {
+            "agent_planner": '[{"tool": "run_shell", "params": {"cmd": "ls"}}]',
+            "autonomous_summary": "Dataset has 40 rows and 5 columns.",
+        }
+    )
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    result = run_agent_turn(
+        table,
+        "Check overview",
+        limits=AgentLimits(max_plan_retries=1),
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+    assert result["retries"] == 1
+    assert result["plan_mode"] == "deterministic_fallback"
+    assert result["rows"] == 40
+
+
+def test_run_agent_turn_produces_evidence_and_validation() -> None:
+    table = table_from_mappings(_sample_rows(), source_name="players.csv")
+    result = run_agent_turn(
+        table,
+        "Compare A/B groups and retention rate, check SRM",
+        limits=AgentLimits(max_iterations=5, max_tool_calls=10, max_plan_retries=2),
+    )
+
+    assert result["rows"] == 40
+    assert result["columns"] == 5
+    assert result["validation_ok"] is True
+    assert result["iterations"] >= 1
+    assert result["tool_calls_used"] >= 1
+    assert any(c["name"] == "evidence_grounding" for c in result["validation"])
+    assert any(c["name"] == "numeric_claims_check" for c in result["validation"])
+    assert any(e["id"] == "ev_rows" for e in result["evidence"])
+    assert "[[" not in result["reply"]
+    assert "40" in result["reply"]
+
+
+def test_api_agent_and_stream_endpoints() -> None:
+    client = TestClient(create_app())
+    csv_bytes = (
+        "userid,version,sum_gamerounds,retention_1,retention_7\n"
+        + "\n".join(
+            f"{i + 1},{'control' if i < 10 else 'treatment'},"
+            f"{10 + i % 5},{i % 2},{1 if i % 3 == 0 else 0}"
+            for i in range(20)
+        )
+        + "\n"
+    ).encode("utf-8")
+
+    res = client.post(
+        "/api/v1/agent",
+        files={"file": ("players.csv", csv_bytes, "text/csv")},
+        data={"message": "Check A/B experiment and retention", "use_llm": "false"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["rows"] == 20
+    assert body["validation_ok"] is True
+    assert len(body["evidence"]) > 0
+
+    stream_res = client.post(
+        "/api/v1/agent/stream",
+        files={"file": ("players.csv", csv_bytes, "text/csv")},
+        data={"message": "Check A/B experiment", "use_llm": "false"},
+    )
+    assert stream_res.status_code == 200
+    text = stream_res.text
+    for event_name in ("plan", "tool", "validation", "evidence", "token", "done"):
+        assert f"event: {event_name}" in text

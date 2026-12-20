@@ -16,8 +16,9 @@ FastAPI REST API (`src/aae/api/`) & MCP Server (`src/aae/mcp/`)
   └─ Upload caps, allowlisted SQLite aliases, compact JSON limits
         │
         ▼
-LangGraph Orchestrator (`src/aae/orchestrator/`)
+LangGraph Orchestrator (`src/aae/orchestrator/`, `src/aae/agent/`)
   └─ profile -> validate (optional) -> autonomous | ab | retention -> summarize (optional)
+  └─ agent: planner -> param_validator -> tool_executor -> result_validator -> synthesizer (EvidenceRefs)
         │
         ├── Data Profiling (`src/aae/data/`)        CSV/XLSX metadata & quality issues
         ├── Validation (`src/aae/validation/`)      Strict JSON schema rules
