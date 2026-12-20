@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import Plotly from "plotly.js-dist-min";
+import { useEffect, useRef, useState } from "react";
+import { loadPlotly } from "./loadPlotly";
 import type { PlotlyFigure } from "../types/api";
 
 interface PlotlyChartProps {
@@ -10,10 +10,22 @@ interface PlotlyChartProps {
 
 export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el || !figure) return;
+    const frame = containerRef.current;
+    if (!frame || !figure) return;
+
+    // Each effect owns its own host, so a late Plotly promise cannot mutate
+    // the next report or theme after cleanup.
+    const el = document.createElement("div");
+    el.className = "w-full";
+    frame.appendChild(el);
+    let active = true;
+    let rendering = false;
+    let plotly: Awaited<ReturnType<typeof loadPlotly>> | undefined;
+    let observer: ResizeObserver | undefined;
+    setStatus("loading");
 
     const textColor = dark ? "#eee9e7" : "#31292d";
     const gridColor = dark ? "#40383c" : "#ded5df";
@@ -51,22 +63,50 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
         ? { ...trace, marker: { ...marker, color: palette[index % palette.length] } }
         : trace;
     });
-    void Plotly.react(el, traces, themedLayout, {
-      responsive: true,
-      displaylogo: false,
-    });
+    void (async () => {
+      try {
+        const library = await loadPlotly();
+        if (!active) return;
+        plotly = library;
+        rendering = true;
+        await library.react(el, traces, themedLayout, {
+          responsive: true,
+          displaylogo: false,
+        });
+        if (!active) return;
+        setStatus("ready");
 
-    const observer = new ResizeObserver(() => {
-      void Plotly.react(el, traces, themedLayout, {
-        responsive: true,
-        displaylogo: false,
-      });
-    });
-    observer.observe(el);
+        // Resize the existing plot rather than rebuilding it on every
+        // ResizeObserver notification (including notifications from Plotly).
+        let lastWidth = frame.clientWidth;
+        observer = new ResizeObserver(() => {
+          const width = frame.clientWidth;
+          if (!active || width <= 0 || width === lastWidth) return;
+          lastWidth = width;
+          void library.Plots.resize(el).catch(() => {
+            // A hidden or detached plot may reject a resize.
+          });
+        });
+        observer.observe(frame);
+      } catch {
+        if (active) {
+          // Don't leave a partially drawn figure behind a failure message.
+          plotly?.purge(el);
+          plotly = undefined;
+          el.remove();
+          setStatus("error");
+        }
+      } finally {
+        rendering = false;
+        if (!active && plotly) plotly.purge(el);
+      }
+    })();
 
     return () => {
-      observer.disconnect();
-      Plotly.purge(el);
+      active = false;
+      observer?.disconnect();
+      el.remove();
+      if (plotly && !rendering) plotly.purge(el);
     };
   }, [figure, dark, height]);
 
@@ -76,10 +116,21 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
 
   return (
     <div
-      ref={containerRef}
       className="w-full rounded-xl bg-[var(--aae-surface)] p-3"
       style={{ minHeight: height }}
-    />
+    >
+      <div ref={containerRef} />
+      {status === "loading" && (
+        <p role="status" className="p-4 text-sm text-[var(--aae-text-muted)]">
+          Loading chart…
+        </p>
+      )}
+      {status === "error" && (
+        <p role="alert" className="p-4 text-sm text-[var(--aae-text-muted)]">
+          Chart unavailable. Report data and exports remain available.
+        </p>
+      )}
+    </div>
   );
 }
 

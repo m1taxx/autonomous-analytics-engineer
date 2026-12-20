@@ -12,7 +12,9 @@ declare module "plotly.js-dist-min" {
       config?: Record<string, unknown>,
     ): Promise<HTMLElement>;
     purge(root: HTMLElement): void;
+    Plots: { resize(root: HTMLElement): Promise<HTMLElement> };
   };
 
   export default Plotly;
 }
+

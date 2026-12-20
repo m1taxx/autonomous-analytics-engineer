@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ABResponse } from "../types/api";
 import { ABTestView } from "./ABTestView";
+import Plotly from "plotly.js-dist-min";
 
 const report: ABResponse = {
   source_name: "sample.csv", group_column: "version",
@@ -26,10 +27,11 @@ const report: ABResponse = {
     z_stat: null, p_value: null, adjusted_p_value: null, significant: false, flags: [],
   }],
   continuous_tests: [],
+  charts: { srm: { data: [{ type: "bar", x: ["baseline"], y: [0.4956] }] } },
 };
 
 describe("Graphite A/B results", () => {
-  it("keeps source values, nulls, diagnostics and configuration editable", () => {
+  it("keeps source values, nulls, diagnostics and configuration editable", async () => {
     const onRun = vi.fn();
     const onFormChange = vi.fn();
     render(<ABTestView file={new File(["a"], "sample.csv")} dark summarize={false}
@@ -43,7 +45,15 @@ describe("Graphite A/B results", () => {
     expect(screen.getByLabelText("missing control: —")).toBeInTheDocument();
     expect(screen.getByText("0.0031")).toBeInTheDocument();
     expect(screen.getByText("-0.82")).toBeInTheDocument();
-    expect(screen.getByText("Interactive charts and SRM diagnostics")).toBeInTheDocument();
+    const diagnostics = screen.getByText("Interactive charts and SRM diagnostics").closest("details")!;
+    expect(diagnostics).not.toHaveAttribute("open");
+    expect(Plotly.react).not.toHaveBeenCalled();
+    diagnostics.open = true;
+    fireEvent(diagnostics, new Event("toggle"));
+    await waitFor(() => expect(Plotly.react).toHaveBeenCalledOnce());
+    diagnostics.open = false;
+    fireEvent(diagnostics, new Event("toggle"));
+    await waitFor(() => expect(Plotly.purge).toHaveBeenCalledOnce());
     const configuration = screen.getByText("Configuration").closest("details")!;
     expect(configuration).not.toHaveAttribute("open");
     fireEvent.click(screen.getByText("Configuration"));
