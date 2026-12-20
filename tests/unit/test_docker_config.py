@@ -65,6 +65,14 @@ def test_docker_compose_security_and_limits() -> None:
     assert "mem_limit" in api
 
 
+def test_docker_compose_ollama_is_optional_and_server_configured() -> None:
+    data = yaml.safe_load(_read_text("docker-compose.yml"))
+    env = data["services"]["api"]["environment"]
+    assert env["AAE_OLLAMA_URL"] == "${AAE_OLLAMA_URL:-}"
+    assert env["AAE_OLLAMA_MODEL"] == "${AAE_OLLAMA_MODEL:-qwen2.5:7b}"
+    assert "ollama" not in data["services"]
+
+
 def test_ci_includes_docker_amd64_and_arm64_jobs() -> None:
     data = yaml.safe_load(_read_text(".github/workflows/ci.yml"))
     assert data["concurrency"]["cancel-in-progress"] is True
