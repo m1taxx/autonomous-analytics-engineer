@@ -6,7 +6,13 @@ Open-source platform for automating analytics and data engineering workflows wit
 
 ## Current Status
 
-**`v0.2.0-beta`** (`0.2.0b0` Python/API, `0.2.0-beta` frontend) is ready for release — including the full **`v0.1.0-beta`** deterministic analytics core, React + TypeScript + Tailwind CSS Web Dashboard, allowlist-gated read-only SQL Editor, server-configured AI Insights with deterministic fallback, and native ARM64/cached Docker CI (**Backend: 193 passed, 1 symlink test skipped on non-admin Windows, 3/3 E2E passed**, `ruff` clean; **Frontend: 3/3 Vitest tests passed, TypeScript clean, Vite build green, 0 `npm audit` vulnerabilities**). See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
+**`v0.3.0-beta`** (`0.3.0b0` Python/API, `0.3.0-beta` frontend) introduces the Graphite Liquid Glass dashboard while preserving the deterministic analytics core, read-only SQL Editor and server-configured AI Insights. See [`CHANGELOG.md`](CHANGELOG.md) for release notes. CI covers Ubuntu and Windows, frontend typechecking/tests/build, and AMD64/ARM64 Docker builds.
+
+## Dashboard preview
+
+![A/B Experiment dashboard in dark mode](docs/screenshots/aae-ab-demo.webp)
+
+*Demonstration with mocked API results, not a live calculation. [Mobile preview](docs/screenshots/aae-mobile-demo.webp).*
 
 ### Implemented
 - **`data-profiling` (`src/aae/data/`)**: Deterministic CSV (`profile_csv`) and Excel `.xlsx` (`profile_excel` via `openpyxl>=3.1.5`, `read_only=True, data_only=True`, `sheet_name` selection, empty-sheet and cached formula-value handling) powered internally by Pandas (`>=3.1`) and returning frozen `@dataclass` models (`DatasetInfo`, `NumericStats`, `ColumnProfile`, `QualityIssue`, `DatasetProfile`) with zero `pd.DataFrame` leakage outside `aae/data/`. Includes quality checks for `empty_dataset`, `duplicate_rows`, `missing_values`, `high_missing_rate` (> 20%), `constant_column`, `possible_id_column` (integer/string, all unique non-null), and Tukey IQR `outliers_detected` (excluding booleans, ID columns, `< 4` non-null columns, and `IQR == 0`).
@@ -24,9 +30,11 @@ Open-source platform for automating analytics and data engineering workflows wit
 - **`final-e2e-tests` (`tests/e2e/test_full_pipeline_e2e.py`)**: Autonomous offline E2E suite on a deterministic synthetic CSV + SQLite dataset verifying ground-truth metrics (`rows`, `columns`, missing counts, retention rates, SRM, A/B proportions), cross-interface parity across CLI, FastAPI + Plotly, LangGraph, and MCP, determinism on repeated runs, schema-gate blocking, real MCP client-server communication over `stdio`, allowlisted read-only SQL Editor isolation, AI Insights deterministic fallback, and mocked Ollama summarization with `0` skips for optional extras.
 - **`web-dashboard` (`frontend/`, `src/aae/api/app.py`, `Dockerfile`, `.github/workflows/ci.yml`)**: Self-contained React + TypeScript + Vite + Tailwind CSS v4 dashboard using local `plotly.js-dist-min` and `lucide-react` (zero external CDN scripts), light/dark themes, responsive sidebar navigation, drag-and-drop CSV/XLSX upload, KPI cards, interactive Plotly charts, loading/error states, and real JSON/Markdown export without recalculating metrics in the frontend. FastAPI safely serves `frontend/dist` at `/` while preserving `/api/v1/*`, `/health`, `/docs`, and blocking path traversal.
 - **`web-sql-insights` (`src/aae/api/`, `frontend/src/views/SqlEditorView.tsx`, `frontend/src/components/SummaryPanel.tsx`)**: Deny-by-default allowlisted read-only SQL API (`GET /api/v1/sql/databases`, `POST /api/v1/sql`) configured solely via `AAE_ALLOWED_DBS` (opaque aliases, zero filesystem path leaks, `max_rows` cap, SQLite `mode=ro` + `PRAGMA query_only = ON`, path-metadata denial, `400`/`408` errors, `BLOB` → hex, non-finite floats → `null`), offline SQL syntax-highlighted editor with results table and JSON/Markdown export, and server-env AI Insights (`AAE_OLLAMA_URL`, `AAE_OLLAMA_MODEL`) with deterministic `DisabledProvider` fallback.
-- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 15, `llm-gateway`: 7, `analytics-metrics`: 5, `rest-api`: 5, `orchestrator`: 4, `docker-packaging`: 4, `final-e2e-tests`: 4, `web-dashboard`: 4, `sql-engine`: 3, `visualization`: 3, `mcp-server`: 3, `web-sql-insights`: 3, `release-preparation`: 3, `schema-validation`: 2).
+- **Graphite Liquid Glass UI**: Responsive navigation, local optical-glass photography, refracted translucent controls with browser-compatible fallback, stable hover/selected geometry, reduced-motion support, and evidence-first A/B results. Existing metrics and report exports remain unchanged.
+- **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 15, `llm-gateway`: 7, `analytics-metrics`: 5, `rest-api`: 5, `orchestrator`: 4, `docker-packaging`: 4, `final-e2e-tests`: 4, `web-dashboard`: 4, `sql-engine`: 3, `visualization`: 3, `mcp-server`: 3, `web-sql-insights`: 3, `release-preparation`: 3, `ui-redesign`: 3, `schema-validation`: 2).
 
-### Known Limitations (`v0.2.0-beta`)
+### Known Limitations (`v0.3.0-beta`)
+- **Glass rendering**: Optical effects vary by browser; a translucent fallback is provided. Native Zen desktop appearance was reviewed; mobile layout was checked in Chromium.
 - **Local deployment scope**: Designed for local/self-hosted use. `AAE_ALLOWED_DBS` allowlisting does not replace authentication or TLS on public deployments.
 - **MCP server**: No global serialized response-size cap yet; `allowed_roots` containment does not replace OS-level sandboxing.
 - **SQL validator**: Lexical defense-in-depth (not a full dialect SQL parser, e.g. PostgreSQL `U&"..."` Unicode escape identifiers). Always rely on read-only DB transactions (`PRAGMA query_only = ON`, `SET TRANSACTION READ ONLY`) and least-privilege DB roles.
@@ -34,8 +42,7 @@ Open-source platform for automating analytics and data engineering workflows wit
 - **REST API**: `POST /api/v1/sql` is deny-by-default unless `AAE_ALLOWED_DBS` is configured on the server (no arbitrary filesystem paths over HTTP). `summarize=true` uses only server-configured `AAE_OLLAMA_URL` / `AAE_OLLAMA_MODEL` and falls back deterministically when unset or unreachable (preventing SSRF).
 - **ARM64 Docker**: `linux/arm64` image build runs natively in CI on `ubuntu-24.04-arm`, while manual runtime verification on Apple Silicon hardware is still pending.
 
-### Planned After `v0.2.0-beta`
-- UI/UX redesign (`feat/ui-redesign`).
+### Planned After `v0.3.0-beta`
 - MCP serialized response-size limit.
 - Optional Pandera backend check/adapter (`pandera 0.37.1` supports `pandas >= 3`; classifiers list Python 3.10–3.14; `pydantic-core 2.50.5` already ships `cp315` Windows wheels).
 
@@ -104,7 +111,9 @@ autonomous-analytics-engineer/
 │   ├── specs/
 │   └── changes/
 │       └── archive/
+├── frontend/
 ├── docs/
+│   └── screenshots/
 ├── .gitignore
 ├── BUGFIX_REPORT.md
 ├── pyproject.toml

@@ -7,5 +7,5 @@
 - [x] Run frontend typecheck, Vitest and production build.
 - [x] Inspect Chromium desktop and mobile rendering with mocked report; verify reduced-motion and glass interaction.
 - [x] Add local optical displacement and short UI motion with fallback.
-- [ ] Verify native Zen/Firefox appearance and responsiveness.
-- [ ] Complete CI and review before archive.
+- [x] Obtain maintainer approval of native Zen desktop; verify responsive layout in Chromium.
+- [x] Complete feature CI and maintainer visual review before archive (final release commit rechecked separately).
