@@ -2,6 +2,16 @@
 
 All notable changes to Autonomous Analytics Engineer (AAE) are documented in this file.
 
+## [Unreleased — Agentic Analytics 2.0]
+
+Preparing for manual validation on real local Ollama (`qwen2.5:7b`) before tagging `v2.0.0`.
+
+### Added
+- **Streaming, Performance & Evaluation (`PR #41`)**: Single `ExecutionBudget` global deadline and cooperative cancellation across planning, tools, SQL self-correction, synthesis, and self-repair; adaptive `Fast` (2 iterations, 30s) and `Deep` (5 iterations, 120s) research modes with a compact workspace toggle; real NDJSON token streaming, compact JSON prompts, `keep_alive`, and `num_predict`/`num_ctx` caps in `OllamaProvider`; non-buffered SSE tool events with phases (`Planning`, `Querying data`, `Executing tools`, `Validating results`, `Generating answer`), heartbeats, and `replace` on failed verification; clause-local intra-sentence group-swap and direction checks in `verify_claims_with_context()`; validated-only caching in `AnalysisCache`; multi-domain evaluation tests (`tests/unit/test_streaming_perf_eval.py`) and reproducible `scripts/benchmark_ollama_agent.py`.
+- **Conversational Synthesis (`PR #40`)**: Free-form LLM answer generation with conversation history, SQL evidence registration, group-aware claim verification, 1-shot self-repair, and `MemoryScope` caching.
+- **Text-to-SQL Intelligence (`PR #39`)**: Read-only Text-to-DuckDB/SQLite SQL generation with bounded self-correction wired into the live research loop alongside structured tool observations.
+- **Multi-step Research Loop (`PR #38`)**: LLM-first `observe -> decide -> act` loop with domain-general schema metadata.
+
 ## [v1.0.0] - 2026-12-20
 
 Stable-release candidate for Autonomous Analytics Engineer (AAE). Release publication follows final validation; no local-LLM benchmark is claimed yet.

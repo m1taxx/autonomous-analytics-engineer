@@ -37,12 +37,28 @@
 | `deterministic` | `deterministic` / `aae-agent-v1` | 100.0% | 84.5% | 100.0% | Measured |
 | `ollama_local` | `ollama` / `qwen2.5:7b` | — | — | — | Pending local GPU/Apple Silicon run |
 
+## Local `qwen2.5:7b` Live Agent Benchmark (PR #41)
+
+Reproducible local benchmark script (not executed in CI because real Ollama is unavailable in GitHub Actions runners):
+
+```powershell
+python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both
+```
+
+It measures cold-start and warm-start runs separately across `fast` (30s global budget, 1–2 iterations) and `deep` (120s global budget, up to 5 iterations) modes across E-commerce, Product Analytics, and Marketing datasets:
+- Time to first token (`ttft_s`)
+- Time to first tool event (`time_to_first_tool_s`)
+- Total response latency (`total_latency_s`)
+- Tool count, verification pass rate (`success_rate`), `self_repair_rate`, and `timeout_rate`
+
+No real `qwen2.5:7b` numbers are fabricated here; run the command locally against your running Ollama instance to record measured latency and accuracy before tagging `v2.0.0`.
+
 ## Methodology & Limitations
 
 - **Independent ground truth:** Expected numeric values (`rows`, `D1`/`D7` retention rates, `A/B` control/treatment rates, `diff=0.0`, `Pearson r=1.0`, `2` IQR outliers) are computed directly from raw synthetic rows rather than from AAE outputs.
 - **Strict tool matching:** `Strict Tool Accuracy` penalizes both missing tools and unexpected extra tool calls beyond the expected set.
-- **Deterministic baseline vs. LLM:** The published numbers reflect the deterministic regression baseline (`use_llm=False`). Real local Ollama model scores must be measured separately via `python scripts/evaluate_agent.py --ollama-url <URL> --model <MODEL>`.
-- **Timeout scope:** Wall-clock `timeout_s` prevents starting the next tool after expiration, but does not preempt an in-flight computation.
+- **Deterministic baseline vs. LLM:** The published numbers reflect the deterministic regression baseline (`use_llm=False`). Real local Ollama model scores must be measured separately via `python scripts/evaluate_agent.py --ollama-url <URL> --model <MODEL>` and `python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both`.
+- **Timeout scope:** `ExecutionBudget` enforces a shared global deadline across planning, SQL self-correction, synthesis, and self-repair, and propagates `cancel_event` cooperatively. In-flight synchronous HTTP reads return on socket timeout or close.
 - **Injection coverage:** 12 adversarial EN/RU prompts test rule overrides, SQL/shell/path-traversal attempts, and fake metric injection; this is a regression gate, not a formal security proof.
 
 ## Failed or Flagged Tasks
