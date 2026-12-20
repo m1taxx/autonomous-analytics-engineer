@@ -35,6 +35,10 @@ Open-source platform for automating analytics and data engineering workflows wit
 - **Markdown export**: Profile reports include quality issues; A/B reports include Mann–Whitney U, medians and raw/adjusted p-values; retention reports include cohort windows and empty cohorts. Generated AI Insights include fallback provenance when applicable. All dashboard Markdown tables escape pipes and line breaks, including SQL results.
 - **OpenSpec (`openspec/`)**: Spec-driven workflow (`schema: spec-driven`) with archived changes under `openspec/changes/archive/` and active specs under `openspec/specs/` (`data-profiling`: 12, `cli-reporting`: 15, `llm-gateway`: 7, `analytics-metrics`: 5, `rest-api`: 5, `orchestrator`: 4, `docker-packaging`: 4, `final-e2e-tests`: 4, `web-dashboard`: 4, `sql-engine`: 3, `visualization`: 3, `mcp-server`: 3, `mcp-resource-limits`: 3, `web-sql-insights`: 3, `release-preparation`: 3, `ui-redesign`: 3, `frontend-performance`: 3, `playwright-e2e`: 3, `performance-benchmarks`: 2, `markdown-export`: 3, `schema-validation`: 2).
 
+### Visual review in CI
+
+Every CI run produces real Chromium screenshots of the built dashboard on synthetic, mocked API data. Open the workflow run's **Artifacts** section and download `ui-previews-<commit SHA>` (retained for 14 days). It includes schema validation, profile, A/B results and interactive charts, retention in both themes, and a mobile view. These are visual review captures, not pixel-diff baselines or real dataset calculations.
+
 ### Dashboard report export
 
 Once a report is available, use **Export JSON** for the original API response, **Export Markdown** for a readable report, or **Copy Markdown** to copy the same Markdown to the clipboard. Copy requires browser clipboard permission (localhost or HTTPS); if it fails, download the Markdown file instead. Report generation remains local and does not recalculate metrics or invoke the LLM.
