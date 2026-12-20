@@ -222,7 +222,7 @@ export function ABTestView({
                     </div>
                   ))}
                 </div>
-                <div className="mt-4 flex h-4 overflow-hidden rounded-md bg-[var(--aae-surface-muted)]" aria-hidden="true">
+                <div className="aae-allocation-track mt-4 flex h-4 overflow-hidden rounded-full bg-[var(--aae-surface-muted)]" aria-hidden="true">
                   {report.srm.groups.map((g, i) => <span key={g.group} className={i === 0 ? "aae-bar-control" : "aae-bar-treatment"} style={{width: `${Math.min(100, Math.max(0, g.share * 100))}%`}} />)}
                 </div>
                 <p className="mt-3 text-xs text-[var(--aae-text-muted)]">Expected ratio: {report.srm.expected_ratio.join(" : ")}</p>

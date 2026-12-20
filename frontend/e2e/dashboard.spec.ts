@@ -299,4 +299,42 @@ test.describe("AAE Web Dashboard E2E", () => {
       page.getByText("Only read-only SELECT queries are allowed."),
     ).toBeVisible();
   });
+  test("animates Plotly marks and respects reduced-motion", async ({ page }) => {
+    await mockBaseApi(page);
+    await page.route("**/api/v1/ab", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(AB_FIXTURE) }),
+    );
+    await page.addInitScript(() => {
+      const original = Element.prototype.animate;
+      Element.prototype.animate = function (frames, options) {
+        if (this.matches(".barlayer .point > path")) {
+          document.documentElement.dataset.aaeBarAnimated = "true";
+        }
+        return original.call(this, frames, options);
+      };
+    });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto("/");
+    await page.getByRole("button", { name: "A/B Experiment" }).click();
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "sample.csv", mimeType: "text/csv", buffer: SAMPLE_CSV,
+    });
+    await page.getByRole("button", { name: /Evaluate A\/B/i }).click();
+    const diagnostics = page.getByText("Interactive charts and SRM diagnostics");
+    await diagnostics.click();
+    await expect(page.locator(".barlayer .point path").first()).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-aae-bar-animated", "true");
+    await diagnostics.click();
+    await expect(page.locator(".barlayer .point path")).toHaveCount(0);
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(() => delete document.documentElement.dataset.aaeBarAnimated);
+    await diagnostics.click();
+    await expect(page.locator(".barlayer .point path").first()).toBeVisible();
+    await expect(page.getByText("Loading chart…")).toHaveCount(0);
+    await expect(page.locator("html")).not.toHaveAttribute("data-aae-bar-animated", "true");
+    await expect(page.getByRole("cell", { name: "100.00%" })).toBeVisible();
+  });
+
 });
+
