@@ -4,11 +4,8 @@ from copy import deepcopy
 
 import pytest
 
-from aae.agent.reasoning import (
-    matching_retention_tests,
-    recommendation,
-    test_status as inference_status,
-)
+from aae.agent.reasoning import matching_retention_tests, recommendation
+from aae.agent.reasoning import test_status as inference_status
 
 
 @pytest.fixture
