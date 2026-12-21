@@ -704,11 +704,23 @@ def create_app(
         )
         return cfg, runtime_limits, tracker
 
+    def _parse_active_artifacts(raw: str | None) -> list[dict[str, Any]]:
+        if not raw or not raw.strip():
+            return []
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid active_artifacts_json: {exc}") from exc
+        if not isinstance(parsed, list):
+            raise ValueError("active_artifacts_json must be a JSON array.")
+        return [item for item in parsed if isinstance(item, dict)][:20]
+
     @application.post("/api/v1/agent")
     async def agent_turn(
         file: UploadFile = File(...),  # noqa: B008
         message: str = Form(...),
         history_json: str | None = Form(default=None),
+        active_artifacts_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
         research_mode: str = Form(default="fast"),
@@ -717,6 +729,7 @@ def create_app(
     ) -> dict[str, Any]:
         try:
             history = _parse_chat_history(history_json)
+            active_artifacts = _parse_active_artifacts(active_artifacts_json)
             async with save_upload_tempfile(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
@@ -751,6 +764,7 @@ def create_app(
                 limits=runtime_limits,
                 extra_tables=extra_tables,
                 memory=memory,
+                active_artifacts=active_artifacts,
                 allow_external=cfg.allow_external,
                 usage_sink=settings_store.record_usage,
                 limit_tracker=tracker,
@@ -766,6 +780,7 @@ def create_app(
         file: UploadFile = File(...),  # noqa: B008
         message: str = Form(...),
         history_json: str | None = Form(default=None),
+        active_artifacts_json: str | None = Form(default=None),
         sheet: str | None = Form(default=None),
         use_llm: bool = Form(default=True),
         research_mode: str = Form(default="fast"),
@@ -774,6 +789,7 @@ def create_app(
     ) -> StreamingResponse:
         try:
             history = _parse_chat_history(history_json)
+            active_artifacts = _parse_active_artifacts(active_artifacts_json)
             async with save_upload_tempfile(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
@@ -814,6 +830,7 @@ def create_app(
                 limits=runtime_limits,
                 extra_tables=extra_tables,
                 memory=memory,
+                active_artifacts=active_artifacts,
                 allow_external=cfg.allow_external,
                 usage_sink=settings_store.record_usage,
                 limit_tracker=tracker,

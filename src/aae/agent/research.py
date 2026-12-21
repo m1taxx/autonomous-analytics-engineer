@@ -12,25 +12,47 @@ from aae.llm.models import LLMRequest
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
-_ALLOWED_ACTIONS: frozenset[str] = frozenset({"call_tool", "clarify", "finish"})
+_ALLOWED_ACTIONS: frozenset[str] = frozenset(
+    {"call_tool", "design_chart", "clarify", "finish"}
+)
 
 _RESEARCH_PROMPT = (
-    "You are an autonomous data analyst conducting a multi-step investigation. "
-    "Inspect ONLY the provided table schema metadata, prior tool observations "
-    "(including structured results under observations[i].data), "
-    "and conversation history (never raw rows). "
-    "Decide the single best NEXT action and respond ONLY with a JSON object:\n"
-    '  {"action": "call_tool", "tool": "<allowlisted_tool>", '
-    '"params": {...}, "reason": "<brief rationale>"}\n'
-    '  {"action": "clarify", "question": "<specific question for the user>"}\n'
-    '  {"action": "finish", "reason": "<why evidence is sufficient>"}\n'
-    'Use \'text_to_sql\' with {"question": "..."} when custom aggregations, '
-    "JOINs, filters, or window queries are needed; it validates and self-corrects "
-    "SQL automatically. "
-    "Prefer calling tools to verify hypotheses before finishing. "
-    "Never repeat an identical (tool, params) call already in observations. "
-    "Adapt strictly to the actual column names and domain of this dataset."
+    "You are an autonomous AI Data Analyst controlling a multi-step investigation. "
+    "LLM is the brain; Python tools and SQL are your verified execution layer. "
+    "Inspect ONLY the provided table schema metadata, prior tool observations, "
+    "active artifacts, and conversation history (never invent numeric values). "
+    "For open-ended discovery questions, adapt freely to the dataset's domain: "
+    "consider segment differences, anomalies, correlations, trends, target drivers, "
+    "data quality/bias, and alternative explanations as warranted — do NOT follow "
+    "a rigid script. Re-evaluate your plan when new observations surprise you. "
+    "Respond ONLY with a single JSON object using one of these actions:\n"
+    '  {"action": "call_tool", "tool": "<allowlisted_tool>", "params": {...}, '
+    '"goal": "<current goal>", "hypothesis": "<testable hypothesis or null>", '
+    '"rationale": "<why this step>", "plan_revision": "<if adapting plan>"}\n'
+    '  {"action": "design_chart", "chart_spec": {"chart_type": '
+    '"line|bar|grouped_bar|stacked_bar|scatter|histogram|box|heatmap|funnel", '
+    '"data_ref": "<executed tool name>", "title": "...", "x_field": "...", '
+    '"y_fields": ["..."], "group_field": null, "rationale": "...", '
+    '"target_artifact_id": "<optional existing artifact id to update>"}, '
+    '"rationale": "<why this chart fits the question>"}\n'
+    '  {"action": "clarify", "question": "<specific question>"}\n'
+    '  {"action": "finish", "evidence_check": "<why evidence is sufficient>", '
+    '"rationale": "<brief synthesis plan>"}\n'
+    'Use \'text_to_sql\' with {"question": "..."} whenever custom aggregations, '
+    "JOINs, filters, outlier exclusions, or window queries are needed. "
+    "If the user references an existing artifact, pass its id in "
+    "target_artifact_id and recompute data first if filters/conditions changed. "
+    "Never repeat an identical (tool, params) call already in observations."
 )
+
+
+def _extract_meta_fields(parsed: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key in ("goal", "hypothesis", "rationale", "evidence_check", "plan_revision"):
+        val = parsed.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()[:260]
+    return out
 
 
 def parse_research_step(
@@ -65,6 +87,8 @@ def parse_research_step(
         allowed = ", ".join(sorted(_ALLOWED_ACTIONS))
         return None, f"Unsupported action '{action}'. Allowed: {allowed}."
 
+    meta = _extract_meta_fields(parsed)
+
     if action == "call_tool":
         tool = parsed.get("tool")
         if not isinstance(tool, str) or not tool.strip():
@@ -76,7 +100,19 @@ def parse_research_step(
             "action": "call_tool",
             "tool": tool.strip().lower(),
             "params": params or {},
-            "reason": str(parsed.get("reason", "")).strip()[:240],
+            "reason": meta.get("rationale", "")[:240],
+            **meta,
+        }, None
+
+    if action == "design_chart":
+        spec = parsed.get("chart_spec")
+        if not isinstance(spec, dict):
+            return None, "'design_chart' requires a JSON object 'chart_spec'."
+        return {
+            "action": "design_chart",
+            "chart_spec": spec,
+            "reason": meta.get("rationale", "")[:240],
+            **meta,
         }, None
 
     if action == "clarify":
@@ -86,12 +122,14 @@ def parse_research_step(
         return {
             "action": "clarify",
             "question": question.strip()[:500],
-            "reason": str(parsed.get("reason", "")).strip()[:240],
+            "reason": meta.get("rationale", "")[:240],
+            **meta,
         }, None
 
     return {
         "action": "finish",
-        "reason": str(parsed.get("reason", "")).strip()[:240],
+        "reason": meta.get("rationale", "")[:240],
+        **meta,
     }, None
 
 
@@ -118,6 +156,7 @@ def decide_next_research_step(
     tables_schema: dict[str, dict[str, Any]] | None = None,
     observations: list[dict[str, Any]],
     history: list[dict[str, str]],
+    active_artifacts: list[dict[str, Any]] | None = None,
     prior_errors: list[str] | None = None,
     timeout_s: float = 30.0,
     cancel_event: Any = None,
@@ -150,6 +189,8 @@ def decide_next_research_step(
         "history": history[-4:],
         "available_tools": _compact_tool_catalog(),
     }
+    if active_artifacts:
+        payload["active_artifacts"] = active_artifacts[:12]
     # Avoid duplicating the primary table schema when tables_schema is present.
     if tables_schema:
         payload["available_tables"] = tables_schema

@@ -59,9 +59,14 @@ class AgentLimits:
 
 
 def normalize_research_mode(mode: str | None) -> str:
-    """Normalize research mode to 'fast' (default) or 'deep'."""
-    if mode and str(mode).strip().lower() == "deep":
+    """Normalize research mode to 'fast' (default), 'deep', or 'deterministic'."""
+    if not mode:
+        return "fast"
+    normalized = str(mode).strip().lower()
+    if normalized == "deep":
         return "deep"
+    if normalized in {"deterministic", "det", "baseline"}:
+        return "deterministic"
     return "fast"
 
 
@@ -71,8 +76,18 @@ def research_mode_limits(
     *,
     fast_timeout_s: float | int | None = None,
 ) -> AgentLimits:
-    """Return AgentLimits tuned for Fast Mode (60/90/120s) or Deep Research (120s)."""
+    """Return AgentLimits tuned for Fast, Deep Research, or Deterministic mode."""
     normalized = normalize_research_mode(mode)
+    if normalized == "deterministic":
+        timeout_s = min(base.timeout_s, 60.0) if base else 60.0
+        return AgentLimits(
+            max_iterations=1,
+            max_tool_calls=6,
+            max_plan_retries=0,
+            timeout_s=timeout_s,
+            max_history=6,
+            llm_timeout_s=1.0,
+        )
     if normalized == "deep":
         timeout_s = min(base.timeout_s, 120.0) if base else 120.0
         llm_timeout_s = min(base.llm_timeout_s, 35.0) if base else 35.0

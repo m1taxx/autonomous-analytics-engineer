@@ -133,7 +133,15 @@ _SYNTHESIS_PROMPT = (
     "3. Recommendations for next analytical steps using the localized recommendation "
     "or next-step label.\n"
     "Never invent numbers, trends, units, or group winners, and never disguise an "
-    "unverified factual or statistical claim as a hypothesis."
+    "unverified factual or statistical claim as a hypothesis.\n"
+    "OPTIONAL VISUALIZATION: If a chart genuinely clarifies the verified findings "
+    "(or when editing an item in `active_artifacts`), you may append ONE fenced block "
+    "at the very end using ```chart-spec ... ``` containing strict JSON with "
+    "`chart_type` (one of: line, bar, grouped_bar, stacked_bar, scatter, histogram, "
+    "box, heatmap, funnel), `data_ref`, `title`, `x_field`, `y_fields`, optional "
+    "`group_field`, `sort_by`, `sort_order`, `number_format`, `rationale`, and "
+    "`target_artifact_id` (only when updating an existing artifact). Do NOT write "
+    "HTML, JS, Python, or code."
 )
 
 _REPAIR_PROMPT = (
@@ -165,6 +173,7 @@ class SynthesisResult:
     has_hypotheses: bool = False
     has_recommendations: bool = False
     response_language: str = "en"
+    chart_spec: dict[str, Any] | None = None
 
 
 def detect_language(text: str) -> str | None:
@@ -706,6 +715,7 @@ def synthesize_research_answer(
     max_repair_attempts: int = 1,
     budget: Any = None,
     on_token: Callable[[str], None] | None = None,
+    active_artifacts: list[dict[str, Any]] | None = None,
     allow_external: bool = False,
     usage_sink: Any = None,
     limit_tracker: Any = None,
@@ -714,6 +724,10 @@ def synthesize_research_answer(
     """Generate a natural, verified answer from research observations."""
     import time
 
+    from aae.agent.artifacts import (
+        extract_chart_spec_from_text,
+        summarize_active_artifacts,
+    )
     from aae.llm.security import (
         build_and_emit_usage,
         is_provider_call_allowed,
@@ -791,6 +805,8 @@ def synthesize_research_answer(
         "observations": result.observations[-6:],
         "evidence": compact_evidence,
     }
+    if active_artifacts:
+        llm_payload["active_artifacts"] = summarize_active_artifacts(active_artifacts)
     step_timeout = (
         max(0.5, budget.step_timeout(timeout_s)) if budget is not None else timeout_s
     )
@@ -936,6 +952,13 @@ def synthesize_research_answer(
         )
 
     raw_streamed = "".join(stream_chunks).strip() or draft
+    extracted_chart_spec: dict[str, Any] | None = None
+    if draft:
+        cleaned_draft, raw_spec = extract_chart_spec_from_text(draft)
+        if raw_spec is not None:
+            extracted_chart_spec = raw_spec
+        if cleaned_draft:
+            draft = cleaned_draft
     if not draft:
         text, _ = _compose_partial_fallback(
             verified_part="",
@@ -952,6 +975,7 @@ def synthesize_research_answer(
             fallback_reason="empty_response",
             raw_streamed=raw_streamed,
             response_language=target_lang,
+            chart_spec=extracted_chart_spec,
             checks=[
                 ValidationCheck(
                     name="synthesis_error",
@@ -982,6 +1006,7 @@ def synthesize_research_answer(
             partial_preserved=False,
             raw_streamed=raw_streamed,
             response_language=target_lang,
+            chart_spec=extracted_chart_spec,
             diagnostics=[
                 {
                     "claim": draft[:240],
@@ -1014,6 +1039,7 @@ def synthesize_research_answer(
             has_hypotheses=has_hyp,
             has_recommendations=has_rec,
             response_language=target_lang,
+            chart_spec=extracted_chart_spec,
         )
 
     repaired_text = resolved
@@ -1106,6 +1132,8 @@ def synthesize_research_answer(
                 raw_streamed=raw_streamed,
                 has_hypotheses=has_hyp,
                 has_recommendations=has_rec,
+                response_language=target_lang,
+                chart_spec=extracted_chart_spec,
             )
 
     primary_reason = diags[0]["reason"] if diags else "unsupported_claim"
@@ -1130,4 +1158,6 @@ def synthesize_research_answer(
         raw_streamed=raw_streamed,
         has_hypotheses=has_hyp,
         has_recommendations=has_rec,
+        response_language=target_lang,
+        chart_spec=extracted_chart_spec,
     )

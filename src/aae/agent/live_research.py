@@ -9,6 +9,7 @@ import threading
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
+from aae.agent.artifacts import ChartSpec, build_artifacts_from_turn
 from aae.agent.evidence import EvidenceStore, populate_evidence_from_payload
 from aae.agent.graph import (
     _deterministic_plan,
@@ -257,6 +258,26 @@ def run_deterministic_fast_tools(
     )
 
 
+def _collect_chart_specs(
+    result: ResearchLoopResult,
+    synthesis_spec: dict[str, Any] | None,
+) -> list[ChartSpec]:
+    specs: list[ChartSpec] = []
+    seen: set[str] = set()
+    for raw in [*result.chart_specs, *([synthesis_spec] if synthesis_spec else [])]:
+        if not isinstance(raw, dict):
+            continue
+        spec, err = ChartSpec.from_dict(raw)
+        if spec is None or err is not None:
+            continue
+        sig = json.dumps(spec.to_dict(), sort_keys=True, ensure_ascii=False)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        specs.append(spec)
+    return specs
+
+
 def run_live_research_turn(
     table: AnalyticsTable,
     message: str,
@@ -269,12 +290,13 @@ def run_live_research_turn(
     extra_tables: dict[str, AnalyticsTable] | None = None,
     memory: Any = None,
     cancel_event: threading.Event | None = None,
+    active_artifacts: list[dict[str, Any]] | None = None,
     allow_external: bool = False,
     usage_sink: Any = None,
     limit_tracker: Any = None,
     max_output_tokens: int | None = None,
 ) -> dict[str, Any]:
-    """Run Fast (deterministic tools + max 1 LLM call) or Deep LLM-first mode."""
+    """Run Deterministic (0 LLM), Fast (1 LLM call), or Deep LLM-first mode."""
     mode_enabled = bool(research_mode)
     mode_name = normalize_research_mode(
         research_mode if isinstance(research_mode, str) else "fast"
@@ -284,6 +306,23 @@ def run_live_research_turn(
         timeout_s=active_limits.timeout_s,
         cancel_event=cancel_event or threading.Event(),
     )
+    if mode_name == "deterministic":
+        resp = run_agent_turn(
+            table,
+            message,
+            history=history,
+            limits=active_limits,
+            use_llm=False,
+            llm_provider_factory=None,
+            extra_tables=extra_tables,
+            memory=memory,
+        )
+        resp["research_mode"] = "deterministic"
+        resp.setdefault("timeline", [])
+        resp.setdefault("artifacts", [])
+        resp.setdefault("artifact_warnings", [])
+        return resp
+
     provider = (
         _resolve_local_provider(
             use_llm=use_llm,
@@ -294,7 +333,7 @@ def run_live_research_turn(
         else None
     )
     if provider is None:
-        return run_agent_turn(
+        resp = run_agent_turn(
             table,
             message,
             history=history,
@@ -304,6 +343,10 @@ def run_live_research_turn(
             extra_tables=extra_tables,
             memory=memory,
         )
+        resp.setdefault("timeline", [])
+        resp.setdefault("artifacts", [])
+        resp.setdefault("artifact_warnings", [])
+        return resp
 
     if mode_name == "fast":
         result = run_deterministic_fast_tools(
@@ -325,6 +368,7 @@ def run_live_research_turn(
             limits=active_limits,
             budget=budget,
             memory=memory,
+            active_artifacts=active_artifacts,
             allow_external=allow_external,
             usage_sink=usage_sink,
             limit_tracker=limit_tracker,
@@ -337,7 +381,7 @@ def run_live_research_turn(
         and not result.clarifying_question
         and (result.plan_mode not in {"cancelled", "budget_exhausted"})
     ):
-        return run_agent_turn(
+        resp = run_agent_turn(
             table,
             message,
             history=history,
@@ -347,6 +391,10 @@ def run_live_research_turn(
             extra_tables=extra_tables,
             memory=memory,
         )
+        resp.setdefault("timeline", result.timeline_steps)
+        resp.setdefault("artifacts", [])
+        resp.setdefault("artifact_warnings", [])
+        return resp
 
     payload = _build_research_payload(table, result)
     store = EvidenceStore()
@@ -374,6 +422,7 @@ def run_live_research_turn(
         timeout_s=active_limits.llm_timeout_s,
         max_repair_attempts=max_repairs,
         budget=budget,
+        active_artifacts=active_artifacts,
         allow_external=allow_external,
         usage_sink=usage_sink,
         limit_tracker=limit_tracker,
@@ -392,6 +441,21 @@ def run_live_research_turn(
         and result.plan_mode != "cancelled"
     )
     fallback_reason = synthesis.fallback_reason or result.fallback_reason
+
+    chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
+    artifacts, artifact_warnings = build_artifacts_from_turn(
+        ctx=result.ctx,
+        chart_specs=chart_specs,
+        reply_text=reply_text,
+        active_artifacts=active_artifacts,
+        change_note=message[:120] or "Follow-up update",
+    )
+    charts_out = list(result.ctx.get("charts") or [])
+    for art in artifacts:
+        if art.get("kind") == "chart" and art.get("versions"):
+            latest = art["versions"][-1]
+            if isinstance(latest, dict) and latest.get("figure"):
+                charts_out.append(latest["figure"])
 
     return {
         "reply": reply_text,
@@ -418,7 +482,10 @@ def run_live_research_turn(
         "cancelled": result.plan_mode == "cancelled",
         "clarifying_question": result.clarifying_question,
         "evidence": store.to_list(),
-        "charts": result.ctx.get("charts") or [],
+        "charts": charts_out,
+        "artifacts": artifacts,
+        "artifact_warnings": artifact_warnings,
+        "timeline": result.timeline_steps,
         "workspace_results": payload["workspace_results"],
         "used_fallback": result.used_fallback or synthesis.used_fallback,
         "fallback_reason": fallback_reason,
@@ -441,12 +508,13 @@ def stream_live_research(
     memory: Any = None,
     cancel_event: threading.Event | None = None,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+    active_artifacts: list[dict[str, Any]] | None = None,
     allow_external: bool = False,
     usage_sink: Any = None,
     limit_tracker: Any = None,
     max_output_tokens: int | None = None,
 ) -> Iterator[str]:
-    """Stream non-buffered SSE events for Fast (60s) or Deep (120s) mode."""
+    """Stream non-buffered SSE events for Deterministic, Fast, or Deep mode."""
     mode_enabled = bool(research_mode)
     mode_name = normalize_research_mode(
         research_mode if isinstance(research_mode, str) else "fast"
@@ -456,6 +524,19 @@ def stream_live_research(
         timeout_s=active_limits.timeout_s,
         cancel_event=cancel_event or threading.Event(),
     )
+    if mode_name == "deterministic":
+        yield from stream_agent_live(
+            table,
+            message,
+            history=history,
+            limits=active_limits,
+            use_llm=False,
+            llm_provider_factory=None,
+            extra_tables=extra_tables,
+            memory=memory,
+        )
+        return
+
     provider = (
         _resolve_local_provider(
             use_llm=use_llm,
@@ -508,12 +589,17 @@ def stream_live_research(
                 "tool",
                 {
                     "tool": tool_name,
+                    "step_id": obs.get("step_id"),
                     "status": obs.get("status", "ok"),
                     "summary": obs.get("summary", ""),
+                    "duration_ms": obs.get("duration_ms"),
                     "verified": False,
                 },
             )
         )
+
+    def _on_timeline_step(step: dict[str, Any]) -> None:
+        events_q.put(("timeline_step", step))
 
     def _run_worker() -> None:
         try:
@@ -538,6 +624,8 @@ def stream_live_research(
                     budget=budget,
                     memory=memory,
                     on_tool_event=_on_tool,
+                    on_timeline_step=_on_timeline_step,
+                    active_artifacts=active_artifacts,
                     allow_external=allow_external,
                     usage_sink=usage_sink,
                     limit_tracker=limit_tracker,
@@ -645,6 +733,7 @@ def stream_live_research(
                     max_repair_attempts=max_repairs,
                     budget=budget,
                     on_token=_on_token,
+                    active_artifacts=active_artifacts,
                     allow_external=allow_external,
                     usage_sink=usage_sink,
                     limit_tracker=limit_tracker,
@@ -723,6 +812,17 @@ def stream_live_research(
                 {"text": final_text, "verified": is_verified, "preliminary": False},
             )
 
+        chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
+        artifacts, artifact_warnings = build_artifacts_from_turn(
+            ctx=result.ctx,
+            chart_specs=chart_specs,
+            reply_text=final_text,
+            active_artifacts=active_artifacts,
+            change_note=message[:120] or "Follow-up update",
+        )
+        for art in artifacts:
+            yield _sse("artifact", art)
+
         yield _sse(
             "done",
             {
@@ -749,6 +849,9 @@ def stream_live_research(
                 "elapsed_s": round(budget.elapsed(), 3),
                 "provider": getattr(provider, "provider_name", "ollama"),
                 "model": getattr(provider, "model", "local"),
+                "timeline": result.timeline_steps,
+                "artifacts": artifacts,
+                "artifact_warnings": artifact_warnings,
             },
         )
     except GeneratorExit:

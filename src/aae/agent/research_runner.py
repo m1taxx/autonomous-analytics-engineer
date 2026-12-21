@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from aae.agent.artifacts import ChartSpec, validate_and_build_plotly_figure
 from aae.agent.handlers import TOOL_HANDLERS
 from aae.agent.models import AgentLimits, ToolExecutionRecord
 from aae.agent.research import call_signature, decide_next_research_step
@@ -19,6 +21,7 @@ from aae.analytics import AnalyticsTable
 from aae.llm import DisabledProvider, LLMProvider
 
 ToolEventCallback = Callable[[dict[str, Any]], None]
+TimelineEventCallback = Callable[[dict[str, Any]], None]
 
 _MAX_OBS_ROWS = 20
 _MAX_OBS_ITEMS = 15
@@ -181,6 +184,50 @@ class ResearchLoopResult:
     fallback_reason: str | None = None
     duplicates_blocked: int = 0
     retries: int = 0
+    chart_specs: list[dict[str, Any]] = field(default_factory=list)
+    timeline_steps: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _emit_timeline_step(
+    timeline_steps: list[dict[str, Any]],
+    on_timeline_step: TimelineEventCallback | None,
+    *,
+    step_id: str,
+    action: str,
+    status: str,
+    duration_ms: int,
+    summary: str = "",
+    tool: str | None = None,
+    params: dict[str, Any] | None = None,
+    decision: dict[str, Any] | None = None,
+    sql: str | None = None,
+    warnings: list[str] | None = None,
+    result_preview: Any = None,
+) -> dict[str, Any]:
+    meta = decision or {}
+    entry: dict[str, Any] = {
+        "step_id": step_id,
+        "index": len(timeline_steps) + 1,
+        "action": action,
+        "tool": tool,
+        "params": params if isinstance(params, dict) else None,
+        "status": status,
+        "duration_ms": max(0, int(duration_ms)),
+        "summary": summary,
+        "goal": str(meta.get("goal", "") or "")[:300],
+        "hypothesis": str(meta.get("hypothesis", "") or "")[:300],
+        "rationale": str(meta.get("rationale", "") or "")[:400],
+        "evidence_check": str(meta.get("evidence_check", "") or "")[:300],
+        "plan_revision": str(meta.get("plan_revision", "") or "")[:300],
+        "sql": sql[:1200] if isinstance(sql, str) and sql else None,
+        "warnings": list(warnings or []),
+        "result_preview": result_preview,
+        "verified": False,
+    }
+    timeline_steps.append(entry)
+    if on_timeline_step is not None:
+        on_timeline_step(entry)
+    return entry
 
 
 def run_research_loop(
@@ -194,6 +241,8 @@ def run_research_loop(
     budget: Any = None,
     memory: Any = None,
     on_tool_event: ToolEventCallback | None = None,
+    on_timeline_step: TimelineEventCallback | None = None,
+    active_artifacts: list[dict[str, Any]] | None = None,
     allow_external: bool = False,
     usage_sink: Any = None,
     limit_tracker: Any = None,
@@ -246,6 +295,8 @@ def run_research_loop(
     observations: list[dict[str, Any]] = []
     executed_tools: list[str] = []
     tool_records: list[ToolExecutionRecord] = []
+    chart_specs: list[dict[str, Any]] = []
+    timeline_steps: list[dict[str, Any]] = []
     seen_signatures: set[str] = set()
     prior_errors: list[str] = []
 
@@ -270,6 +321,8 @@ def run_research_loop(
                 fallback_reason="Research loop cancelled by user.",
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
+                chart_specs=chart_specs,
+                timeline_steps=timeline_steps,
             )
         if active_budget.is_exhausted():
             return ResearchLoopResult(
@@ -285,9 +338,12 @@ def run_research_loop(
                 ),
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
+                chart_specs=chart_specs,
+                timeline_steps=timeline_steps,
             )
 
         iterations += 1
+        iter_started = time.perf_counter()
         step_timeout = max(0.5, active_budget.step_timeout(cfg.llm_timeout_s))
         decision, err = decide_next_research_step(
             provider,
@@ -299,6 +355,7 @@ def run_research_loop(
             prior_errors=prior_errors or None,
             timeout_s=step_timeout,
             cancel_event=active_budget.cancel_event,
+            active_artifacts=active_artifacts,
             allow_external=allow_external,
             usage_sink=usage_sink,
             limit_tracker=limit_tracker,
@@ -316,6 +373,8 @@ def run_research_loop(
                 fallback_reason="Research loop cancelled by user.",
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
+                chart_specs=chart_specs,
+                timeline_steps=timeline_steps,
             )
 
         if decision is None:
@@ -336,12 +395,25 @@ def run_research_loop(
                 fallback_reason=err,
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
+                chart_specs=chart_specs,
+                timeline_steps=timeline_steps,
             )
 
         prior_errors = []
         action = decision["action"]
 
         if action == "clarify":
+            dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
+            _emit_timeline_step(
+                timeline_steps,
+                on_timeline_step,
+                step_id=f"step_{iterations}_{len(timeline_steps) + 1}_clarify",
+                action="clarify",
+                status="ok",
+                duration_ms=dur_ms,
+                summary=decision["question"],
+                decision=decision,
+            )
             return ResearchLoopResult(
                 plan_mode="llm_research_clarify",
                 iterations=iterations,
@@ -353,9 +425,22 @@ def run_research_loop(
                 used_fallback=False,
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
+                chart_specs=chart_specs,
+                timeline_steps=timeline_steps,
             )
 
         if action == "finish":
+            dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
+            _emit_timeline_step(
+                timeline_steps,
+                on_timeline_step,
+                step_id=f"step_{iterations}_{len(timeline_steps) + 1}_finish",
+                action="finish",
+                status="ok",
+                duration_ms=dur_ms,
+                summary="Research complete; proceeding to verified synthesis.",
+                decision=decision,
+            )
             return ResearchLoopResult(
                 plan_mode="llm_research",
                 iterations=iterations,
@@ -366,7 +451,65 @@ def run_research_loop(
                 used_fallback=False,
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
+                chart_specs=chart_specs,
+                timeline_steps=timeline_steps,
             )
+
+        if action == "design_chart":
+            spec_raw = decision.get("chart_spec")
+            spec, spec_err = (
+                ChartSpec.from_dict(spec_raw)
+                if isinstance(spec_raw, dict)
+                else (None, "chart_spec must be an object.")
+            )
+            warnings: list[str] = []
+            if spec is not None and spec_err is None:
+                fig, fig_err = validate_and_build_plotly_figure(spec, ctx)
+                if fig_err is None and fig is not None:
+                    chart_specs.append(spec.to_dict())
+                    status = "ok"
+                    summary = f"Designed verified {spec.chart_type} chart: {spec.title}"
+                    preview = {"chart_type": spec.chart_type, "title": spec.title}
+                else:
+                    status = "warn"
+                    summary = f"Chart spec rejected: {fig_err}"
+                    warnings.append(summary)
+                    prior_errors.append(summary)
+                    preview = None
+            else:
+                status = "warn"
+                summary = f"Invalid chart_spec: {spec_err}"
+                warnings.append(summary)
+                prior_errors.append(summary)
+                preview = None
+            dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
+            step_id = f"step_{iterations}_{len(timeline_steps) + 1}_design_chart"
+            obs_chart: dict[str, Any] = {
+                "step": len(observations) + 1,
+                "step_id": step_id,
+                "tool": "design_chart",
+                "params": spec_raw if isinstance(spec_raw, dict) else {},
+                "status": status,
+                "summary": summary,
+                "verified": False,
+            }
+            observations.append(obs_chart)
+            _emit_timeline_step(
+                timeline_steps,
+                on_timeline_step,
+                step_id=step_id,
+                action="design_chart",
+                tool="design_chart",
+                status=status,
+                duration_ms=dur_ms,
+                summary=summary,
+                decision=decision,
+                warnings=warnings,
+                result_preview=preview,
+            )
+            if on_tool_event is not None:
+                on_tool_event(obs_chart)
+            continue
 
         # action == "call_tool"
         planned, val_err = validate_tool_call(decision["tool"], decision["params"])
@@ -389,6 +532,8 @@ def run_research_loop(
                 continue
             break
 
+        sql_text_for_step: str | None = None
+        step_warnings: list[str] = []
         if planned.tool == "text_to_sql":
             seen_signatures.add(sig)
             tool_calls_used += 1
@@ -412,7 +557,10 @@ def run_research_loop(
                 max_output_tokens=max_output_tokens,
             )
             ws = ctx.setdefault("workspace_results", {})
-            ws["text_to_sql"] = sql_res.to_dict()
+            sql_dict = sql_res.to_dict()
+            ws["text_to_sql"] = sql_dict
+            ws.setdefault("sql_history", []).append(sql_dict)
+            sql_text_for_step = sql_res.sql or None
             if sql_res.ok and sql_res.query_result is not None:
                 status = "ok"
                 engine_label = (sql_res.engine or "sql").upper()
@@ -428,6 +576,7 @@ def run_research_loop(
                     f"Text-to-SQL failed after {sql_res.attempts} attempt(s): "
                     f"{last_err}"
                 )
+                step_warnings.append(last_err)
                 prior_errors.append(summary)
         else:
             handler = TOOL_HANDLERS.get(planned.tool)
@@ -489,6 +638,7 @@ def run_research_loop(
                 except Exception as exc:
                     summary = f"Tool '{planned.tool}' failed: {exc}"
                     status = "error"
+                    step_warnings.append(str(exc))
                     prior_errors.append(summary)
 
         rec = ToolExecutionRecord(tool=planned.tool, status=status, summary=summary)
@@ -496,12 +646,16 @@ def run_research_loop(
         if status == "ok":
             executed_tools.append(planned.tool)
 
+        step_id = f"step_{iterations}_{len(timeline_steps) + 1}_{planned.tool}"
+        dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
         obs: dict[str, Any] = {
             "step": len(observations) + 1,
+            "step_id": step_id,
             "tool": planned.tool,
             "params": planned.params,
             "status": status,
             "summary": summary,
+            "duration_ms": dur_ms,
             "verified": False,
         }
         structured = extract_structured_observation(planned.tool, ctx)
@@ -512,6 +666,21 @@ def run_research_loop(
                 else structured
             )
         observations.append(obs)
+        _emit_timeline_step(
+            timeline_steps,
+            on_timeline_step,
+            step_id=step_id,
+            action="call_tool",
+            tool=planned.tool,
+            params=planned.params,
+            status=status,
+            duration_ms=dur_ms,
+            summary=summary,
+            decision=decision,
+            sql=sql_text_for_step,
+            warnings=step_warnings,
+            result_preview=obs.get("data"),
+        )
         if on_tool_event is not None:
             on_tool_event(obs)
 
@@ -528,4 +697,6 @@ def run_research_loop(
         ),
         duplicates_blocked=duplicates_blocked,
         retries=retries,
+        chart_specs=chart_specs,
+        timeline_steps=timeline_steps,
     )
