@@ -84,8 +84,15 @@ Deterministic vs. AI Research Mode comparison on a synthetic unknown-schema logi
 
 | Suite | Provider Type | Scope | Status |
 | --- | --- | --- | --- |
-| `tests/unit/test_ai_native_analytics.py` | **Mock** (`_SequenceMockProvider`) | `ChartSpec` validation & XSS rejection, versioned artifact editing (`v1` → `v2`), explicit `deterministic` mode (`0` LLM calls), `ResearchTimeline` metadata/plan revision/unique `step_id`/`duration_ms`, SSE `timeline_step` & `artifact` streaming | Verified in CI/pytest (mock only — not a real LLM quality score) |
-| Real LLM (`ollama` / cloud) | Real provider | Autonomous discovery, hypothesis quality, Text-to-SQL accuracy, and chart selection on unseen schemas | Pending manual real-model run |
+| `tests/unit/test_ai_native_analytics.py` | **Mock** (`_SequenceMockProvider`) | LLM-driven `fast` mode (`max_iterations=2`, `max_tool_calls=2`, `max_plan_retries=0`, no hardcoded `fast_deterministic` routing), `ChartSpec.source_step_id` immutable snapshot pinning & cross-dataset rejection, `validate_chart_text_claims` numeric verification in titles/annotations/highlights, `summarize_active_artifacts` raw-data stripping & dataset isolation, `ResearchTimeline` lifecycle events (`running`, `validating`, `generating`, `plan_duration_ms`/`exec_duration_ms`), SSE streaming, and E2E planted-pattern discovery → SQL verification → pinned chart | Verified in CI/pytest (mock only — **not** a real LLM intelligence score) |
+| Real LLM (`ollama` / `qwen2.5:7b`) | Real provider | Autonomous discovery, hypothesis quality, Text-to-SQL accuracy, and chart selection on unseen schemas in LLM-driven `fast` vs `deep` vs `deterministic` modes | Unavailable in this session (`DEFAULT_OLLAMA_URL/api/tags` timed out) — pending local run |
+
+Reproducible real-model evaluation command once Ollama is running locally:
+
+```powershell
+python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both --num-ctx 4096
+python scripts/evaluate_agent.py --ollama-url http://localhost:11434 --model qwen2.5:7b
+```
 
 ### Measured CPU-only `qwen2.5:7b` Fast Mode with `90s` Budget (PR #42, `56f3220`)
 

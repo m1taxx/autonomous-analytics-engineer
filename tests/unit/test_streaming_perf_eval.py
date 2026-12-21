@@ -119,11 +119,16 @@ def _domain_table(domain: str) -> AnalyticsTable:
 def test_adaptive_research_mode_limits() -> None:
     fast = research_mode_limits("fast")
     deep = research_mode_limits("deep")
-    assert fast.max_iterations == 1
+    det = research_mode_limits("deterministic")
+    assert fast.max_iterations == 2
+    assert fast.max_tool_calls == 2
+    assert fast.max_plan_retries == 0
     assert fast.timeout_s == pytest.approx(90.0)
-    assert fast.llm_timeout_s == pytest.approx(90.0)
+    assert fast.llm_timeout_s == pytest.approx(45.0)
     assert deep.max_iterations == 5
     assert deep.timeout_s == pytest.approx(120.0)
+    assert det.max_iterations == 1
+    assert det.max_tool_calls == 6
 
 
 def test_execution_budget_deadline_and_cancel() -> None:
@@ -256,9 +261,13 @@ def test_stream_live_research_emits_phases_tools_replace_and_cancel() -> None:
     assert "event: done" in joined
 
 
-def test_fast_mode_uses_deterministic_tools_and_single_llm_call() -> None:
+def test_fast_mode_uses_llm_research_loop_with_tight_limits() -> None:
     provider = _FakeStreamProvider(
-        responses=["Dataset has 3 rows and 3 columns."],
+        responses=[
+            '{"action":"call_tool","tool":"profile","params":{},"goal":"Inspect"}',
+            '{"action":"finish"}',
+            "Dataset has 3 rows and 3 columns.",
+        ],
         stream_chunks=["Dataset has 3 rows and 3 columns."],
     )
     events = list(
@@ -271,15 +280,18 @@ def test_fast_mode_uses_deterministic_tools_and_single_llm_call() -> None:
         )
     )
     joined = "".join(events)
-    assert '"plan_mode": "fast_deterministic"' in joined
+    assert '"mode": "llm_research_fast"' in joined
+    assert '"plan_mode": "llm_research"' in joined
     assert '"verified": true' in joined
-    assert len(provider.calls) == 1
-    assert provider.calls[0].task_type == "conversational_synthesis"
+    assert len(provider.calls) >= 2
 
 
 def test_fast_mode_suggests_deep_research_when_tools_skipped() -> None:
     provider = _FakeStreamProvider(
-        responses=["I could not find retention columns in this table."],
+        responses=[
+            '{"action":"finish"}',
+            "I could not find retention columns in this table.",
+        ],
         stream_chunks=["I could not find retention columns in this table."],
     )
     events = list(

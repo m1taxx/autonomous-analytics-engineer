@@ -310,3 +310,271 @@ def test_stream_live_research_emits_timeline_and_artifact_sse_events() -> None:
     assert "event: timeline_step\n" in joined
     assert "event: artifact\n" in joined
     assert "event: done\n" in joined
+
+
+def test_chart_spec_snapshot_pinning_and_cross_dataset_isolation() -> None:
+    ctx: dict[str, Any] = {
+        "source_name": "orders.csv",
+        "result_snapshots": {
+            "step_ok": {
+                "step_id": "step_ok",
+                "tool": "text_to_sql",
+                "dataset": "orders.csv",
+                "params": {"limit": 10},
+                "filters": None,
+                "sql": "SELECT region, AVG(delay) AS avg_delay FROM dataset",
+                "columns": ["region", "avg_delay"],
+                "rows": [
+                    {"region": "north", "avg_delay": 2.2},
+                    {"region": "south", "avg_delay": 14.2},
+                ],
+            },
+            "step_other_ds": {
+                "step_id": "step_other_ds",
+                "tool": "text_to_sql",
+                "dataset": "legacy_users.csv",
+                "params": {},
+                "filters": None,
+                "sql": "SELECT region, AVG(delay) AS avg_delay FROM dataset",
+                "columns": ["region", "avg_delay"],
+                "rows": [{"region": "eu", "avg_delay": 99.0}],
+            },
+        },
+    }
+    pinned, err = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "source_step_id": "step_ok",
+            "title": "Delay by region",
+            "x_field": "region",
+            "y_fields": ["avg_delay"],
+        }
+    )
+    assert err is None and pinned is not None
+    fig, fig_err = validate_and_build_plotly_figure(pinned, ctx)
+    assert fig_err is None and fig is not None
+
+    wrong_ds, err2 = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "source_step_id": "step_other_ds",
+            "title": "Wrong dataset",
+            "x_field": "region",
+            "y_fields": ["avg_delay"],
+        }
+    )
+    assert err2 is None and wrong_ds is not None
+    fig_bad, bad_err = validate_and_build_plotly_figure(wrong_ds, ctx)
+    assert fig_bad is None
+    assert bad_err is not None and "legacy_users.csv" in bad_err
+
+    missing_snap, err3 = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "source_step_id": "step_missing",
+            "title": "Missing snap",
+            "x_field": "region",
+            "y_fields": ["avg_delay"],
+        }
+    )
+    assert err3 is None and missing_snap is not None
+    fig_miss, miss_err = validate_and_build_plotly_figure(missing_snap, ctx)
+    assert fig_miss is None
+    assert miss_err is not None and "not found" in miss_err
+
+
+def test_validate_chart_text_claims_flags_unverified_numbers() -> None:
+    from aae.agent.artifacts import validate_chart_text_claims
+
+    rows = [
+        {"region": "north", "avg_delay": 2.2},
+        {"region": "south", "avg_delay": 14.2},
+    ]
+    spec_ok, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "title": "South hub delay reaches 14.2 h",
+            "x_field": "region",
+            "y_fields": ["avg_delay"],
+            "statistical_highlights": ["North baseline is 2.2"],
+        }
+    )
+    assert spec_ok is not None
+    ok, issues = validate_chart_text_claims(spec_ok, rows)
+    assert ok is True
+    assert issues == []
+
+    spec_bad, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "title": "Delay jumped 88.5% overnight",
+            "x_field": "region",
+            "y_fields": ["avg_delay"],
+            "annotations": [{"text": "Spike 999"}],
+        }
+    )
+    assert spec_bad is not None
+    ok_bad, bad_issues = validate_chart_text_claims(spec_bad, rows)
+    assert ok_bad is False
+    assert len(bad_issues) >= 2
+
+
+def test_summarize_active_artifacts_strips_raw_data_and_isolates_dataset() -> None:
+    arts = [
+        {
+            "id": "art_orders",
+            "kind": "chart",
+            "title": "Orders Delay",
+            "dataset": "orders.csv",
+            "current_version": 2,
+            "versions": [
+                {
+                    "version": 1,
+                    "figure": {"data": [{"y": [1, 2, 3]}]},
+                    "table_data": {"rows": [["secret_row"]]},
+                }
+            ],
+        },
+        {
+            "id": "art_other",
+            "kind": "chart",
+            "title": "Other Dataset",
+            "dataset": "users.csv",
+            "current_version": 1,
+            "versions": [],
+        },
+    ]
+    summary = summarize_active_artifacts(arts, current_dataset="orders.csv")
+    assert len(summary) == 1
+    item = summary[0]
+    assert item["id"] == "art_orders"
+    assert "figure" not in item
+    assert "versions" not in item
+    assert "table_data" not in item
+
+
+def test_fast_mode_uses_llm_research_loop_not_hardcoded_router() -> None:
+    table = _synthetic_supply_chain_table()
+    provider = _SequenceMockProvider(
+        [
+            json.dumps(
+                {
+                    "action": "call_tool",
+                    "tool": "profile",
+                    "params": {},
+                    "goal": "LLM-chosen first step",
+                }
+            ),
+            json.dumps({"action": "finish"}),
+            "Verified summary: [[ev_rows]] rows.",
+        ]
+    )
+    res = run_live_research_turn(
+        table,
+        "Quick overview",
+        research_mode="fast",
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+    assert res["research_mode"] == "fast"
+    assert res["plan_mode"] == "llm_research"
+    assert len(provider.calls) >= 2
+    assert any(s.get("goal") == "LLM-chosen first step" for s in res["timeline"])
+
+
+def test_timeline_emits_lifecycle_and_separate_plan_exec_durations() -> None:
+    table = _synthetic_supply_chain_table()
+    provider = _SequenceMockProvider(
+        [
+            json.dumps(
+                {
+                    "action": "call_tool",
+                    "tool": "profile",
+                    "params": {},
+                    "goal": "Inspect schema",
+                }
+            ),
+            json.dumps({"action": "finish"}),
+            "Verified findings: [[ev_rows]] rows.",
+        ]
+    )
+    chunks = list(
+        stream_live_research(
+            table,
+            "Inspect dataset",
+            research_mode="deep",
+            use_llm=True,
+            llm_provider_factory=lambda: provider,
+            heartbeat_interval_s=0.2,
+        )
+    )
+    joined = "".join(chunks)
+    assert '"status": "running"' in joined
+    assert '"action": "validating"' in joined
+    assert '"action": "generating"' in joined
+    assert '"plan_duration_ms":' in joined
+    assert '"exec_duration_ms":' in joined
+
+
+def test_e2e_mock_planted_pattern_discovery_and_verified_chart() -> None:
+    """Mock E2E scenario: unknown schema → hypothesis → verification → pinned chart."""
+    table = _synthetic_supply_chain_table()
+    sql = (
+        "SELECT hub_region, AVG(delay_hours) AS avg_delay "
+        "FROM dataset GROUP BY hub_region ORDER BY avg_delay DESC"
+    )
+    provider = _SequenceMockProvider(
+        [
+            json.dumps(
+                {
+                    "action": "call_tool",
+                    "tool": "profile",
+                    "params": {},
+                    "goal": "Inspect unfamiliar schema",
+                    "hypothesis": "Delay hours may vary sharply across hub_region",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "call_tool",
+                    "tool": "text_to_sql",
+                    "params": {"question": "Average delay_hours by hub_region"},
+                    "goal": "Verify regional delay spike",
+                    "hypothesis": "south hub has the highest mean delay",
+                }
+            ),
+            sql,
+            json.dumps(
+                {
+                    "action": "finish",
+                    "evidence_check": "Confirmed south hub delay spike via SQL",
+                }
+            ),
+            "Verified findings: Dataset has [[ev_rows]] rows.\n"
+            "```chart-spec\n"
+            '{"chart_type": "bar", "data_ref": "text_to_sql", '
+            '"title": "Average Delay by Hub Region", '
+            '"x_field": "hub_region", "y_fields": ["avg_delay"]}\n'
+            "```",
+        ]
+    )
+    res = run_live_research_turn(
+        table,
+        "Discover why shipments are delayed and visualize it",
+        research_mode="deep",
+        use_llm=True,
+        llm_provider_factory=lambda: provider,
+    )
+    assert res["research_mode"] == "deep"
+    assert len(res["timeline"]) >= 3
+    charts = [a for a in res["artifacts"] if a["kind"] == "chart"]
+    assert charts
+    latest = charts[0]["versions"][-1]
+    assert latest.get("verified") is True
+    assert latest.get("dataset") == "logistics_synth.csv"
+    assert latest.get("source_step_id")
