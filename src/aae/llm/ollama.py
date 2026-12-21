@@ -191,6 +191,12 @@ class OllamaProvider:
         in_tok = _parse_token_count(data.get("prompt_eval_count"))
         out_tok = _parse_token_count(data.get("eval_count"))
         usage_known = "prompt_eval_count" in data or "eval_count" in data
+        raw_done = data.get("done_reason")
+        finish_reason = (
+            str(raw_done).strip()
+            if isinstance(raw_done, str) and raw_done.strip()
+            else None
+        )
         return LLMResponse(
             text=text.strip(),
             input_tokens=in_tok,
@@ -198,6 +204,7 @@ class OllamaProvider:
             estimated_cost_usd=0.0,
             cost_known=True,
             usage_known=usage_known,
+            finish_reason=finish_reason,
         )
 
     def generate_stream(

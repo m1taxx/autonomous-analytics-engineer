@@ -262,19 +262,19 @@ def test_fast_mode_budget_choices_and_full_remaining_llm_timeout(
     for choice in (60, 90, 120):
         limits = research_mode_limits("fast", fast_timeout_s=choice)
         assert limits.timeout_s == float(choice)
-        assert limits.llm_timeout_s == min(float(choice), 45.0)
+        assert limits.llm_timeout_s == min(float(choice), 60.0)
         assert limits.max_iterations == 2
         assert limits.max_tool_calls == 2
         assert limits.max_plan_retries == 0
         # Preserved when passed back as base to stream_live_research
         nested = research_mode_limits("fast", base=limits)
         assert nested.timeout_s == float(choice)
-        assert nested.llm_timeout_s == min(float(choice), 45.0)
+        assert nested.llm_timeout_s == min(float(choice), 60.0)
 
     monkeypatch.setenv("AAE_FAST_BUDGET_S", "90")
     env_limits = research_mode_limits("fast")
     assert env_limits.timeout_s == 90.0
-    assert env_limits.llm_timeout_s == 45.0
+    assert env_limits.llm_timeout_s == 60.0
 
     with pytest.raises(ValueError, match="Fast Mode budget"):
         research_mode_limits("fast", fast_timeout_s=45)

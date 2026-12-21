@@ -191,6 +191,7 @@ class LLMResponse:
     usage_known: bool = False
     ttft_ms: float | None = None
     raw_usage: dict[str, Any] | None = None
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True)

@@ -689,6 +689,7 @@ def stream_live_research(
                 llm_provider_factory=llm_provider_factory,
                 extra_tables=extra_tables,
                 memory=memory,
+                fallback_reason=result.fallback_reason,
             )
             return
 

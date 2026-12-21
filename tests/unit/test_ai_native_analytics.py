@@ -917,3 +917,112 @@ def test_build_research_payload_propagates_dataset_fingerprint() -> None:
     assert payload["dataset_fingerprint"] == fp
     assert payload["execution_id"] == "exec_123"
     assert payload["research_scope"] == "scope_xyz"
+
+
+def test_planner_uses_512_token_budget_and_handles_finish_reason_length() -> None:
+    from aae.agent.research import decide_next_research_step
+
+    usage_events: list[Any] = []
+
+    class _TruncatingProvider:
+        provider_name = "ollama"
+        model = "qwen2.5:7b"
+        is_external = False
+
+        def __init__(self) -> None:
+            self.requests: list[LLMRequest] = []
+
+        def generate(self, req: LLMRequest) -> LLMResponse:
+            self.requests.append(req)
+            return LLMResponse(
+                text='{"action": "call_tool", "tool": "profile", "goal": "cut',
+                input_tokens=100,
+                output_tokens=512,
+                finish_reason="length",
+            )
+
+    provider = _TruncatingProvider()
+    decision, err = decide_next_research_step(
+        provider,
+        message="Analyze dataset",
+        schema={"source_name": "logistics.csv", "columns": []},
+        observations=[],
+        history=[],
+        usage_sink=usage_events.append,
+    )
+    assert decision is None
+    assert err is not None and err.startswith("truncated_json:")
+    assert provider.requests[0].num_predict == 512
+    assert provider.requests[0].max_tokens == 512
+    assert usage_events and usage_events[0].verified is False
+    assert "truncated_json" in (usage_events[0].fallback_reason or "")
+
+
+def test_planner_does_not_mark_malformed_json_as_verified() -> None:
+    from aae.agent.research import decide_next_research_step
+
+    usage_events: list[Any] = []
+
+    class _BadJsonProvider:
+        provider_name = "ollama"
+        model = "qwen2.5:7b"
+        is_external = False
+
+        def generate(self, req: LLMRequest) -> LLMResponse:
+            return LLMResponse(text="not json at all", input_tokens=50, output_tokens=5)
+
+    decision, err = decide_next_research_step(
+        _BadJsonProvider(),
+        message="Analyze dataset",
+        schema={"source_name": "logistics.csv", "columns": []},
+        observations=[],
+        history=[],
+        usage_sink=usage_events.append,
+    )
+    assert decision is None
+    assert err is not None and err.startswith("malformed_json:")
+    assert usage_events and usage_events[0].verified is False
+
+
+def test_stream_live_research_preserves_actual_fallback_reason() -> None:
+    table = _synthetic_supply_chain_table()
+
+    class _TimeoutProvider:
+        provider_name = "ollama"
+        model = "qwen2.5:7b"
+        is_external = False
+
+        def generate(self, req: LLMRequest) -> LLMResponse:
+            raise TimeoutError("Ollama timed out after 60s")
+
+    chunks = list(
+        stream_live_research(
+            table,
+            "Investigate delays",
+            research_mode="fast",
+            use_llm=True,
+            llm_provider_factory=lambda: _TimeoutProvider(),
+        )
+    )
+    joined = "".join(chunks)
+    assert "timeout:" in joined
+    assert "Deterministic tool-grounded agent response." not in joined
+
+
+def test_research_mode_limits_respect_user_llm_timeout_up_to_global_budget() -> None:
+    from aae.agent.models import AgentLimits, research_mode_limits
+
+    base_fast = AgentLimits(timeout_s=90.0, llm_timeout_s=75.0)
+    fast = research_mode_limits("fast", base=base_fast)
+    assert fast.llm_timeout_s == 75.0
+    assert fast.timeout_s == 90.0
+
+    base_deep = AgentLimits(timeout_s=120.0, llm_timeout_s=80.0)
+    deep = research_mode_limits("deep", base=base_deep)
+    assert deep.llm_timeout_s == 80.0
+    assert deep.timeout_s == 120.0
+
+    # Must still cap at global timeout_s when llm_timeout_s exceeds it
+    over_budget = AgentLimits(timeout_s=60.0, llm_timeout_s=150.0)
+    capped = research_mode_limits("fast", base=over_budget)
+    assert capped.llm_timeout_s == 60.0

@@ -90,7 +90,11 @@ def research_mode_limits(
         )
     if normalized == "deep":
         timeout_s = min(base.timeout_s, 120.0) if base else 120.0
-        llm_timeout_s = min(base.llm_timeout_s, 35.0) if base else 35.0
+        # Respect user-configured llm_timeout_s from AI Settings, capped only
+        # by the global turn deadline.
+        llm_timeout_s = (
+            min(base.llm_timeout_s, timeout_s) if base else min(timeout_s, 60.0)
+        )
         return AgentLimits(
             max_iterations=5,
             max_tool_calls=10,
@@ -108,9 +112,11 @@ def research_mode_limits(
     else:
         configured_fast = resolve_fast_budget_s(None)
         timeout_s = min(base.timeout_s, configured_fast) if base else configured_fast
-    # Fast Mode uses LLM-driven planning with tight latency-oriented limits
-    # (up to 2 planning iterations / 2 tool calls, 0 retries, no repair pass).
-    llm_timeout_s = min(timeout_s, 45.0)
+    # Fast Mode uses LLM-driven planning with tight iteration limits while
+    # respecting the user-configured llm_timeout_s up to the global budget.
+    llm_timeout_s = (
+        min(base.llm_timeout_s, timeout_s) if base else min(timeout_s, 60.0)
+    )
     return AgentLimits(
         max_iterations=2,
         max_tool_calls=2,

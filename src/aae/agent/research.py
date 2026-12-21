@@ -209,6 +209,23 @@ def decide_next_research_step(
     if prior_errors:
         payload["errors_to_fix"] = prior_errors[-3:]
 
+    import os
+
+    default_plan_tokens = 512
+    env_plan_tokens = os.getenv("AAE_PLAN_MAX_TOKENS", "").strip()
+    if env_plan_tokens:
+        try:
+            parsed_env = int(env_plan_tokens)
+            if parsed_env >= 64:
+                default_plan_tokens = parsed_env
+        except ValueError:
+            pass
+    plan_max_tokens = (
+        max(int(max_output_tokens), default_plan_tokens)
+        if max_output_tokens is not None
+        else default_plan_tokens
+    )
+
     outbound_payload = (
         sanitize_external_llm_payload(payload)
         if is_provider_external_effective(provider)
@@ -220,7 +237,7 @@ def decide_next_research_step(
                 provider=provider,
                 prompt=_RESEARCH_PROMPT,
                 payload=outbound_payload,
-                max_output_tokens=max_output_tokens or 128,
+                max_output_tokens=plan_max_tokens,
             )
         except Exception as exc:
             return None, f"LLM research blocked by limit: {exc}"
@@ -233,14 +250,18 @@ def decide_next_research_step(
                 prompt=_RESEARCH_PROMPT,
                 payload=outbound_payload,
                 timeout_s=timeout_s,
-                num_predict=max_output_tokens or 128,
-                max_tokens=max_output_tokens or 128,
+                num_predict=plan_max_tokens,
+                max_tokens=plan_max_tokens,
                 num_ctx=4096,
                 keep_alive="10m",
                 cancel_event=cancel_event,
             )
         )
     except Exception as exc:
+        is_timeout = isinstance(exc, TimeoutError) or "timeout" in str(exc).lower()
+        reason_tag = (
+            "timeout" if is_timeout else f"provider_error ({type(exc).__name__})"
+        )
         build_and_emit_usage(
             provider,
             None,
@@ -249,9 +270,54 @@ def decide_next_research_step(
             limit_tracker=limit_tracker,
             synthesis_mode="agent_research_step",
             verified=False,
-            fallback_reason=str(exc),
+            fallback_reason=f"{reason_tag}: {exc}",
         )
-        return None, f"LLM research error ({type(exc).__name__}): {exc}"
+        return None, f"{reason_tag}: {exc}"
+
+    finish_reason = (getattr(response, "finish_reason", None) or "").strip().lower()
+    if finish_reason in {"length", "max_tokens"}:
+        trunc_err = (
+            f"truncated_json: planner hit output token limit "
+            f"({plan_max_tokens} tokens, finish_reason={finish_reason})."
+        )
+        build_and_emit_usage(
+            provider,
+            response,
+            started_at=started_at,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            synthesis_mode="agent_research_step",
+            verified=False,
+            fallback_reason=trunc_err,
+        )
+        return None, trunc_err
+
+    decision, parse_err = parse_research_step(response.text)
+    if decision is None or parse_err is not None:
+        raw_err = parse_err or "Invalid research decision."
+        err_low = raw_err.lower()
+        out_tok = int(getattr(response, "output_tokens", 0) or 0)
+        if out_tok >= plan_max_tokens and (
+            "json" in err_low or "truncat" in err_low or "expecting" in err_low
+        ):
+            reason = f"truncated_json: {raw_err} (reached {out_tok} tokens)"
+        elif "json" in err_low or "object" in err_low:
+            reason = f"malformed_json: {raw_err}"
+        elif "param" in err_low or "tool" in err_low or "action" in err_low:
+            reason = f"invalid_tool_params: {raw_err}"
+        else:
+            reason = raw_err
+        build_and_emit_usage(
+            provider,
+            response,
+            started_at=started_at,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            synthesis_mode="agent_research_step",
+            verified=False,
+            fallback_reason=reason,
+        )
+        return None, reason
 
     build_and_emit_usage(
         provider,
@@ -262,4 +328,4 @@ def decide_next_research_step(
         synthesis_mode="agent_research_step",
         verified=True,
     )
-    return parse_research_step(response.text)
+    return decision, None
