@@ -17,6 +17,7 @@ from aae.agent.artifacts import (
 from aae.agent.handlers import TOOL_HANDLERS
 from aae.agent.models import AgentLimits, ToolExecutionRecord
 from aae.agent.research import call_signature, decide_next_research_step
+from aae.agent.research_state import ResearchState
 from aae.agent.schema import (
     build_table_schema_metadata,
     build_warehouse_schema_metadata,
@@ -192,6 +193,8 @@ class ResearchLoopResult:
     retries: int = 0
     chart_specs: list[dict[str, Any]] = field(default_factory=list)
     timeline_steps: list[dict[str, Any]] = field(default_factory=list)
+    research_state: dict[str, Any] | None = None
+    completion_assessment: dict[str, Any] | None = None
 
 
 def _emit_timeline_step(
@@ -211,6 +214,11 @@ def _emit_timeline_step(
     sql: str | None = None,
     warnings: list[str] | None = None,
     result_preview: Any = None,
+    reused: bool = False,
+    source_step_id: str | None = None,
+    completed_parts: list[str] | None = None,
+    remaining_parts: list[str] | None = None,
+    limitations: list[str] | None = None,
     append: bool = True,
 ) -> dict[str, Any]:
     meta = decision or {}
@@ -237,6 +245,11 @@ def _emit_timeline_step(
         "sql": sql[:1200] if isinstance(sql, str) and sql else None,
         "warnings": list(warnings or []),
         "result_preview": result_preview,
+        "reused": bool(reused),
+        "source_step_id": source_step_id,
+        "completed_parts": list(completed_parts or []),
+        "remaining_parts": list(remaining_parts or []),
+        "limitations": list(limitations or []),
         "verified": False,
     }
     if append:
@@ -366,6 +379,12 @@ def run_research_loop(
     timeline_steps: list[dict[str, Any]] = []
     seen_signatures: set[str] = set()
     prior_errors: list[str] = []
+    state = ResearchState(
+        user_goal=message,
+        dataset_fingerprint=dataset_fp,
+        execution_id=execution_id,
+        research_scope=research_scope,
+    )
 
     iterations = 0
     retries = 0
@@ -423,6 +442,7 @@ def run_research_loop(
             timeout_s=step_timeout,
             cancel_event=active_budget.cancel_event,
             active_artifacts=active_artifacts,
+            research_state=state.to_compact_prompt_dict(),
             allow_external=allow_external,
             usage_sink=usage_sink,
             limit_tracker=limit_tracker,
@@ -551,18 +571,32 @@ def run_research_loop(
 
         if action == "finish":
             dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
+            state.set_completion_assessment(decision)
+            assessment = state.completion_assessment or {}
+            finish_status = "incomplete_research" if state.is_incomplete else "ok"
+            finish_mode = (
+                "incomplete_research" if state.is_incomplete else "llm_research"
+            )
+            finish_summary = (
+                "Research marked incomplete; proceeding with available evidence."
+                if state.is_incomplete
+                else "Research complete; proceeding to verified synthesis."
+            )
             _emit_timeline_step(
                 timeline_steps,
                 on_timeline_step,
                 step_id=f"step_{iterations}_{len(timeline_steps) + 1}_finish",
                 action="finish",
-                status="ok",
+                status=finish_status,
                 duration_ms=dur_ms,
-                summary="Research complete; proceeding to verified synthesis.",
+                summary=finish_summary,
                 decision=decision,
+                completed_parts=assessment.get("completed_parts"),
+                remaining_parts=assessment.get("remaining_parts"),
+                limitations=assessment.get("limitations"),
             )
             return ResearchLoopResult(
-                plan_mode="llm_research",
+                plan_mode=finish_mode,
                 iterations=iterations,
                 executed_tools=executed_tools,
                 tool_records=tool_records,
@@ -573,6 +607,8 @@ def run_research_loop(
                 retries=retries,
                 chart_specs=chart_specs,
                 timeline_steps=timeline_steps,
+                research_state=state.to_compact_prompt_dict(),
+                completion_assessment=assessment,
             )
 
         if action == "design_chart":
@@ -591,6 +627,14 @@ def run_research_loop(
                     status = "ok"
                     summary = f"Designed {spec.chart_type} chart: {spec.title}"
                     preview = {"chart_type": spec.chart_type, "title": spec.title}
+                    state.record_artifact(
+                        {
+                            "id": spec.target_artifact_id or spec.data_ref,
+                            "kind": "chart",
+                            "title": spec.title,
+                            "source_step_id": spec.source_step_id,
+                        }
+                    )
                 else:
                     status = "warn"
                     summary = f"Chart spec rejected: {fig_err}"
@@ -644,14 +688,86 @@ def run_research_loop(
             break
 
         sig = call_signature(planned.tool, planned.params)
-        if sig in seen_signatures:
+        reused = state.lookup_reusable(planned.tool, planned.params)
+        if reused is not None or sig in seen_signatures:
             duplicates_blocked += 1
-            prior_errors.append(
-                f"Duplicate call blocked: '{planned.tool}' with same params "
-                "was already executed. Inspect the existing observation. "
-                "If it answers the question, return finish; otherwise choose "
-                "a genuinely different computation addressing missing evidence."
-            )
+            if reused is not None:
+                state.reused_calls += 1
+                reuse_step_id = (
+                    f"step_{iterations}_{len(timeline_steps) + 1}_{planned.tool}_reused"
+                )
+                orig_step_id = str(reused.get("step_id") or "")
+                reuse_summary = (
+                    f"Reused result for '{planned.tool}' from {orig_step_id}; "
+                    "already computed for this dataset, scope, and filters."
+                )
+                reuse_obs: dict[str, Any] = {
+                    "step": len(observations) + 1,
+                    "step_id": reuse_step_id,
+                    "source_step_id": orig_step_id,
+                    "execution_id": execution_id,
+                    "dataset_fingerprint": dataset_fp,
+                    "tool": planned.tool,
+                    "params": planned.params,
+                    "filters": reused.get("filters"),
+                    "row_count": reused.get("row_count"),
+                    "status": "reused",
+                    "reused": True,
+                    "summary": reuse_summary,
+                    "evidence_ids": list(reused.get("evidence_ids") or []),
+                    "verified": False,
+                }
+                if reused.get("data") is not None:
+                    reuse_obs["data"] = reused.get("data")
+                observations.append(reuse_obs)
+                state.record_action(
+                    step_id=reuse_step_id,
+                    tool=planned.tool,
+                    params=planned.params,
+                    status="reused",
+                    summary=reuse_summary,
+                    filters=reused.get("filters"),
+                    source_step_id=orig_step_id,
+                    data=reused.get("data"),
+                    evidence_ids=list(reused.get("evidence_ids") or []),
+                    row_count=reused.get("row_count"),
+                    columns=list(reused.get("columns") or []),
+                    decision=decision,
+                    reused=True,
+                )
+                dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
+                _emit_timeline_step(
+                    timeline_steps,
+                    on_timeline_step,
+                    step_id=reuse_step_id,
+                    action="call_tool",
+                    tool=planned.tool,
+                    params=planned.params,
+                    status="reused",
+                    duration_ms=dur_ms,
+                    plan_duration_ms=plan_duration_ms,
+                    exec_duration_ms=0,
+                    summary=reuse_summary,
+                    decision=decision,
+                    result_preview=reused.get("data"),
+                    reused=True,
+                    source_step_id=orig_step_id,
+                )
+                if on_tool_event is not None:
+                    on_tool_event(reuse_obs)
+                prior_errors.append(
+                    f"Result reused (not re-executed): '{planned.tool}' with the "
+                    f"same filters/params is already available from {orig_step_id}. "
+                    "Use that existing result to continue with a new computation "
+                    "or return finish if evidence is sufficient."
+                )
+            else:
+                prior_errors.append(
+                    f"Duplicate call blocked: '{planned.tool}' with same params "
+                    "was already executed. Inspect the existing observation. "
+                    "If it answers the question, return finish; otherwise choose "
+                    "a genuinely different computation addressing missing evidence."
+                )
             if retries < cfg.max_plan_retries:
                 retries += 1
                 continue
@@ -827,6 +943,19 @@ def run_research_loop(
                 else structured
             )
         observations.append(obs)
+        state.record_action(
+            step_id=step_id,
+            tool=planned.tool,
+            params=planned.params,
+            status=status,
+            summary=summary,
+            filters=snap_created.get("filters") if snap_created else None,
+            source_step_id=step_id if snap_created is not None else None,
+            data=obs.get("data"),
+            row_count=snap_created.get("row_count") if snap_created else None,
+            columns=list(snap_created.get("columns") or []) if snap_created else None,
+            decision=decision,
+        )
         _emit_timeline_step(
             timeline_steps,
             on_timeline_step,
@@ -843,6 +972,7 @@ def run_research_loop(
             sql=sql_text_for_step,
             warnings=step_warnings,
             result_preview=obs.get("data"),
+            source_step_id=step_id if snap_created is not None else None,
         )
         if on_tool_event is not None:
             on_tool_event(obs)
@@ -870,4 +1000,6 @@ def run_research_loop(
         retries=retries,
         chart_specs=chart_specs,
         timeline_steps=timeline_steps,
+        research_state=state.to_compact_prompt_dict(),
+        completion_assessment=state.completion_assessment,
     )

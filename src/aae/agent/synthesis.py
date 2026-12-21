@@ -7,6 +7,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from aae.agent.claims import (
+    extract_structured_claims,
+    render_structured_claims_natural,
+    validate_structured_claims,
+)
 from aae.agent.evidence import EvidenceStore, resolve_evidence_refs
 from aae.agent.graph import _build_evidence_reply
 from aae.agent.models import ValidationCheck
@@ -177,6 +182,8 @@ class SynthesisResult:
     has_recommendations: bool = False
     response_language: str = "en"
     chart_spec: dict[str, Any] | None = None
+    claims_verified: list[dict[str, Any]] = field(default_factory=list)
+    claims_rejected: list[dict[str, Any]] = field(default_factory=list)
 
 
 def detect_language(text: str) -> str | None:
@@ -820,6 +827,10 @@ def synthesize_research_answer(
         "observations": result.observations[-6:],
         "evidence": compact_evidence,
     }
+    if result.research_state:
+        llm_payload["research_state"] = result.research_state
+    if result.completion_assessment:
+        llm_payload["completion_assessment"] = result.completion_assessment
     if active_artifacts:
         cur_ds = str((payload or {}).get("source_name") or "") or None
         cur_fp = str((payload or {}).get("dataset_fingerprint") or "") or None
@@ -1045,11 +1056,70 @@ def synthesize_research_answer(
             ],
         )
 
+    cleaned_prose, structured_claims = extract_structured_claims(draft)
+    claims_verified: list[dict[str, Any]] = []
+    claims_rejected: list[dict[str, Any]] = []
+    if structured_claims:
+        claims_verified, claims_rejected, claim_checks = validate_structured_claims(
+            structured_claims, store
+        )
+        rendered = render_structured_claims_natural(claims_verified, lang=target_lang)
+        has_hyp_c = any(c.get("claim_type") == "hypothesis" for c in claims_verified)
+        has_rec_c = any(
+            c.get("claim_type") == "recommendation" for c in claims_verified
+        )
+        if claims_verified and not claims_rejected:
+            return SynthesisResult(
+                text=rendered or cleaned_prose,
+                mode="llm_synthesis",
+                verified=True,
+                checks=claim_checks,
+                streamed_preliminary=streamed,
+                raw_streamed=raw_streamed,
+                has_hypotheses=has_hyp_c,
+                has_recommendations=has_rec_c,
+                response_language=target_lang,
+                chart_spec=extracted_chart_spec,
+                claims_verified=claims_verified,
+                claims_rejected=[],
+            )
+        draft = rendered or cleaned_prose
+        claim_issues = [
+            f"{r.get('reason')}: {r.get('detail')}" for r in claims_rejected
+        ]
+        claim_diags = [
+            {
+                "claim": str(r.get("text") or "")[:240],
+                "reason": str(r.get("reason") or "unsupported_claim"),
+                "expected": r.get("evidence_id"),
+                "category": (
+                    "hypothesis"
+                    if r.get("claim_type") == "hypothesis"
+                    else (
+                        "recommendation"
+                        if r.get("claim_type") == "recommendation"
+                        else "factual_claim"
+                    )
+                ),
+            }
+            for r in claims_rejected
+        ]
+    else:
+        claim_checks = []
+        claim_issues = []
+        claim_diags = []
+
     resolved, checks, issues, ok = _check_draft(draft, store)
     kept_check, diags, kept_cnt, dropped_cnt, has_hyp, has_rec = (
         _verify_and_partition_sentences(draft, store, partial=False)
     )
-    if ok and not diags:
+    if claim_checks:
+        checks = [*claim_checks, *checks]
+    if claim_issues:
+        issues = [*claim_issues, *issues]
+    if claim_diags:
+        diags = [*claim_diags, *diags]
+    if ok and not diags and not claims_rejected:
         return SynthesisResult(
             text=resolved,
             mode="llm_synthesis",
@@ -1061,6 +1131,8 @@ def synthesize_research_answer(
             has_recommendations=has_rec,
             response_language=target_lang,
             chart_spec=extracted_chart_spec,
+            claims_verified=claims_verified,
+            claims_rejected=claims_rejected,
         )
 
     repaired_text = resolved
@@ -1181,4 +1253,6 @@ def synthesize_research_answer(
         has_recommendations=has_rec,
         response_language=target_lang,
         chart_spec=extracted_chart_spec,
+        claims_verified=claims_verified,
+        claims_rejected=claims_rejected,
     )

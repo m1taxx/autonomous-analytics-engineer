@@ -72,4 +72,65 @@ describe("ResearchTimeline", () => {
     expect(screen.getByText(/Группа B показывает более высокое удержание/i)).toBeInTheDocument();
     expect(screen.getByText(/Проверяем различия между версиями игры/i)).toBeInTheDocument();
   });
+
+  it("renders reused, verified_claim, rejected_claim, and incomplete_research statuses with details", () => {
+    const steps: ResearchTimelineStep[] = [
+      {
+        step_id: "step_reuse",
+        index: 1,
+        action: "call_tool",
+        tool: "group_agg",
+        status: "reused",
+        reused: true,
+        source_step_id: "step_1_group_agg",
+        duration_ms: 3,
+        summary: "Reused cached computation.",
+        verified: false,
+      },
+      {
+        step_id: "step_finish",
+        index: 2,
+        action: "finish",
+        status: "incomplete_research",
+        duration_ms: 5,
+        summary: "Research marked incomplete.",
+        completed_parts: ["Profiled dataset"],
+        remaining_parts: ["Cohort retention"],
+        limitations: ["Missing date column"],
+        verified: false,
+      },
+      {
+        step_id: "step_verified",
+        index: 3,
+        action: "verify_claims",
+        status: "verified_claim",
+        duration_ms: 0,
+        summary: "2 structured claim(s) verified.",
+        verified: true,
+      },
+      {
+        step_id: "step_rejected",
+        index: 4,
+        action: "verify_claims",
+        status: "rejected_claim",
+        duration_ms: 0,
+        summary: "1 structured claim(s) rejected.",
+        verified: false,
+      },
+    ];
+    render(<ResearchTimeline steps={steps} defaultOpen={true} />);
+
+    expect(screen.getByText("reused result")).toBeInTheDocument();
+    expect(screen.getByText("incomplete research")).toBeInTheDocument();
+    expect(screen.getByText("verified claim")).toBeInTheDocument();
+    expect(screen.getByText("rejected claim")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /group_agg/i }));
+    expect(screen.getByText("step_1_group_agg")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /finish/i }));
+    expect(screen.getByText("Profiled dataset")).toBeInTheDocument();
+    expect(screen.getByText("Cohort retention")).toBeInTheDocument();
+    expect(screen.getByText("Missing date column")).toBeInTheDocument();
+  });
 });

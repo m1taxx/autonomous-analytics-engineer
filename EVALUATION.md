@@ -181,3 +181,21 @@ verified research response.
 The added regression cases use scripted providers and mocked HTTP.
 A fresh real-model benchmark is still required; no live latency or accuracy
 improvement is claimed here.
+
+### Research State, Intelligent Result Reuse & Structured Claims (PR #44, post-`b45108d`)
+
+- **Real Ollama `qwen2.5:7b` Auto-QA baseline (pre-change, reported at `b45108d`):**
+  - `sales_comparison`: **FAIL**, `107.51 s`, `unsupported_claim` (math correct).
+  - `logistics_chart`: **PASS**, `96.42 s`.
+  - `filtered_followup`: **FAIL**, `151.54 s`, `duplicate call` (math correct).
+- **Architectural changes implemented (no prompt-only workarounds):**
+  - Typed `ResearchState` (`src/aae/agent/research_state.py`) isolated by `dataset_fingerprint`, `research_scope`, and `active_filters`, passed compactly to the planner and synthesizer.
+  - Intelligent Result Reuse in `research_runner.py`: identical successful calls return the stored structured result with original `source_step_id` and `evidence_ids` without re-execution, emit a `reused` timeline step, and preserve global `max_plan_retries` loop guards.
+  - Explicit `finish` completion assessment (`completed_parts`, `remaining_parts`, `evidence_sufficient`, `needs_more_checks`, `limitations`); incomplete runs emit `incomplete_research` honestly.
+  - Structured Analytical Claim Protocol (`src/aae/agent/claims.py` + `synthesis.py` + `live_research.py`): strict metric/group/conditions/unit/EvidenceStore validation for `fact`/`comparison` claims, free qualitative `hypothesis`/`recommendation`/`limitation` claims (still rejecting invented numbers), natural-language rendering, and `verified_claim` / `rejected_claim` timeline steps.
+  - Frontend `ResearchTimeline` badges and details for `reused result`, `verified claim`, `incomplete research`, and `rejected claim`.
+- **Verification (mock/unit/CI-safe only — NOT a live LLM benchmark):**
+  - Backend: `ruff check src tests` PASS; `pytest -q` **425 passed, 2 skipped** (including 6 new tests in `tests/unit/test_research_state_and_claims.py`).
+  - Frontend: `tsc --noEmit` PASS; `vitest` **18 files / 51 tests passed**; `npm.cmd run build` PASS.
+  - OpenSpec: `openspec validate research-state-and-claims --strict` valid.
+- **Next live verification step:** Re-run local Auto-QA against `qwen2.5:7b` (and later on the target 24 GB Apple Silicon machine) before claiming any live latency or accuracy improvement.

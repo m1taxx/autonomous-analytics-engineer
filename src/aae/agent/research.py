@@ -178,10 +178,22 @@ def parse_research_step(
             **meta,
         }, None
 
+    completion_fields: dict[str, Any] = {}
+    for list_key in ("completed_parts", "remaining_parts", "limitations"):
+        raw_list = parsed.get(list_key)
+        if isinstance(raw_list, list):
+            completion_fields[list_key] = [
+                str(x).strip()[:160] for x in raw_list[:8] if str(x).strip()
+            ]
+    for bool_key in ("evidence_sufficient", "needs_more_checks"):
+        if isinstance(parsed.get(bool_key), bool):
+            completion_fields[bool_key] = parsed[bool_key]
+
     return {
         "action": "finish",
         "reason": meta.get("rationale", "")[:240],
         **meta,
+        **completion_fields,
     }, None
 
 
@@ -292,7 +304,17 @@ def _research_response_schema() -> dict[str, Any]:
                 {"question": {"type": "string", "minLength": 1}},
                 ["question"],
             ),
-            branch("finish", {}, []),
+            branch(
+                "finish",
+                {
+                    "completed_parts": {"type": "array", "items": {"type": "string"}},
+                    "remaining_parts": {"type": "array", "items": {"type": "string"}},
+                    "evidence_sufficient": {"type": "boolean"},
+                    "needs_more_checks": {"type": "boolean"},
+                    "limitations": {"type": "array", "items": {"type": "string"}},
+                },
+                [],
+            ),
         ]
     )
     return {"anyOf": branches}
@@ -335,6 +357,7 @@ def decide_next_research_step(
     observations: list[dict[str, Any]],
     history: list[dict[str, str]],
     active_artifacts: list[dict[str, Any]] | None = None,
+    research_state: dict[str, Any] | None = None,
     prior_errors: list[str] | None = None,
     timeout_s: float = 30.0,
     cancel_event: Any = None,
@@ -371,6 +394,8 @@ def decide_next_research_step(
         "history": history[-4:],
         "available_tools": _compact_tool_catalog(),
     }
+    if research_state:
+        payload["research_state"] = research_state
     if active_artifacts:
         from aae.agent.artifacts import summarize_active_artifacts
 

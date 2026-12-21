@@ -404,7 +404,16 @@ export interface ResearchTimelineStep {
   action: string;
   tool?: string | null;
   params?: Record<string, unknown> | null;
-  status: "running" | "ok" | "warn" | "error" | string;
+  status:
+    | "running"
+    | "ok"
+    | "warn"
+    | "error"
+    | "reused"
+    | "verified_claim"
+    | "incomplete_research"
+    | "rejected_claim"
+    | string;
   duration_ms: number;
   plan_duration_ms?: number | null;
   exec_duration_ms?: number | null;
@@ -417,6 +426,11 @@ export interface ResearchTimelineStep {
   sql?: string | null;
   warnings?: string[];
   result_preview?: unknown;
+  reused?: boolean;
+  source_step_id?: string | null;
+  completed_parts?: string[];
+  remaining_parts?: string[];
+  limitations?: string[];
   verified?: boolean;
 }
 

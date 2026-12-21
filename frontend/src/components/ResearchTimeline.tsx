@@ -17,10 +17,30 @@ function effectiveStatus(step: ResearchTimelineStep): string {
   return step.status;
 }
 
+function statusLabel(status: string): string {
+  if (status === "reused") return "reused result";
+  if (status === "verified_claim") return "verified claim";
+  if (status === "incomplete_research" || status === "incomplete") return "incomplete research";
+  if (status === "rejected_claim") return "rejected claim";
+  return status;
+}
+
 function statusTone(status: string): string {
-  if (status === "error") return "text-rose-600 dark:text-rose-300 bg-rose-500/10 border-rose-500/25";
-  if (status === "warn") return "text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25";
-  if (status === "running") return "text-sky-700 dark:text-sky-300 bg-sky-500/10 border-sky-500/25 animate-pulse";
+  if (status === "error" || status === "rejected_claim") {
+    return "text-rose-600 dark:text-rose-300 bg-rose-500/10 border-rose-500/25";
+  }
+  if (status === "warn" || status === "incomplete_research" || status === "incomplete") {
+    return "text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25";
+  }
+  if (status === "running") {
+    return "text-sky-700 dark:text-sky-300 bg-sky-500/10 border-sky-500/25 animate-pulse";
+  }
+  if (status === "reused") {
+    return "text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 border-indigo-500/25";
+  }
+  if (status === "verified_claim") {
+    return "text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/25";
+  }
   return "text-[var(--aae-accent-strong)] bg-[var(--aae-accent-soft)] border-[var(--aae-border)]";
 }
 
@@ -81,8 +101,13 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
                       <span
                         className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${statusTone(displayStatus)}`}
                       >
-                        {displayStatus}
+                        {statusLabel(displayStatus)}
                       </span>
+                      {step.reused && displayStatus !== "reused" && (
+                        <span className="rounded border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:text-indigo-300">
+                          reused
+                        </span>
+                      )}
                       {step.verified === false && (
                         <span className="rounded border border-[var(--aae-border)] px-1.5 py-0.5 text-[10px] text-[var(--aae-text-muted)]">
                           unverified step
@@ -113,6 +138,12 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
                         {step.summary}
                       </p>
                     )}
+                    {step.source_step_id && step.reused && (
+                      <p>
+                        <span className="font-semibold text-[var(--aae-text-muted)]">Reused from: </span>
+                        <span className="font-mono text-[11px]">{step.source_step_id}</span>
+                      </p>
+                    )}
                     {step.hypothesis && (
                       <p>
                         <span className="font-semibold text-[var(--aae-text-muted)]">Hypothesis: </span>
@@ -136,6 +167,36 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
                         <span className="font-semibold text-[var(--aae-text-muted)]">Plan revision: </span>
                         {step.plan_revision}
                       </p>
+                    )}
+                    {step.completed_parts && step.completed_parts.length > 0 && (
+                      <div>
+                        <span className="font-semibold text-[var(--aae-text-muted)]">Completed: </span>
+                        <ul className="list-disc space-y-0.5 pl-4">
+                          {step.completed_parts.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {step.remaining_parts && step.remaining_parts.length > 0 && (
+                      <div>
+                        <span className="font-semibold text-amber-700 dark:text-amber-300">Remaining: </span>
+                        <ul className="list-disc space-y-0.5 pl-4 text-amber-700 dark:text-amber-300">
+                          {step.remaining_parts.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {step.limitations && step.limitations.length > 0 && (
+                      <div>
+                        <span className="font-semibold text-[var(--aae-text-muted)]">Limitations: </span>
+                        <ul className="list-disc space-y-0.5 pl-4">
+                          {step.limitations.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
                     {(step.plan_duration_ms != null || step.exec_duration_ms != null) && (
                       <p className="text-[11px] tabular-nums text-[var(--aae-text-muted)]">
