@@ -570,3 +570,114 @@ def test_loop_preserves_evidence_from_two_sql_steps() -> None:
     north = [r for r in merged.all() if r.metric == "total" and r.group == "North"]
     assert {r.value for r in north} == {250.0, 150.0}
     assert len({r.id for r in north}) == 2
+
+
+def test_adaptive_research_continues_when_planner_reports_missing_work() -> None:
+    provider = _SequenceProvider([
+        '{"action":"call_tool","tool":"profile","params":{}}',
+        '{"action":"finish","remaining_parts":["Sales totals"],'
+        '"evidence_sufficient":false,"needs_more_checks":true}',
+        '{"action":"call_tool","tool":"sql_query","params":'
+        '{"sql":"SELECT region, SUM(sales) AS total FROM dataset GROUP BY region"},'
+        '"finish_after":true}',
+    ])
+    result = run_research_loop(
+        _sample_table(), "Profile and compare regional sales",
+        provider=provider, research_mode="deep",
+        limits=AgentLimits(max_iterations=5, max_tool_calls=5),
+    )
+    assert result.executed_tools == ["profile", "sql_query"]
+    assert result.plan_mode == "llm_research"
+    assert result.completion_assessment is not None
+    assert result.completion_assessment["evidence_sufficient"] is True
+    assert any(s["action"] == "finish" and s["status"] == "warn"
+               for s in result.timeline_steps)
+    assert "unresolved requirements" in str(provider.requests[2].payload)
+
+
+def test_adaptive_research_stops_repeated_calls_as_incomplete() -> None:
+    provider = _SequenceProvider([
+        '{"action":"call_tool","tool":"profile","params":{}}',
+        '{"action":"call_tool","tool":"profile","params":{}}',
+        '{"action":"call_tool","tool":"profile","params":{}}',
+    ])
+    result = run_research_loop(
+        _sample_table(), "Explore the dataset",
+        provider=provider, research_mode="deep",
+        limits=AgentLimits(max_iterations=5, max_tool_calls=5),
+    )
+    assert result.executed_tools == ["profile"]
+    assert result.duplicates_blocked == 2
+    assert result.plan_mode == "research_incomplete"
+    assert result.completion_assessment is not None
+    assert result.completion_assessment["evidence_sufficient"] is False
+
+
+def test_fast_chart_policy_is_explicit_and_enforced() -> None:
+    from aae.agent.research import _research_response_schema
+    from aae.agent.research_runner import requested_chart
+
+    assert not requested_chart("Compare regional sales")
+    assert requested_chart("Построй график")
+    assert requested_chart("Visualize regional sales")
+    assert not requested_chart("Compare sales without charts")
+    no_chart = _research_response_schema(allow_charts=False)
+    assert all(
+        b["properties"]["action"]["enum"] != ["design_chart"]
+        for b in no_chart["anyOf"]
+    )
+    provider = _SequenceProvider([
+        '{"action":"call_tool","tool":"profile","params":{}}',
+        '{"action":"design_chart","chart_spec":{},"finish_after":true}',
+    ])
+    result = run_research_loop(
+        _sample_table(), "Profile sales", provider=provider, research_mode="fast",
+        limits=AgentLimits(max_iterations=2, max_tool_calls=2),
+    )
+    assert not result.chart_specs
+    assert result.executed_tools == ["profile"]
+    assert result.plan_mode == "research_incomplete"
+    assert provider.requests[0].payload["execution_policy"]["allow_charts"] is False
+
+
+def test_completion_assessment_resets_after_successful_check() -> None:
+    state = ResearchState("Compare regions", "fp", "exec", "scope")
+    state.set_completion_assessment({"needs_more_checks": True})
+    assert state.is_incomplete
+    state.set_completion_assessment({"evidence_sufficient": True})
+    assert not state.is_incomplete
+    assert not state.open_questions
+
+
+def test_statistical_repair_receives_actual_diagnostic() -> None:
+    from aae.agent.research_runner import ResearchLoopResult
+
+    store = EvidenceStore()
+    store.add("ev_north", "North average", 40.0, "group_agg", group="North")
+    provider = _SequenceProvider([
+        "North is statistically significant at [[ev_north]].",
+        "North has an observed average of [[ev_north]].",
+    ])
+    result = synthesize_research_answer(
+        provider, question="Summarize North", store=store,
+        result=ResearchLoopResult(
+            plan_mode="llm_research", iterations=1, executed_tools=["group_agg"]
+        ),
+    )
+    assert result.verified
+    assert result.used_repair
+    assert "invalid_statistical_conclusion" in str(
+        provider.requests[1].payload["issues_to_fix"]
+    )
+    assert "statistically significant" not in result.text
+
+
+def test_requested_chart_missing_is_not_a_completed_turn() -> None:
+    from aae.agent.live_research import _record_missing_chart
+    from aae.agent.research_runner import ResearchLoopResult
+
+    result = ResearchLoopResult(plan_mode="llm_research", iterations=1)
+    assert _record_missing_chart(result, [], "Plot sales")
+    assert result.plan_mode == "research_incomplete"
+    assert result.completion_assessment is not None
+    assert not result.completion_assessment["evidence_sufficient"]

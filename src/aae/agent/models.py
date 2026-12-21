@@ -160,9 +160,13 @@ class ExecutionBudget:
     def cancel(self) -> None:
         self.cancel_event.set()
 
-    def research_window(self, llm_timeout_s: float) -> "ExecutionBudget":
-        """Reserve up to 35% of the turn for synthesis, sharing cancellation."""
-        reserve = min(float(llm_timeout_s), self.timeout_s * 0.35)
+    def research_window(
+        self, llm_timeout_s: float, *, reserve_fraction: float = 0.35
+    ) -> "ExecutionBudget":
+        """Reserve synthesis time up front, sharing the original cancellation."""
+        if not 0.0 <= reserve_fraction < 1.0:
+            raise ValueError("reserve_fraction must be in [0, 1).")
+        reserve = min(float(llm_timeout_s), self.timeout_s * reserve_fraction)
         return ExecutionBudget(
             timeout_s=self.timeout_s - reserve,
             cancel_event=self.cancel_event,

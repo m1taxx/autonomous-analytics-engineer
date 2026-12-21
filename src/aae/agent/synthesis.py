@@ -127,13 +127,18 @@ _SYNTHESIS_PROMPT = (
     "missing.\n"
     "3. Recommendations for next analytical steps using the localized recommendation "
     "or next-step label.\n"
+    "Never claim statistical significance unless an actual matching inference test "
+    "supports it; for descriptive comparisons say higher/lower, not significant. "
+    "If completion_assessment has remaining_parts or evidence_sufficient=false, "
+    "state what remains unanswered and do not imply a complete investigation. "
     "Never invent numbers, trends, units, or group winners, and never disguise an "
     "unverified factual or statistical claim as a hypothesis.\n"
-    "OPTIONAL VISUALIZATION: If a chart genuinely clarifies the verified findings "
-    "(or when editing an item in `active_artifacts`), you may append ONE fenced block "
+    "VISUALIZATION: Only when allow_optional_chart is true, append ONE fenced block "
+    "if a chart was explicitly requested or genuinely clarifies verified findings "
     "at the very end using ```chart-spec ... ``` containing strict JSON with "
     "`chart_type` (one of: line, bar, grouped_bar, stacked_bar, scatter, histogram, "
-    "box, heatmap, funnel), `data_ref`, `title`, `x_field`, `y_fields`, optional "
+    "box, heatmap, funnel), `data_ref`, `source_step_id` copied from observations, "
+    "`title`, `x_field`, `y_fields`, optional "
     "`group_field`, `sort_by`, `sort_order`, `number_format`, `rationale`, and "
     "`target_artifact_id` (only when updating an existing artifact). Do NOT write "
     "HTML, JS, Python, or code.\n"
@@ -152,6 +157,10 @@ _REPAIR_PROMPT = (
     "Write strictly in `response_language` using localized `section_labels` "
     "(150-200 words maximum). "
     "Use exact [[ev_id]] references (double brackets) for numbers from evidence. "
+    "Never claim statistical significance without a matching inference test; "
+    "describe observed differences instead. Keep the answer direct. "
+    "If structured_claims_required is true, return a corrected claims JSON block "
+    "with the same evidence bindings and no unsupported claims. "
     "Keep valid hypotheses and recommendations clearly framed as assumptions or "
     "next steps, and remove any unsupported factual or statistical claim."
 )
@@ -726,6 +735,7 @@ def synthesize_research_answer(
     history: Sequence[dict[str, str]] | None = None,
     timeout_s: float = 30.0,
     max_repair_attempts: int = 1,
+    allow_optional_chart: bool = True,
     budget: Any = None,
     on_token: Callable[[str], None] | None = None,
     active_artifacts: list[dict[str, Any]] | None = None,
@@ -820,6 +830,7 @@ def synthesize_research_answer(
         "analytical_context": analytical_context,
         "observations": result.observations[-6:],
         "evidence": compact_evidence,
+        "allow_optional_chart": allow_optional_chart and not result.chart_specs,
     }
     if result.research_state:
         llm_payload["research_state"] = result.research_state
@@ -982,8 +993,8 @@ def synthesize_research_answer(
     if draft:
         cleaned_draft, raw_spec = extract_chart_spec_from_text(draft)
         if raw_spec is not None:
-            extracted_chart_spec = raw_spec
-        if cleaned_draft:
+            if allow_optional_chart and not result.chart_specs:
+                extracted_chart_spec = raw_spec
             draft = cleaned_draft
     if not draft:
         text, _ = _compose_partial_fallback(
@@ -1050,6 +1061,7 @@ def synthesize_research_answer(
             ],
         )
 
+    original_draft = draft
     cleaned_prose, structured_claims = extract_structured_claims(draft)
     claims_verified: list[dict[str, Any]] = []
     claims_rejected: list[dict[str, Any]] = []
@@ -1129,12 +1141,21 @@ def synthesize_research_answer(
             claims_rejected=claims_rejected,
         )
 
+    # Include sentence-level statistical and context diagnostics in repair input.
+    if diags:
+        issues = [
+            *issues,
+            *[
+                f"{d['reason']}: {d['claim']}; expected: "
+                f"{d.get('expected') or 'no supporting evidence'}"
+                for d in diags
+            ],
+        ]
     repaired_text = resolved
     used_repair = False
     for _ in range(max(0, max_repair_attempts)):
         if budget is not None and (budget.is_cancelled() or budget.is_exhausted()):
             break
-        used_repair = True
         repair_timeout = (
             max(0.5, budget.step_timeout(timeout_s))
             if budget is not None
@@ -1146,8 +1167,10 @@ def synthesize_research_answer(
                 target_lang, _LOCALIZED_LABELS["en"]
             ),
             "question": question[:600],
-            "draft_answer": repaired_text,
+            "draft_answer": original_draft,
             "issues_to_fix": issues[:6],
+            "rejected_claims": diags[:6],
+            "structured_claims_required": bool(structured_claims),
             "evidence": compact_evidence,
         }
         outbound_repair = (
@@ -1166,6 +1189,7 @@ def synthesize_research_answer(
             except Exception:
                 break
         repair_started_at = time.perf_counter()
+        used_repair = True
         try:
             repair_resp = provider.generate(
                 LLMRequest(
@@ -1181,15 +1205,6 @@ def synthesize_research_answer(
                 )
             )
             candidate = repair_resp.text.strip()
-            build_and_emit_usage(
-                provider,
-                repair_resp,
-                started_at=repair_started_at,
-                usage_sink=usage_sink,
-                limit_tracker=limit_tracker,
-                synthesis_mode="conversational_synthesis_repair",
-                verified=True,
-            )
         except Exception as exc:
             build_and_emit_usage(
                 provider,
@@ -1202,18 +1217,52 @@ def synthesize_research_answer(
                 fallback_reason=str(exc),
             )
             break
-        if not candidate:
-            break
-        repaired_text, checks, issues, ok = _check_draft(candidate, store)
-        kept_check, diags, kept_cnt, dropped_cnt, has_hyp, has_rec = (
-            _verify_and_partition_sentences(candidate, store, partial=False)
+        candidate_text, candidate_claims = extract_structured_claims(candidate)
+        repair_ok = False
+        repair_checks: list[ValidationCheck] = []
+        repair_verified: list[dict[str, Any]] = []
+        repair_rejected: list[dict[str, Any]] = []
+        if candidate and not has_language_mismatch(candidate, target_lang):
+            if candidate_claims:
+                repair_verified, repair_rejected, repair_checks = (
+                    validate_structured_claims(candidate_claims, store)
+                )
+                repair_ok = bool(repair_verified and not repair_rejected)
+                repaired_text = render_structured_claims_natural(
+                    repair_verified, lang=target_lang
+                )
+            elif not structured_claims:
+                repaired_text, repair_checks, _, repair_ok = _check_draft(
+                    candidate_text, store
+                )
+                _, repair_diags, repair_kept, _, repair_hyp, repair_rec = (
+                    _verify_and_partition_sentences(candidate_text, store, partial=False)
+                )
+                repair_ok = repair_ok and not repair_diags and repair_kept > 0
+        build_and_emit_usage(
+            provider, repair_resp,
+            started_at=repair_started_at,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            synthesis_mode="conversational_synthesis_repair",
+            verified=repair_ok,
+            fallback_reason=None if repair_ok else "repair_validation_failed",
         )
-        if ok and not diags:
+        if repair_ok:
+            if candidate_claims:
+                has_hyp = any(c.get("claim_type") == "hypothesis" for c in repair_verified)
+                has_rec = any(
+                    c.get("claim_type") == "recommendation" for c in repair_verified
+                )
+            else:
+                has_hyp, has_rec = repair_hyp, repair_rec
             return SynthesisResult(
                 text=repaired_text,
                 mode="llm_synthesis_repaired",
                 verified=True,
-                checks=checks,
+                checks=repair_checks,
+                claims_verified=repair_verified,
+                claims_rejected=repair_rejected,
                 used_repair=True,
                 streamed_preliminary=streamed,
                 raw_streamed=raw_streamed,

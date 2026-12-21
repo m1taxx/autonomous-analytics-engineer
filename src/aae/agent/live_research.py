@@ -34,6 +34,7 @@ from aae.agent.research_runner import (
     ResearchLoopResult,
     _snapshot_tool_ctx,
     extract_structured_observation,
+    requested_chart,
     run_research_loop,
 )
 from aae.agent.synthesis import synthesize_research_answer
@@ -145,12 +146,44 @@ def _append_claim_timeline_steps(
 
 
 def _needs_deep_research_hint(result: ResearchLoopResult) -> bool:
-    if not result.executed_tools:
+    if not result.executed_tools or result.plan_mode in {
+        "incomplete_research", "research_incomplete", "budget_exhausted"
+    }:
         return True
     for rec in result.tool_records:
         if rec.status == "error" or rec.summary.startswith("Skipped "):
             return True
     return False
+
+
+def _record_missing_chart(
+    result: ResearchLoopResult, artifacts: list[dict[str, Any]], question: str
+) -> str:
+    """Check the requested artifact after server-side chart validation."""
+    if not requested_chart(question) or result.clarifying_question:
+        return ""
+    if any(
+        art.get("kind") == "chart"
+        and art.get("versions")
+        and art["versions"][-1].get("verified") is True
+        for art in artifacts
+    ):
+        return ""
+    assessment = dict(result.completion_assessment or {})
+    remaining = list(assessment.get("remaining_parts") or [])
+    if "Requested verified visualization" not in remaining:
+        remaining.append("Requested verified visualization")
+    assessment.update(
+        remaining_parts=remaining, evidence_sufficient=False, needs_more_checks=True
+    )
+    result.completion_assessment = assessment
+    if result.research_state is not None:
+        result.research_state["completion_assessment"] = assessment
+    if result.plan_mode == "llm_research":
+        result.plan_mode = "research_incomplete"
+    if _CYRILLIC_RE.search(question):
+        return "\n\nЗапрошенный проверенный график не был построен."
+    return "\n\nThe requested verified chart was not produced."
 
 
 def _deep_research_hint_text(question: str) -> str:
@@ -412,13 +445,17 @@ def run_live_research_turn(
         warehouse_tables=extra_tables,
         history=history,
         limits=active_limits,
-        budget=budget.research_window(active_limits.llm_timeout_s),
+        budget=budget.research_window(
+            active_limits.llm_timeout_s,
+            reserve_fraction=0.45 if mode_name == "fast" else 0.35,
+        ),
         memory=memory,
         active_artifacts=active_artifacts,
         allow_external=allow_external,
         usage_sink=usage_sink,
         limit_tracker=limit_tracker,
         max_output_tokens=max_output_tokens,
+        research_mode=mode_name,
     )
     max_repairs = 0 if mode_name == "fast" else 1
 
@@ -477,6 +514,7 @@ def run_live_research_turn(
         history=history,
         timeout_s=active_limits.llm_timeout_s,
         max_repair_attempts=max_repairs,
+        allow_optional_chart=mode_name != "fast" or requested_chart(message),
         budget=budget,
         active_artifacts=active_artifacts,
         allow_external=allow_external,
@@ -515,6 +553,11 @@ def run_live_research_turn(
         change_note=message[:120] or "Follow-up update",
         evidence_store=store,
     )
+    missing_chart = _record_missing_chart(result, artifacts, message)
+    if missing_chart:
+        is_verified = False
+        reply_text += missing_chart
+        fallback_reason = fallback_reason or "requested_chart_not_verified"
     charts_out = list(result.ctx.get("charts") or [])
     for art in artifacts:
         if art.get("kind") == "chart" and art.get("versions"):
@@ -681,7 +724,10 @@ def stream_live_research(
                 warehouse_tables=extra_tables,
                 history=history,
                 limits=active_limits,
-                budget=budget.research_window(active_limits.llm_timeout_s),
+                budget=budget.research_window(
+                    active_limits.llm_timeout_s,
+                    reserve_fraction=0.45 if mode_name == "fast" else 0.35,
+                ),
                 memory=memory,
                 on_tool_event=_on_tool,
                 on_timeline_step=_on_timeline_step,
@@ -690,6 +736,7 @@ def stream_live_research(
                 usage_sink=usage_sink,
                 limit_tracker=limit_tracker,
                 max_output_tokens=max_output_tokens,
+                research_mode=mode_name,
             )
             holder["result"] = res
         except Exception as exc:
@@ -830,6 +877,7 @@ def stream_live_research(
                     history=history,
                     timeout_s=active_limits.llm_timeout_s,
                     max_repair_attempts=max_repairs,
+                    allow_optional_chart=mode_name != "fast" or requested_chart(message),
                     budget=budget,
                     on_token=_on_token,
                     active_artifacts=active_artifacts,
@@ -960,6 +1008,20 @@ def stream_live_research(
             and not is_incomplete
         )
         fallback_reason = synthesis.fallback_reason or result.fallback_reason
+        chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
+        artifacts, artifact_warnings = build_artifacts_from_turn(
+            ctx=result.ctx,
+            chart_specs=chart_specs,
+            reply_text=final_text,
+            active_artifacts=active_artifacts,
+            change_note=message[:120] or "Follow-up update",
+            evidence_store=store,
+        )
+        missing_chart = _record_missing_chart(result, artifacts, message)
+        if missing_chart:
+            is_verified = False
+            final_text += missing_chart
+            fallback_reason = fallback_reason or "requested_chart_not_verified"
         if synthesis.streamed_preliminary:
             if (
                 synthesis.used_repair
@@ -987,15 +1049,6 @@ def stream_live_research(
                 {"text": final_text, "verified": is_verified, "preliminary": False},
             )
 
-        chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
-        artifacts, artifact_warnings = build_artifacts_from_turn(
-            ctx=result.ctx,
-            chart_specs=chart_specs,
-            reply_text=final_text,
-            active_artifacts=active_artifacts,
-            change_note=message[:120] or "Follow-up update",
-            evidence_store=store,
-        )
         for art in artifacts:
             yield _sse("artifact", art)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -301,6 +302,25 @@ def _snapshot_rows_for_step(
     return snap
 
 
+_CHART_REQUEST_RE = re.compile(
+    r"\b(?:chart\w*|plot\w*|visuali[sz]\w*|graph\w*|histogram\w*|"
+    r"график\w*|графік\w*|диаграмм\w*|діаграм\w*|"
+    r"визуализ\w*|візуаліз\w*|гистограмм\w*|гістограм\w*)\b|图表|绘图",
+    re.IGNORECASE,
+)
+
+
+def requested_chart(message: str) -> bool:
+    """Fast mode permits explicit visualization requests, not unsolicited charts."""
+    if re.search(
+        r"\b(?:no charts?|without charts?|do not plot|don't plot|"
+        r"без график\w*|без графік\w*|не строй\w* график\w*)\b",
+        message, re.IGNORECASE,
+    ):
+        return False
+    return bool(_CHART_REQUEST_RE.search(message))
+
+
 def run_research_loop(
     table: AnalyticsTable,
     message: str,
@@ -318,6 +338,7 @@ def run_research_loop(
     usage_sink: Any = None,
     limit_tracker: Any = None,
     max_output_tokens: int | None = None,
+    research_mode: str | None = None,
 ) -> ResearchLoopResult:
     """Execute a bounded LLM-first observe -> decide -> act research loop.
 
@@ -392,6 +413,20 @@ def run_research_loop(
     tool_calls_used = 0
     last_reuse_key: str | None = None
     consecutive_reuses = 0
+    adaptive = research_mode in {"fast", "deep"}
+    chart_requested = requested_chart(message)
+    allow_charts = research_mode != "fast" or chart_requested
+    terminal_reason: str | None = None
+    explicitly_finished = False
+    last_plan_s = 0.0
+
+    def mark_incomplete(reason: str) -> None:
+        state.set_completion_assessment({
+            **(state.completion_assessment or {}),
+            "evidence_sufficient": False,
+            "needs_more_checks": True,
+            "limitations": [reason],
+        })
 
     while (
         iterations < cfg.max_iterations
@@ -413,6 +448,8 @@ def run_research_loop(
                 timeline_steps=timeline_steps,
             )
         if active_budget.is_exhausted():
+            if adaptive:
+                mark_incomplete("Research time budget exhausted.")
             return ResearchLoopResult(
                 plan_mode="budget_exhausted",
                 iterations=iterations,
@@ -428,7 +465,16 @@ def run_research_loop(
                 retries=retries,
                 chart_specs=chart_specs,
                 timeline_steps=timeline_steps,
+                research_state=state.to_compact_prompt_dict(),
+                completion_assessment=state.completion_assessment,
             )
+
+        if (
+            adaptive and executed_tools and last_plan_s > 0
+            and active_budget.remaining() < last_plan_s + 1.0
+        ):
+            terminal_reason = "Insufficient research time for another planning step."
+            break
 
         iterations += 1
         iter_started = time.perf_counter()
@@ -449,8 +495,21 @@ def run_research_loop(
             usage_sink=usage_sink,
             limit_tracker=limit_tracker,
             max_output_tokens=max_output_tokens,
+            execution_policy=(
+                {
+                    "mode": research_mode,
+                    "allow_charts": allow_charts,
+                    "chart_requested": chart_requested,
+                    "chart_already_designed": bool(chart_specs),
+                    "remaining_research_s": round(active_budget.remaining(), 1),
+                    "remaining_decisions": cfg.max_iterations - iterations + 1,
+                    "remaining_tool_calls": cfg.max_tool_calls - tool_calls_used,
+                }
+                if adaptive else None
+            ),
         )
         plan_duration_ms = int(round((time.perf_counter() - iter_started) * 1000))
+        last_plan_s = plan_duration_ms / 1000.0
         if active_budget.is_cancelled():
             return ResearchLoopResult(
                 plan_mode="cancelled",
@@ -468,6 +527,8 @@ def run_research_loop(
             )
 
         if active_budget.is_exhausted():
+            if adaptive:
+                mark_incomplete("Research time budget exhausted.")
             return ResearchLoopResult(
                 plan_mode="budget_exhausted",
                 iterations=iterations,
@@ -481,6 +542,8 @@ def run_research_loop(
                 retries=retries,
                 chart_specs=chart_specs,
                 timeline_steps=timeline_steps,
+                research_state=state.to_compact_prompt_dict(),
+                completion_assessment=state.completion_assessment,
             )
 
         if decision is None:
@@ -508,6 +571,8 @@ def run_research_loop(
             if can_retry:
                 retries += 1
                 continue
+            if adaptive:
+                mark_incomplete(error)
             return ResearchLoopResult(
                 plan_mode=(
                     "research_incomplete"
@@ -524,6 +589,8 @@ def run_research_loop(
                 retries=retries,
                 chart_specs=chart_specs,
                 timeline_steps=timeline_steps,
+                research_state=state.to_compact_prompt_dict(),
+                completion_assessment=state.completion_assessment,
             )
 
         if prior_errors or decision.get("normalized_action"):
@@ -575,6 +642,34 @@ def run_research_loop(
             dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
             state.set_completion_assessment(decision)
             assessment = state.completion_assessment or {}
+            if adaptive and not state.evidence_ids:
+                state.set_completion_assessment({
+                    **assessment,
+                    "evidence_sufficient": False,
+                    "limitations": ["No validated analytical evidence registered."],
+                })
+                assessment = state.completion_assessment or {}
+            if (
+                state.is_incomplete
+                and not assessment.get("limitations")
+                and adaptive
+                and iterations < cfg.max_iterations
+                and tool_calls_used < cfg.max_tool_calls
+                and active_budget.remaining() > last_plan_s + 1.0
+            ):
+                prior_errors.append(
+                    "Completion rejected: unresolved requirements remain. "
+                    "Choose a new computation or requested chart, or explain "
+                    "a concrete blocker if no further check is possible."
+                )
+                _emit_timeline_step(
+                    timeline_steps, on_timeline_step,
+                    step_id=f"step_{iterations}_{len(timeline_steps) + 1}_continue",
+                    action="finish", status="warn", duration_ms=dur_ms,
+                    summary=prior_errors[-1], decision=decision,
+                    remaining_parts=assessment.get("remaining_parts"),
+                )
+                continue
             finish_status = "incomplete_research" if state.is_incomplete else "ok"
             finish_mode = (
                 "incomplete_research" if state.is_incomplete else "llm_research"
@@ -612,6 +707,19 @@ def run_research_loop(
                 research_state=state.to_compact_prompt_dict(),
                 completion_assessment=assessment,
             )
+
+        if action == "design_chart" and not allow_charts:
+            terminal_reason = "Optional chart skipped in Fast mode; answer first."
+            prior_errors.append(terminal_reason)
+            _emit_timeline_step(
+                timeline_steps, on_timeline_step,
+                step_id=f"step_{iterations}_{len(timeline_steps) + 1}_skip_chart",
+                action="design_chart", status="warn", duration_ms=plan_duration_ms,
+                summary=terminal_reason, decision=decision,
+            )
+            if executed_tools:
+                break
+            continue
 
         if action == "design_chart":
             spec_raw = decision.get("chart_spec")
@@ -680,6 +788,10 @@ def run_research_loop(
             if on_tool_event is not None:
                 on_tool_event(obs_chart)
             if status == "ok" and decision.get("finish_after") and executed_tools:
+                if adaptive and not state.evidence_ids:
+                    prior_errors.append("Chart has no registered analytical evidence.")
+                    continue
+                explicitly_finished = True
                 break
             continue
 
@@ -691,6 +803,13 @@ def run_research_loop(
                 retries += 1
                 continue
             break
+
+        if not allow_charts and planned.tool in {"chart", "charts"}:
+            terminal_reason = "Optional chart tool skipped in Fast mode."
+            prior_errors.append(terminal_reason)
+            if executed_tools:
+                break
+            continue
 
         sig = call_signature(planned.tool, planned.params)
         reused = state.lookup_reusable(planned.tool, planned.params)
@@ -766,7 +885,14 @@ def run_research_loop(
                 else:
                     last_reuse_key = reuse_key
                     consecutive_reuses = 1
+                if adaptive:
+                    prior_errors.append(
+                        "Result already available; inspect reused evidence. "
+                        "Return finish if sufficient, otherwise choose a new check."
+                    )
                 if consecutive_reuses >= 2:
+                    if adaptive:
+                        terminal_reason = "Repeated tool calls made no research progress."
                     break
                 continue
             else:
@@ -1025,11 +1151,31 @@ def run_research_loop(
         if on_tool_event is not None:
             on_tool_event(obs)
         if status == "ok" and decision.get("finish_after"):
+            if adaptive and not state.evidence_ids:
+                prior_errors.append("No validated evidence registered; continue research.")
+                continue
+            explicitly_finished = True
             break
+
+    if adaptive:
+        if explicitly_finished and executed_tools:
+            state.set_completion_assessment({
+                "evidence_sufficient": True,
+                "needs_more_checks": False,
+                "completed_parts": ["Planner declared the final action complete."],
+            })
+            terminal_reason = None
+            prior_errors = []
+        else:
+            terminal_reason = terminal_reason or (
+                prior_errors[-1] if prior_errors else "Research iteration/tool limit reached."
+            )
+            mark_incomplete(terminal_reason)
 
     return ResearchLoopResult(
         plan_mode=(
-            ("research_incomplete" if prior_errors else "llm_research")
+            ("research_incomplete" if prior_errors or (adaptive and not explicitly_finished)
+             else "llm_research")
             if executed_tools
             else "deterministic_fallback"
         ),
@@ -1040,9 +1186,9 @@ def run_research_loop(
         ctx=ctx,
         used_fallback=not executed_tools,
         fallback_reason=(
-            prior_errors[-1] if prior_errors else (
+            terminal_reason or (prior_errors[-1] if prior_errors else (
                 None if executed_tools else "No tools executed during research loop."
-            )
+            ))
         ),
         duplicates_blocked=duplicates_blocked,
         retries=retries,

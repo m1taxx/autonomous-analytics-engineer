@@ -38,11 +38,20 @@ _RESEARCH_PROMPT = (
     '"finish_after": true, "rationale": "<why this chart fits the question>"}\n'
     '  {"action": "clarify", "question": "<specific question>"}\n'
     '  {"action": "finish", "evidence_check": "<why evidence is sufficient>", '
-    '"rationale": "<brief synthesis plan>"}\n'
-    'Use \'text_to_sql\' with {"question": "..."} whenever custom aggregations, '
-    "JOINs, filters, outlier exclusions, or window queries are needed. "
+    '"completed_parts": ["..."], "remaining_parts": [], '
+    '"evidence_sufficient": true, "needs_more_checks": false, '
+    '"limitations": [], "rationale": "<brief synthesis plan>"}\n'
+    'Use \'text_to_sql\' with {"question": "..."} for SQL generation assistance. '
     "Prefer a direct typed calculation tool over SQL generation when its contract "
     "fully answers the question (e.g. group_agg for one simple group mean). "
+    "When you can write correct SQL from schema, call sql_query directly; "
+    "use text_to_sql only if SQL generation assistance is needed. "
+    "Respect execution_policy: prioritize unanswered user requirements and "
+    "finish over optional visualizations and repeated computations. "
+    "If allow_charts is false, never choose design_chart, chart or charts. "
+    "Only report evidence_sufficient when observations actually cover the goal; "
+    "if more checks are possible, call a new tool instead of finishing. "
+    "Use limitations only for real blockers, never to avoid an available check. "
     "For SQL already executed successfully in observations, reuse its result; "
     "if it answers all requested parts, finish rather than recalculate. "
     "For charts, copy data_ref and source_step_id from the observation chart_source; "
@@ -222,7 +231,7 @@ def _parameter_schema(value: Any) -> Any:
     return out
 
 
-def _research_response_schema() -> dict[str, Any]:
+def _research_response_schema(*, allow_charts: bool = True) -> dict[str, Any]:
     """Match each action and tool to its actual argument schema."""
     from aae.agent.artifacts import ALLOWED_CHART_TYPES
 
@@ -317,6 +326,14 @@ def _research_response_schema() -> dict[str, Any]:
             ),
         ]
     )
+    if not allow_charts:
+        branches = [
+            b for b in branches
+            if b["properties"]["action"]["enum"] != ["design_chart"]
+            and b["properties"].get("tool", {}).get("enum") not in (
+                ["chart"], ["charts"]
+            )
+        ]
     return {"anyOf": branches}
 
 
@@ -365,6 +382,7 @@ def decide_next_research_step(
     usage_sink: Any = None,
     limit_tracker: Any = None,
     max_output_tokens: int | None = None,
+    execution_policy: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Ask the LLM to decide the next step in the multi-step research loop."""
     import time
@@ -394,6 +412,12 @@ def decide_next_research_step(
         "history": history[-4:],
         "available_tools": _compact_tool_catalog(),
     }
+    allow_charts = execution_policy is None or execution_policy.get("allow_charts", True)
+    if execution_policy is not None:
+        payload["execution_policy"] = execution_policy
+        if not allow_charts:
+            payload["available_tools"].pop("chart", None)
+            payload["available_tools"].pop("charts", None)
     if research_state:
         payload["research_state"] = research_state
     if active_artifacts:
@@ -463,7 +487,7 @@ def decide_next_research_step(
                 keep_alive="10m",
                 cancel_event=cancel_event,
                 response_schema=(
-                    _research_response_schema()
+                    _research_response_schema(allow_charts=allow_charts)
                     if not is_provider_external_effective(provider)
                     else None
                 ),

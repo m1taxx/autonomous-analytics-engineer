@@ -14,3 +14,12 @@
 - [x] 3.2 Extend `frontend/src/components/ResearchTimeline.test.tsx`.
 - [x] 3.3 Run full backend `pytest`, `ruff`, frontend `tsc --noEmit`, `vitest`, `npm run build`, and `openspec validate --strict`.
 - [x] 3.4 Update `EVALUATION.md` objectively separating mock tests from real Ollama `qwen2.5:7b` Auto-QA results.
+
+
+## 4. Adaptive execution and completion (follow-up)
+- [x] 4.1 Pass bounded execution policy to the live Fast/Deep planner; keep optional chart design out of Fast unless requested, and reserve additional synthesis time in Fast.
+- [x] 4.2 Retry incomplete finish decisions when a further check is feasible; mark no-progress repetition and exhausted limits incomplete rather than claiming completion.
+- [x] 4.3 Check requested chart delivery against validated server artifacts; preserve verified analytical results when the chart is missing.
+- [x] 4.4 Include exact rejected-claim diagnostics in synthesis repair, and revalidate structured repairs with the same binding rules.
+- [x] 4.5 Add regression tests for continuation, reuse guard, chart policy, completion reset, statistical repair and missing artifacts.
+- [ ] 4.6 Confirm full CI and live Ollama QA on the updated commit. Local syntax and isolated state/budget checks do not replace those runs.

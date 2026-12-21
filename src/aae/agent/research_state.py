@@ -207,14 +207,13 @@ class ResearchState:
             "completed_parts": completed[:8],
             "remaining_parts": remaining[:8],
             "evidence_sufficient": (
-                bool(ev_sufficient) if ev_sufficient is not None else not remaining
+                bool(ev_sufficient) if ev_sufficient is not None else not remaining and not needs_more
             ),
             "needs_more_checks": needs_more,
             "limitations": limitations[:6],
         }
-        if remaining or ev_sufficient is False:
-            self.is_incomplete = True
-            self.open_questions = remaining[:8]
+        self.is_incomplete = bool(remaining or ev_sufficient is False or needs_more)
+        self.open_questions = remaining[:8]
 
     def to_compact_prompt_dict(self) -> dict[str, Any]:
         """Return a bounded snapshot suitable for LLM planner/synthesizer context."""
