@@ -8,7 +8,6 @@ from aae.agent.evidence import EvidenceStore, resolve_evidence_refs
 from aae.agent.models import EvidenceRef, ValidationCheck
 from aae.agent.reasoning import finite, probability
 
-
 _STAT_SIGNIFICANT_RE = re.compile(
     r"("
     r"\bstatistically\s+significant\b|\bsignificant\s+difference\b|\bsignificantly\s+"
