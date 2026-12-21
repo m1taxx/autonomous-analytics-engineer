@@ -25,9 +25,9 @@ export function ProviderSwitcher({ enabled = true, onEnabledChange, disabled = f
     let mounted = true;
     void fetchLLMProviders().then((res) => {
       if (!mounted) return;
-      setProviders(res.providers);
-      setActiveProvider(res.active_provider);
-      setActiveModel(res.active_model);
+      setProviders(Array.isArray(res.providers) ? res.providers : []);
+      setActiveProvider(res.active_provider ?? "");
+      setActiveModel(res.active_model ?? "");
     }).catch(() => { if (mounted) setStatus("unavailable"); });
     return () => { mounted = false; };
   }, []);
