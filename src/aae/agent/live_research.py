@@ -6,6 +6,7 @@ import json
 import queue
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
@@ -348,33 +349,22 @@ def run_live_research_turn(
         resp.setdefault("artifact_warnings", [])
         return resp
 
-    if mode_name == "fast":
-        result = run_deterministic_fast_tools(
-            table,
-            message,
-            warehouse_tables=extra_tables,
-            history=history,
-            budget=budget,
-            memory=memory,
-        )
-        max_repairs = 0
-    else:
-        result = run_research_loop(
-            table,
-            message,
-            provider=provider,
-            warehouse_tables=extra_tables,
-            history=history,
-            limits=active_limits,
-            budget=budget,
-            memory=memory,
-            active_artifacts=active_artifacts,
-            allow_external=allow_external,
-            usage_sink=usage_sink,
-            limit_tracker=limit_tracker,
-            max_output_tokens=max_output_tokens,
-        )
-        max_repairs = 1
+    result = run_research_loop(
+        table,
+        message,
+        provider=provider,
+        warehouse_tables=extra_tables,
+        history=history,
+        limits=active_limits,
+        budget=budget,
+        memory=memory,
+        active_artifacts=active_artifacts,
+        allow_external=allow_external,
+        usage_sink=usage_sink,
+        limit_tracker=limit_tracker,
+        max_output_tokens=max_output_tokens,
+    )
+    max_repairs = 0 if mode_name == "fast" else 1
 
     if (
         result.used_fallback
@@ -449,6 +439,7 @@ def run_live_research_turn(
         reply_text=reply_text,
         active_artifacts=active_artifacts,
         change_note=message[:120] or "Follow-up update",
+        evidence_store=store,
     )
     charts_out = list(result.ctx.get("charts") or [])
     for art in artifacts:
@@ -547,11 +538,12 @@ def stream_live_research(
         else None
     )
     if provider is None:
+        fallback_limits = research_mode_limits("deterministic", base=active_limits)
         yield from stream_agent_live(
             table,
             message,
             history=history,
-            limits=active_limits,
+            limits=fallback_limits,
             use_llm=use_llm,
             llm_provider_factory=llm_provider_factory,
             extra_tables=extra_tables,
@@ -563,7 +555,7 @@ def stream_live_research(
     yield _sse(
         "plan",
         {
-            "mode": "fast_deterministic" if mode_name == "fast" else "llm_research",
+            "mode": "llm_research_fast" if mode_name == "fast" else "llm_research",
             "research_mode": mode_name,
             "timeout_s": active_limits.timeout_s,
             "iterations": 0,
@@ -603,36 +595,41 @@ def stream_live_research(
 
     def _run_worker() -> None:
         try:
-            if mode_name == "fast":
-                res = run_deterministic_fast_tools(
-                    table,
-                    message,
-                    warehouse_tables=extra_tables,
-                    history=history,
-                    budget=budget,
-                    memory=memory,
-                    on_tool_event=_on_tool,
-                )
-            else:
-                res = run_research_loop(
-                    table,
-                    message,
-                    provider=provider,
-                    warehouse_tables=extra_tables,
-                    history=history,
-                    limits=active_limits,
-                    budget=budget,
-                    memory=memory,
-                    on_tool_event=_on_tool,
-                    on_timeline_step=_on_timeline_step,
-                    active_artifacts=active_artifacts,
-                    allow_external=allow_external,
-                    usage_sink=usage_sink,
-                    limit_tracker=limit_tracker,
-                    max_output_tokens=max_output_tokens,
-                )
+            res = run_research_loop(
+                table,
+                message,
+                provider=provider,
+                warehouse_tables=extra_tables,
+                history=history,
+                limits=active_limits,
+                budget=budget,
+                memory=memory,
+                on_tool_event=_on_tool,
+                on_timeline_step=_on_timeline_step,
+                active_artifacts=active_artifacts,
+                allow_external=allow_external,
+                usage_sink=usage_sink,
+                limit_tracker=limit_tracker,
+                max_output_tokens=max_output_tokens,
+            )
             holder["result"] = res
         except Exception as exc:
+            events_q.put(
+                (
+                    "timeline_step",
+                    {
+                        "step_id": "step_error",
+                        "index": 999,
+                        "action": "error",
+                        "tool": None,
+                        "status": "error",
+                        "duration_ms": int(round(budget.elapsed() * 1000)),
+                        "summary": str(exc),
+                        "warnings": [str(exc)],
+                        "verified": False,
+                    },
+                )
+            )
             events_q.put(("error", {"message": str(exc)}))
         finally:
             events_q.put(("__loop_done__", None))
@@ -693,6 +690,7 @@ def stream_live_research(
             return
 
         yield _sse("phase", {"phase": "validating", "label": "Validating results"})
+        val_started = time.perf_counter()
         payload = _build_research_payload(table, result)
         store = EvidenceStore()
         populate_evidence_from_payload(store, payload, result.executed_tools)
@@ -707,8 +705,24 @@ def stream_live_research(
             )
             for check in checks:
                 yield _sse("validation", check.to_dict())
+        val_step = {
+            "step_id": f"step_validating_{len(result.timeline_steps) + 1}",
+            "index": len(result.timeline_steps) + 1,
+            "action": "validating",
+            "tool": None,
+            "status": "ok" if validation_ok else "warn",
+            "duration_ms": int(round((time.perf_counter() - val_started) * 1000)),
+            "summary": (
+                f"Validated {len(checks)} check(s) across "
+                f"{len(result.executed_tools)} tool(s)."
+            ),
+            "verified": validation_ok,
+        }
+        result.timeline_steps.append(val_step)
+        yield _sse("timeline_step", val_step)
 
         yield _sse("phase", {"phase": "generating", "label": "Generating answer"})
+        gen_started = time.perf_counter()
         synth_q: queue.Queue[tuple[str, Any]] = queue.Queue()
         synth_holder: dict[str, Any] = {}
         max_repairs = 0 if mode_name == "fast" else 1
@@ -759,6 +773,18 @@ def stream_live_research(
 
         synthesis = synth_holder.get("result")
         if synthesis is None or budget.is_cancelled():
+            cancel_step = {
+                "step_id": f"step_cancelled_{len(result.timeline_steps) + 1}",
+                "index": len(result.timeline_steps) + 1,
+                "action": "cancelled",
+                "tool": None,
+                "status": "warn",
+                "duration_ms": int(round((time.perf_counter() - gen_started) * 1000)),
+                "summary": "Generation cancelled by user.",
+                "verified": False,
+            }
+            result.timeline_steps.append(cancel_step)
+            yield _sse("timeline_step", cancel_step)
             yield _sse(
                 "done",
                 {
@@ -769,9 +795,23 @@ def stream_live_research(
                     "verified": False,
                     "validation_ok": False,
                     "elapsed_s": round(budget.elapsed(), 3),
+                    "timeline": result.timeline_steps,
                 },
             )
             return
+
+        gen_step = {
+            "step_id": f"step_generating_{len(result.timeline_steps) + 1}",
+            "index": len(result.timeline_steps) + 1,
+            "action": "generating",
+            "tool": None,
+            "status": "ok" if synthesis.verified else "warn",
+            "duration_ms": int(round((time.perf_counter() - gen_started) * 1000)),
+            "summary": f"Synthesis finished ({synthesis.mode}).",
+            "verified": bool(synthesis.verified),
+        }
+        result.timeline_steps.append(gen_step)
+        yield _sse("timeline_step", gen_step)
 
         for check in synthesis.checks:
             yield _sse("validation", check.to_dict())
@@ -819,6 +859,7 @@ def stream_live_research(
             reply_text=final_text,
             active_artifacts=active_artifacts,
             change_note=message[:120] or "Follow-up update",
+            evidence_store=store,
         )
         for art in artifacts:
             yield _sse("artifact", art)

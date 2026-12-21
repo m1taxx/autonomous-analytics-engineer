@@ -108,12 +108,12 @@ def research_mode_limits(
     else:
         configured_fast = resolve_fast_budget_s(None)
         timeout_s = min(base.timeout_s, configured_fast) if base else configured_fast
-    # Fast Mode makes at most 1 LLM call, so allow synthesis to use the full
-    # remaining global budget instead of aborting early on a smaller cap.
-    llm_timeout_s = timeout_s
+    # Fast Mode uses LLM-driven planning with tight latency-oriented limits
+    # (up to 2 planning iterations / 2 tool calls, 0 retries, no repair pass).
+    llm_timeout_s = min(timeout_s, 45.0)
     return AgentLimits(
-        max_iterations=1,
-        max_tool_calls=4,
+        max_iterations=2,
+        max_tool_calls=2,
         max_plan_retries=0,
         timeout_s=timeout_s,
         max_history=6,

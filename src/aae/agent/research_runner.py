@@ -196,6 +196,8 @@ def _emit_timeline_step(
     action: str,
     status: str,
     duration_ms: int,
+    plan_duration_ms: int | None = None,
+    exec_duration_ms: int | None = None,
     summary: str = "",
     tool: str | None = None,
     params: dict[str, Any] | None = None,
@@ -203,6 +205,7 @@ def _emit_timeline_step(
     sql: str | None = None,
     warnings: list[str] | None = None,
     result_preview: Any = None,
+    append: bool = True,
 ) -> dict[str, Any]:
     meta = decision or {}
     entry: dict[str, Any] = {
@@ -213,6 +216,12 @@ def _emit_timeline_step(
         "params": params if isinstance(params, dict) else None,
         "status": status,
         "duration_ms": max(0, int(duration_ms)),
+        "plan_duration_ms": (
+            max(0, int(plan_duration_ms)) if plan_duration_ms is not None else None
+        ),
+        "exec_duration_ms": (
+            max(0, int(exec_duration_ms)) if exec_duration_ms is not None else None
+        ),
         "summary": summary,
         "goal": str(meta.get("goal", "") or "")[:300],
         "hypothesis": str(meta.get("hypothesis", "") or "")[:300],
@@ -224,10 +233,45 @@ def _emit_timeline_step(
         "result_preview": result_preview,
         "verified": False,
     }
-    timeline_steps.append(entry)
+    if append:
+        timeline_steps.append(entry)
     if on_timeline_step is not None:
         on_timeline_step(entry)
     return entry
+
+
+def _snapshot_rows_for_step(
+    tool: str, ctx: dict[str, Any], step_id: str, params: dict[str, Any]
+) -> None:
+    """Persist an immutable row snapshot bound to a unique tool step_id."""
+    from aae.agent.artifacts import resolve_verified_rows
+
+    rows, _err = resolve_verified_rows(tool, ctx)
+    if not rows:
+        return
+    ws = ctx.get("workspace_results") or {}
+    sql_text = None
+    if tool == "text_to_sql" and isinstance(ws, dict):
+        sql_entry = ws.get("text_to_sql")
+        if isinstance(sql_entry, dict):
+            sql_entry["step_id"] = step_id
+            sql_text = str(sql_entry.get("sql") or "") or None
+    filters = {
+        k: v
+        for k, v in params.items()
+        if k in {"filter", "filters", "where", "cohort", "group", "segment"}
+    }
+    snaps = ctx.setdefault("result_snapshots", {})
+    snaps[step_id] = {
+        "step_id": step_id,
+        "tool": tool,
+        "dataset": str(ctx.get("source_name") or ""),
+        "params": dict(params),
+        "filters": filters or None,
+        "sql": sql_text,
+        "columns": list(rows[0].keys()),
+        "rows": [dict(r) for r in rows[:200]],
+    }
 
 
 def run_research_loop(
@@ -361,6 +405,7 @@ def run_research_loop(
             limit_tracker=limit_tracker,
             max_output_tokens=max_output_tokens,
         )
+        plan_duration_ms = int(round((time.perf_counter() - iter_started) * 1000))
         if active_budget.is_cancelled():
             return ResearchLoopResult(
                 plan_mode="cancelled",
@@ -534,6 +579,24 @@ def run_research_loop(
 
         sql_text_for_step: str | None = None
         step_warnings: list[str] = []
+        step_id = f"step_{iterations}_{len(timeline_steps) + 1}_{planned.tool}"
+        exec_started = time.perf_counter()
+        if on_timeline_step is not None:
+            _emit_timeline_step(
+                timeline_steps,
+                on_timeline_step,
+                step_id=step_id,
+                action="call_tool",
+                tool=planned.tool,
+                params=planned.params,
+                status="running",
+                duration_ms=0,
+                plan_duration_ms=plan_duration_ms,
+                exec_duration_ms=0,
+                summary=f"Running {planned.tool}...",
+                decision=decision,
+                append=False,
+            )
         if planned.tool == "text_to_sql":
             seen_signatures.add(sig)
             tool_calls_used += 1
@@ -558,6 +621,7 @@ def run_research_loop(
             )
             ws = ctx.setdefault("workspace_results", {})
             sql_dict = sql_res.to_dict()
+            sql_dict["step_id"] = step_id
             ws["text_to_sql"] = sql_dict
             ws.setdefault("sql_history", []).append(sql_dict)
             sql_text_for_step = sql_res.sql or None
@@ -645,8 +709,9 @@ def run_research_loop(
         tool_records.append(rec)
         if status == "ok":
             executed_tools.append(planned.tool)
+            _snapshot_rows_for_step(planned.tool, ctx, step_id, planned.params)
 
-        step_id = f"step_{iterations}_{len(timeline_steps) + 1}_{planned.tool}"
+        exec_duration_ms = int(round((time.perf_counter() - exec_started) * 1000))
         dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
         obs: dict[str, Any] = {
             "step": len(observations) + 1,
@@ -656,6 +721,8 @@ def run_research_loop(
             "status": status,
             "summary": summary,
             "duration_ms": dur_ms,
+            "plan_duration_ms": plan_duration_ms,
+            "exec_duration_ms": exec_duration_ms,
             "verified": False,
         }
         structured = extract_structured_observation(planned.tool, ctx)
@@ -675,6 +742,8 @@ def run_research_loop(
             params=planned.params,
             status=status,
             duration_ms=dur_ms,
+            plan_duration_ms=plan_duration_ms,
+            exec_duration_ms=exec_duration_ms,
             summary=summary,
             decision=decision,
             sql=sql_text_for_step,

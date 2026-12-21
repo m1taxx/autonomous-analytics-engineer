@@ -105,11 +105,13 @@ class ChartSpec:
     rationale: str = ""
     interactive: bool = True
     target_artifact_id: str | None = None
+    source_step_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "chart_type": self.chart_type,
             "data_ref": self.data_ref,
+            "source_step_id": self.source_step_id,
             "title": self.title,
             "subtitle": self.subtitle,
             "x_field": self.x_field,
@@ -194,6 +196,8 @@ class ChartSpec:
 
         target_id = raw.get("target_artifact_id")
         target_str = str(target_id).strip()[:80] if target_id else None
+        raw_step_id = raw.get("source_step_id") or raw.get("step_id")
+        step_id_str = str(raw_step_id).strip()[:120] if raw_step_id else None
 
         return (
             cls(
@@ -216,6 +220,7 @@ class ChartSpec:
                 rationale=_clean_text(raw.get("rationale"), 240),
                 interactive=bool(raw.get("interactive", True)),
                 target_artifact_id=target_str,
+                source_step_id=step_id_str,
             ),
             None,
         )
@@ -234,11 +239,111 @@ def _rows_from_matrix(
     return out
 
 
+_CHART_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])(-?\d+(?:[.,]\d+)?)\s*(%?)")
+
+
+def _extract_allowed_numbers(
+    rows: list[dict[str, Any]] | None,
+    evidence_store: Any = None,
+) -> set[float]:
+    allowed: set[float] = set()
+    for row in rows or []:
+        for val in row.values():
+            if _is_finite_num(val):
+                f = float(val)
+                allowed.add(f)
+                if 0.0 <= f <= 1.0:
+                    allowed.add(f * 100.0)
+    if evidence_store is not None and hasattr(evidence_store, "all"):
+        try:
+            for item in evidence_store.all():
+                val = getattr(item, "value", None)
+                if _is_finite_num(val):
+                    f = float(val)
+                    allowed.add(f)
+                    if 0.0 <= f <= 1.0:
+                        allowed.add(f * 100.0)
+        except Exception:
+            pass
+    return allowed
+
+
+def _number_matches_allowed(num: float, allowed: set[float]) -> bool:
+    for ref in allowed:
+        tol = max(0.05, abs(ref) * 0.015)
+        if abs(num - ref) <= tol:
+            return True
+    return False
+
+
+def validate_chart_text_claims(
+    spec: ChartSpec,
+    rows: list[dict[str, Any]],
+    evidence_store: Any = None,
+) -> tuple[bool, list[str]]:
+    """Independently verify numeric claims in chart titles, annotations & highlights."""
+    texts: list[tuple[str, str]] = [
+        ("title", spec.title),
+        ("subtitle", spec.subtitle),
+    ]
+    for idx, ann in enumerate(spec.annotations, start=1):
+        texts.append((f"annotation_{idx}", str(ann.get("text", ""))))
+    for idx, hl in enumerate(spec.statistical_highlights, start=1):
+        texts.append((f"highlight_{idx}", hl))
+
+    allowed = _extract_allowed_numbers(rows, evidence_store)
+    issues: list[str] = []
+    for field_name, text in texts:
+        if not text:
+            continue
+        for match in _CHART_NUM_RE.finditer(text):
+            raw_num = match.group(1).replace(",", ".")
+            try:
+                num = float(raw_num)
+            except ValueError:
+                continue
+            # Skip tiny integers like "Top 3" or "Step 1" when standalone non-percent
+            if (
+                not match.group(2)
+                and num.is_integer()
+                and 0 <= num <= 10
+                and "." not in raw_num
+            ):
+                continue
+            if not _number_matches_allowed(num, allowed):
+                issues.append(
+                    f"Unverified numeric claim '{match.group(0)}' in {field_name}."
+                )
+    return len(issues) == 0, issues
+
+
 def resolve_verified_rows(
     data_ref: str,
     ctx: dict[str, Any],
+    source_step_id: str | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """Resolve strictly verified computed rows from a turn's execution context."""
+    """Resolve strictly verified rows from an immutable step snapshot or context."""
+    current_ds = str(ctx.get("source_name") or "")
+    snapshots = ctx.get("result_snapshots")
+    if source_step_id and isinstance(snapshots, dict):
+        snap = snapshots.get(source_step_id)
+        if not isinstance(snap, dict):
+            return (
+                None,
+                f"Snapshot '{source_step_id}' not found in this execution.",
+            )
+        snap_ds = str(snap.get("dataset") or "")
+        if current_ds and snap_ds and snap_ds != current_ds:
+            return (
+                None,
+                f"Snapshot '{source_step_id}' belongs to dataset '{snap_ds}', "
+                f"not '{current_ds}'.",
+            )
+        snap_rows = snap.get("rows")
+        if isinstance(snap_rows, list) and snap_rows:
+            return [dict(r) for r in snap_rows[:200] if isinstance(r, dict)], None
+        return None, f"Snapshot '{source_step_id}' contains no verified rows."
+
     ref = data_ref.strip().lower()
     ws = ctx.get("workspace_results") or {}
     if isinstance(ws, dict):
@@ -313,7 +418,9 @@ def validate_and_build_plotly_figure(
     ctx: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Validate ChartSpec fields against verified rows and build a Plotly figure."""
-    rows, err = resolve_verified_rows(spec.data_ref, ctx)
+    rows, err = resolve_verified_rows(
+        spec.data_ref, ctx, source_step_id=spec.source_step_id
+    )
     if err is not None or not rows:
         return None, err or "No verified rows available."
 
@@ -524,6 +631,12 @@ class ArtifactVersion:
     markdown: str | None = None
     rationale: str = ""
     statistical_highlights: list[str] = field(default_factory=list)
+    source_step_id: str | None = None
+    dataset: str | None = None
+    params: dict[str, Any] | None = None
+    filters: dict[str, Any] | None = None
+    verified: bool = False
+    validation_issues: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -531,6 +644,7 @@ class ArtifactVersion:
             "created_at": self.created_at,
             "change_note": self.change_note,
             "rationale": self.rationale,
+            "verified": self.verified,
         }
         if self.figure is not None:
             out["figure"] = self.figure
@@ -544,6 +658,16 @@ class ArtifactVersion:
             out["markdown"] = self.markdown
         if self.statistical_highlights:
             out["statistical_highlights"] = list(self.statistical_highlights)
+        if self.source_step_id:
+            out["source_step_id"] = self.source_step_id
+        if self.dataset:
+            out["dataset"] = self.dataset
+        if self.params:
+            out["params"] = self.params
+        if self.filters:
+            out["filters"] = self.filters
+        if self.validation_issues:
+            out["validation_issues"] = list(self.validation_issues)
         return out
 
 
@@ -556,36 +680,59 @@ class ArtifactRecord:
     title: str
     current_version: int
     versions: list[ArtifactVersion] = field(default_factory=list)
+    dataset: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "kind": self.kind,
             "title": self.title,
             "current_version": self.current_version,
             "versions": [v.to_dict() for v in self.versions],
         }
+        if self.dataset:
+            out["dataset"] = self.dataset
+        return out
 
 
 def summarize_active_artifacts(
     active_artifacts: list[dict[str, Any]] | None,
+    current_dataset: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Build compact, safe artifact metadata for follow-up LLM context."""
+    """Build compact, safe artifact metadata for follow-up LLM context.
+
+    Never includes Plotly figures, raw rows/table_data, or full version history.
+    Filters out artifacts belonging to a different dataset when specified.
+    """
     if not active_artifacts:
         return []
     summary: list[dict[str, Any]] = []
     for item in active_artifacts[:12]:
         if not isinstance(item, dict) or not item.get("id"):
             continue
+        item_ds = item.get("dataset")
+        if current_dataset and item_ds and str(item_ds) != str(current_dataset):
+            continue
         versions = item.get("versions") or []
         latest = versions[-1] if isinstance(versions, list) and versions else {}
+        if (
+            current_dataset
+            and isinstance(latest, dict)
+            and latest.get("dataset")
+            and str(latest.get("dataset")) != str(current_dataset)
+        ):
+            continue
         entry: dict[str, Any] = {
             "id": str(item["id"]),
             "kind": str(item.get("kind", "")),
             "title": _clean_text(item.get("title"), 100),
             "current_version": int(item.get("current_version", 1) or 1),
         }
+        if item_ds:
+            entry["dataset"] = _clean_text(item_ds, 100)
         if isinstance(latest, dict):
+            if latest.get("source_step_id"):
+                entry["source_step_id"] = str(latest["source_step_id"])[:120]
             if isinstance(latest.get("spec"), dict):
                 entry["chart_type"] = latest["spec"].get("chart_type")
                 entry["data_ref"] = latest["spec"].get("data_ref")
@@ -604,22 +751,81 @@ def build_artifacts_from_turn(
     reply_text: str,
     active_artifacts: list[dict[str, Any]] | None = None,
     change_note: str = "Initial analysis",
+    evidence_store: Any = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Validate specs and assemble versioned chart, SQL, table, and report artifacts."""
     now = time.time()
-    existing_by_id: dict[str, dict[str, Any]] = {
-        str(a["id"]): a
-        for a in (active_artifacts or [])
-        if isinstance(a, dict) and a.get("id")
-    }
+    current_dataset = str(ctx.get("source_name") or "") or None
+    snapshots = (
+        ctx.get("result_snapshots")
+        if isinstance(ctx.get("result_snapshots"), dict)
+        else {}
+    )
+    existing_by_id: dict[str, dict[str, Any]] = {}
+    for a in active_artifacts or []:
+        if not isinstance(a, dict) or not a.get("id"):
+            continue
+        art_ds = a.get("dataset")
+        if current_dataset and art_ds and str(art_ds) != current_dataset:
+            continue
+        existing_by_id[str(a["id"])] = a
+
     artifacts: list[dict[str, Any]] = []
     warnings: list[str] = []
 
     for idx, spec in enumerate(chart_specs, start=1):
+        effective_step_id = spec.source_step_id
+        if not effective_step_id:
+            ws = ctx.get("workspace_results")
+            ref_key = spec.data_ref.strip().lower()
+            if ref_key == "sql":
+                ref_key = "text_to_sql"
+            if isinstance(ws, dict) and isinstance(ws.get(ref_key), dict):
+                cand = ws[ref_key].get("step_id")
+                if cand and str(cand) in snapshots:
+                    effective_step_id = str(cand)
+            if not effective_step_id:
+                for sid, sdata in reversed(list(snapshots.items())):
+                    if not isinstance(sdata, dict):
+                        continue
+                    if str(sdata.get("tool") or "").lower() != ref_key:
+                        continue
+                    sds = str(sdata.get("dataset") or "")
+                    if current_dataset and sds and sds != current_dataset:
+                        continue
+                    effective_step_id = str(sid)
+                    break
+
+        rows, row_err = resolve_verified_rows(
+            spec.data_ref, ctx, source_step_id=effective_step_id
+        )
+        if row_err is not None or not rows:
+            warnings.append(f"Chart '{spec.title}' skipped: {row_err}")
+            continue
         fig, err = validate_and_build_plotly_figure(spec, ctx)
         if err is not None or fig is None:
             warnings.append(f"Chart '{spec.title}' skipped: {err}")
             continue
+        claims_ok, claim_issues = validate_chart_text_claims(
+            spec, rows, evidence_store=evidence_store
+        )
+        if claim_issues:
+            warnings.extend(claim_issues)
+
+        snap = snapshots.get(effective_step_id) if effective_step_id else None
+        snap_params = (
+            dict(snap.get("params"))
+            if isinstance(snap, dict) and isinstance(snap.get("params"), dict)
+            else None
+        )
+        snap_filters = (
+            dict(snap.get("filters"))
+            if isinstance(snap, dict) and isinstance(snap.get("filters"), dict)
+            else None
+        )
+        spec_dict = spec.to_dict()
+        if effective_step_id and not spec_dict.get("source_step_id"):
+            spec_dict["source_step_id"] = effective_step_id
         target_id = spec.target_artifact_id
         if target_id and target_id in existing_by_id:
             prev = existing_by_id[target_id]
@@ -630,15 +836,22 @@ def build_artifacts_from_turn(
                 created_at=now,
                 change_note=change_note,
                 figure=fig,
-                spec=spec.to_dict(),
+                spec=spec_dict,
                 rationale=spec.rationale,
                 statistical_highlights=list(spec.statistical_highlights),
+                source_step_id=effective_step_id,
+                dataset=current_dataset,
+                params=snap_params,
+                filters=snap_filters,
+                verified=claims_ok,
+                validation_issues=claim_issues,
             )
             artifacts.append(
                 {
                     "id": target_id,
                     "kind": "chart",
                     "title": spec.title,
+                    "dataset": current_dataset,
                     "current_version": next_ver,
                     "versions": [*prev_versions, new_ver.to_dict()],
                 }
@@ -649,6 +862,7 @@ def build_artifacts_from_turn(
                 id=art_id,
                 kind="chart",
                 title=spec.title,
+                dataset=current_dataset,
                 current_version=1,
                 versions=[
                     ArtifactVersion(
@@ -656,9 +870,15 @@ def build_artifacts_from_turn(
                         created_at=now,
                         change_note=change_note,
                         figure=fig,
-                        spec=spec.to_dict(),
+                        spec=spec_dict,
                         rationale=spec.rationale,
                         statistical_highlights=list(spec.statistical_highlights),
+                        source_step_id=effective_step_id,
+                        dataset=current_dataset,
+                        params=snap_params,
+                        filters=snap_filters,
+                        verified=claims_ok,
+                        validation_issues=claim_issues,
                     )
                 ],
             )
@@ -670,11 +890,13 @@ def build_artifacts_from_turn(
         if isinstance(sql_entry, dict) and sql_entry.get("sql"):
             sql_text = str(sql_entry["sql"])
             qres = sql_entry.get("result") if "result" in sql_entry else sql_entry
+            sql_step_id = sql_entry.get("step_id")
             artifacts.append(
                 ArtifactRecord(
                     id=f"sql_{int(now * 1000)}",
                     kind="sql",
                     title="Verified SQL Query",
+                    dataset=current_dataset,
                     current_version=1,
                     versions=[
                         ArtifactVersion(
@@ -682,6 +904,11 @@ def build_artifacts_from_turn(
                             created_at=now,
                             change_note="Executed SQL query",
                             sql=sql_text,
+                            source_step_id=(
+                                str(sql_step_id) if sql_step_id else None
+                            ),
+                            dataset=current_dataset,
+                            verified=bool(sql_entry.get("ok", True)),
                             rationale=(
                                 f"Engine: {sql_entry.get('engine', 'sql')} · "
                                 f"rows: {qres.get('row_count', 0)}"
@@ -698,6 +925,7 @@ def build_artifacts_from_turn(
                         id=f"table_{int(now * 1000)}",
                         kind="table",
                         title="Verified Query Results",
+                        dataset=current_dataset,
                         current_version=1,
                         versions=[
                             ArtifactVersion(
@@ -723,6 +951,7 @@ def build_artifacts_from_turn(
                 id=f"report_{int(now * 1000)}",
                 kind="report",
                 title="Analytical Summary",
+                dataset=current_dataset,
                 current_version=1,
                 versions=[
                     ArtifactVersion(
@@ -730,6 +959,7 @@ def build_artifacts_from_turn(
                         created_at=now,
                         change_note="Turn summary",
                         markdown=reply_text.strip(),
+                        dataset=current_dataset,
                     )
                 ],
             ).to_dict()

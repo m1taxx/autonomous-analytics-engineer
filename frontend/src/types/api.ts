@@ -377,6 +377,10 @@ export interface ArtifactVersion {
   markdown?: string | null;
   rationale?: string;
   statistical_highlights?: string[];
+  source_step_id?: string | null;
+  dataset?: string | null;
+  verified?: boolean;
+  validation_issues?: string[];
 }
 
 export type ArtifactKind = "chart" | "table" | "sql" | "report";
@@ -385,6 +389,7 @@ export interface ArtifactRecord {
   id: string;
   kind: ArtifactKind;
   title: string;
+  dataset?: string | null;
   current_version: number;
   versions: ArtifactVersion[];
 }
@@ -395,8 +400,10 @@ export interface ResearchTimelineStep {
   action: string;
   tool?: string | null;
   params?: Record<string, unknown> | null;
-  status: "ok" | "warn" | "error" | string;
+  status: "running" | "ok" | "warn" | "error" | string;
   duration_ms: number;
+  plan_duration_ms?: number | null;
+  exec_duration_ms?: number | null;
   summary: string;
   goal?: string;
   hypothesis?: string;

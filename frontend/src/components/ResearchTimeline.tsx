@@ -9,6 +9,7 @@ interface ResearchTimelineProps {
 function statusTone(status: string): string {
   if (status === "error") return "text-rose-600 dark:text-rose-300 bg-rose-500/10 border-rose-500/25";
   if (status === "warn") return "text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25";
+  if (status === "running") return "text-sky-700 dark:text-sky-300 bg-sky-500/10 border-sky-500/25 animate-pulse";
   return "text-[var(--aae-accent-strong)] bg-[var(--aae-accent-soft)] border-[var(--aae-border)]";
 }
 
@@ -122,6 +123,17 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
                       <p>
                         <span className="font-semibold text-[var(--aae-text-muted)]">Plan revision: </span>
                         {step.plan_revision}
+                      </p>
+                    )}
+                    {(step.plan_duration_ms != null || step.exec_duration_ms != null) && (
+                      <p className="text-[11px] tabular-nums text-[var(--aae-text-muted)]">
+                        {step.plan_duration_ms != null && (
+                          <span>Plan: {formatDuration(step.plan_duration_ms)}</span>
+                        )}
+                        {step.plan_duration_ms != null && step.exec_duration_ms != null && " · "}
+                        {step.exec_duration_ms != null && (
+                          <span>Exec: {formatDuration(step.exec_duration_ms)}</span>
+                        )}
                       </p>
                     )}
                     {step.sql && (

@@ -806,7 +806,10 @@ def synthesize_research_answer(
         "evidence": compact_evidence,
     }
     if active_artifacts:
-        llm_payload["active_artifacts"] = summarize_active_artifacts(active_artifacts)
+        cur_ds = str((payload or {}).get("source_name") or "") or None
+        llm_payload["active_artifacts"] = summarize_active_artifacts(
+            active_artifacts, current_dataset=cur_ds
+        )
     step_timeout = (
         max(0.5, budget.step_timeout(timeout_s)) if budget is not None else timeout_s
     )

@@ -190,7 +190,14 @@ def decide_next_research_step(
         "available_tools": _compact_tool_catalog(),
     }
     if active_artifacts:
-        payload["active_artifacts"] = active_artifacts[:12]
+        from aae.agent.artifacts import summarize_active_artifacts
+
+        cur_ds = str(schema.get("source_name") or "") or None
+        compact_arts = summarize_active_artifacts(
+            active_artifacts, current_dataset=cur_ds
+        )
+        if compact_arts:
+            payload["active_artifacts"] = compact_arts
     # Avoid duplicating the primary table schema when tables_schema is present.
     if tables_schema:
         payload["available_tables"] = tables_schema

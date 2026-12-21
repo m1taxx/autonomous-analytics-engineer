@@ -233,14 +233,17 @@ export function AnalyticsWorkspaceView({
     [datasets, activeDatasetId],
   );
   const sessionArtifacts = useMemo(() => {
+    const activeDsName = activeDataset?.name ?? null;
     const byId = new Map<string, ArtifactRecord>();
     for (const msg of activeSession?.messages ?? []) {
       for (const art of msg.artifacts ?? msg.meta?.artifacts ?? []) {
+        const artDs = (art as ArtifactRecord & { dataset?: string | null }).dataset;
+        if (activeDsName && artDs && artDs !== activeDsName) continue;
         byId.set(art.id, art);
       }
     }
     return Array.from(byId.values());
-  }, [activeSession?.messages]);
+  }, [activeSession?.messages, activeDataset?.name]);
 
   useEffect(() => {
     const list = messageListRef.current;
@@ -399,10 +402,15 @@ export function AnalyticsWorkspaceView({
               return { ...m, tools: next };
             }),
           onTimelineStep: (step: ResearchTimelineStep) =>
-            patchAssistant((m) => ({
-              ...m,
-              timeline: [...(m.timeline ?? []), step],
-            })),
+            patchAssistant((m) => {
+              const existing = m.timeline ?? [];
+              const idx = existing.findIndex((s) => s.step_id === step.step_id);
+              const next =
+                idx >= 0
+                  ? existing.map((s, i) => (i === idx ? { ...s, ...step } : s))
+                  : [...existing, step];
+              return { ...m, timeline: next };
+            }),
           onArtifact: (artifact: ArtifactRecord) => {
             setArtifactsOpen(true);
             patchAssistant((m) => {
