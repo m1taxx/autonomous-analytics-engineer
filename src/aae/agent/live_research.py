@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 from aae.agent.artifacts import ChartSpec, build_artifacts_from_turn
+from aae.agent.dashboard import requested_dashboard
 from aae.agent.evidence import (
     EvidenceStore,
     merge_research_evidence,
@@ -160,10 +161,14 @@ def _record_missing_chart(
     result: ResearchLoopResult, artifacts: list[dict[str, Any]], question: str
 ) -> str:
     """Check the requested artifact after server-side chart validation."""
-    if not requested_chart(question) or result.clarifying_question:
+    dashboard_requested = requested_dashboard(question)
+    if not (requested_chart(question) or dashboard_requested) or (
+        result.clarifying_question
+    ):
         return ""
+    accepted_kinds = {"dashboard"} if dashboard_requested else {"chart", "dashboard"}
     if any(
-        art.get("kind") == "chart"
+        art.get("kind") in accepted_kinds
         and art.get("versions")
         and art["versions"][-1].get("verified") is True
         for art in artifacts
@@ -171,8 +176,12 @@ def _record_missing_chart(
         return ""
     assessment = dict(result.completion_assessment or {})
     remaining = list(assessment.get("remaining_parts") or [])
-    if "Requested verified visualization" not in remaining:
-        remaining.append("Requested verified visualization")
+    missing = (
+        "Requested verified dashboard" if dashboard_requested
+        else "Requested verified visualization"
+    )
+    if missing not in remaining:
+        remaining.append(missing)
     assessment.update(
         remaining_parts=remaining, evidence_sufficient=False, needs_more_checks=True
     )
@@ -181,6 +190,10 @@ def _record_missing_chart(
         result.research_state["completion_assessment"] = assessment
     if result.plan_mode == "llm_research":
         result.plan_mode = "research_incomplete"
+    if dashboard_requested:
+        if _CYRILLIC_RE.search(question):
+            return "\n\nЗапрошенный проверенный дашборд не был построен."
+        return "\n\nThe requested verified dashboard was not produced."
     if _CYRILLIC_RE.search(question):
         return "\n\nЗапрошенный проверенный график не был построен."
     return "\n\nThe requested verified chart was not produced."
@@ -557,7 +570,10 @@ def run_live_research_turn(
     if missing_chart:
         is_verified = False
         reply_text += missing_chart
-        fallback_reason = fallback_reason or "requested_chart_not_verified"
+        fallback_reason = fallback_reason or (
+            "requested_dashboard_not_verified" if requested_dashboard(message)
+            else "requested_chart_not_verified"
+        )
     charts_out = list(result.ctx.get("charts") or [])
     for art in artifacts:
         if art.get("kind") == "chart" and art.get("versions"):
@@ -1023,7 +1039,10 @@ def stream_live_research(
         if missing_chart:
             is_verified = False
             final_text += missing_chart
-            fallback_reason = fallback_reason or "requested_chart_not_verified"
+            fallback_reason = fallback_reason or (
+                "requested_dashboard_not_verified" if requested_dashboard(message)
+                else "requested_chart_not_verified"
+            )
         if synthesis.streamed_preliminary:
             if (
                 synthesis.used_repair

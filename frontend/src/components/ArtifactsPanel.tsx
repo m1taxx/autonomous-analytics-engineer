@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { DashboardView } from "./DashboardView";
 import { PlotlyChart } from "./PlotlyChart";
 import type { ArtifactRecord, ArtifactVersion } from "../types/api";
 
@@ -21,6 +22,14 @@ function downloadFile(filename: string, content: string, mime: string): void {
 
 function exportVersion(artifact: ArtifactRecord, version: ArtifactVersion): void {
   const slug = artifact.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || artifact.id;
+  if (version.dashboard) {
+    downloadFile(
+      `${slug}_v${version.version}.json`,
+      JSON.stringify(version.dashboard, null, 2),
+      "application/json;charset=utf-8",
+    );
+    return;
+  }
   if (version.sql) {
     downloadFile(`${slug}_v${version.version}.sql`, version.sql, "text/plain;charset=utf-8");
     return;
@@ -106,7 +115,7 @@ export function ArtifactsPanel({
           <h2 className="truncate text-sm font-semibold text-[var(--aae-text)]">Artifacts</h2>
           <p className="text-[11px] text-[var(--aae-text-muted)]">
             {artifacts.length === 0
-              ? "Verified charts, SQL, tables, and reports appear here"
+              ? "Verified dashboards, charts, SQL, and reports appear here"
               : `${artifacts.length} ${artifacts.length === 1 ? "item" : "items"}`}
           </p>
         </div>
@@ -212,6 +221,16 @@ export function ArtifactsPanel({
                 </button>
               </div>
             </div>
+
+            {activeVersion.dashboard && (
+              <DashboardView
+                key={`${activeArtifact.id}:${activeVersion.version}`}
+                dashboard={activeVersion.dashboard}
+                dark={dark}
+                expanded={fullscreen}
+                verified={activeVersion.verified === true && !activeVersion.client_supplied}
+              />
+            )}
 
             {activeVersion.figure && (
               <PlotlyChart

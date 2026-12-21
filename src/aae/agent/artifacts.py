@@ -1135,7 +1135,7 @@ class ArtifactRecord:
     """Versioned interactive artifact displayed in the Workspace panel."""
 
     id: str
-    kind: str  # "chart" | "table" | "sql" | "report"
+    kind: str  # "chart" | "table" | "sql" | "report" | "dashboard"
     title: str
     current_version: int
     versions: list[ArtifactVersion] = field(default_factory=list)
@@ -1213,6 +1213,18 @@ def summarize_active_artifacts(
                 entry["data_ref"] = latest["spec"].get("data_ref")
                 entry["x_field"] = latest["spec"].get("x_field")
                 entry["y_fields"] = latest["spec"].get("y_fields")
+            dashboard = latest.get("dashboard")
+            if item.get("kind") == "dashboard" and isinstance(dashboard, dict):
+                tiles = dashboard.get("tiles")
+                if isinstance(tiles, list):
+                    entry["dashboard_tiles"] = [
+                        {
+                            "kind": tile.get("kind"),
+                            "span": tile.get("span"),
+                            "data_ref": tile.get("data_ref"),
+                        }
+                        for tile in tiles[:6] if isinstance(tile, dict)
+                    ]
             if latest.get("sql"):
                 entry["sql"] = str(latest["sql"])[:400]
         summary.append(entry)
@@ -1596,5 +1608,18 @@ def build_artifacts_from_turn(
                 ],
             ).to_dict()
         )
+
+    # Dashboard data is rebuilt from the current server snapshots. The client
+    # history is version context only, not a source of metrics or figures.
+    from aae.agent.dashboard import build_dashboard_artifact
+
+    for dashboard_spec in (ctx.get("dashboard_specs") or [])[:1]:
+        dashboard, error = build_dashboard_artifact(
+            dashboard_spec, ctx, active_artifacts, change_note
+        )
+        if dashboard is not None:
+            artifacts.append(dashboard)
+        else:
+            warnings.append(f"Dashboard skipped: {error}")
 
     return artifacts, warnings

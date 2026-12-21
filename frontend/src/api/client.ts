@@ -295,7 +295,20 @@ export async function streamAgent(
   if (params.activeArtifacts && params.activeArtifacts.length > 0) {
     form.append(
       "active_artifacts_json",
-      JSON.stringify(params.activeArtifacts.slice(-12)),
+      JSON.stringify(params.activeArtifacts.slice(-12).map((artifact) => {
+        if (artifact.kind !== "dashboard") return artifact;
+        const latest = artifact.versions.at(-1);
+        return {
+          ...artifact,
+          versions: latest ? [{
+            version: latest.version,
+            dataset_fingerprint: latest.dataset_fingerprint,
+            dashboard: { tiles: latest.dashboard?.tiles.map((tile) => ({
+              kind: tile.kind, span: tile.span, data_ref: tile.data_ref,
+            })) ?? [] },
+          }] : [],
+        };
+      })),
     );
   }
   if (params.conversationId) form.append("conversation_id", params.conversationId);

@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 
+from aae.agent.dashboard import dashboard_response_schema, parse_dashboard_spec
 from aae.agent.hypotheses import HYPOTHESIS_TEST_SCHEMA, parse_hypothesis_test
 from aae.agent.tools import TOOL_SCHEMAS, validate_tool_call
 from aae.llm import LLMProvider
@@ -14,7 +15,7 @@ from aae.llm.models import LLMRequest
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 _ALLOWED_ACTIONS: frozenset[str] = frozenset(
-    {"call_tool", "design_chart", "clarify", "finish"}
+    {"call_tool", "design_chart", "design_dashboard", "clarify", "finish"}
 )
 
 _RESEARCH_PROMPT = (
@@ -57,6 +58,10 @@ _RESEARCH_PROMPT = (
     '"y_fields": ["..."], "group_field": null, "rationale": "...", '
     '"target_artifact_id": "<optional existing artifact id to update>"}, '
     '"finish_after": true, "rationale": "<why this chart fits the question>"}\n'
+    '  {"action": "design_dashboard", "dashboard_spec": {"title": "...", '
+    '"tiles": [{"kind": "metric", "evidence_id": "<current evidence ID>", '
+    '"span": 1}, {"kind": "chart", "chart_spec": {...}, "span": 2}]}, '
+    '"finish_after": true}\n'
     '  {"action": "clarify", "question": "<specific question>"}\n'
     '  {"action": "finish", "evidence_check": "<why evidence is sufficient>", '
     '"completed_parts": ["..."], "remaining_parts": [], '
@@ -92,7 +97,17 @@ _RESEARCH_PROMPT = (
     "Empty params are {}. "
     "For segment_compare, use segment_column and metric_column; for group_agg, "
     "use group_by and metric. These are different tool contracts. "
-    "The action is always one of the four action names, NEVER a tool name. "
+    "The action is always an allowed action name, NEVER a tool name. "
+    "For dashboards, choose 2–6 meaningful tiles in scan order, with 1–3 charts. "
+    "Use span 1 (half width) or 2 (full width); put key metrics before detail. "
+    "Metric tiles reference exact dashboard_context.metrics evidence_id. "
+    "Chart tiles use a pinned ChartSpec; table tiles specify data_ref, "
+    "source_step_id and exact columns from dashboard_context.sources. "
+    "Never supply data values, raw figures, code or unverified sources. "
+    "For a requested dashboard, investigate first then design_dashboard; "
+    "do not finish before a valid dashboard. If refining, specify "
+    "target_artifact_id and rebind each tile to fresh current evidence. "
+    "Only design dashboards when execution_policy.allow_dashboard permits it. "
     "Use the tool field for the registered tool and params for its arguments. "
     "Correct errors_to_fix before proceeding; do not repeat rejected decisions. "
     "Never repeat an identical (tool, params) call already in observations."
@@ -206,6 +221,15 @@ def parse_research_step(
             **final_flag,
         }, None
 
+    if action == "design_dashboard":
+        spec, error = parse_dashboard_spec(parsed.get("dashboard_spec"))
+        if spec is None:
+            return None, error
+        return {
+            "action": "design_dashboard", "dashboard_spec": spec,
+            **meta, **final_flag,
+        }, None
+
     if action == "clarify":
         question = parsed.get("question")
         if not isinstance(question, str) or not question.strip():
@@ -261,7 +285,9 @@ def _parameter_schema(value: Any) -> Any:
     return out
 
 
-def _research_response_schema(*, allow_charts: bool = True) -> dict[str, Any]:
+def _research_response_schema(
+    *, allow_charts: bool = True, allow_dashboard: bool = False,
+) -> dict[str, Any]:
     """Match each action and tool to its actual argument schema."""
     from aae.agent.artifacts import ALLOWED_CHART_TYPES
 
@@ -278,7 +304,7 @@ def _research_response_schema(*, allow_charts: bool = True) -> dict[str, Any]:
             properties[key] = {"type": "string"}
         if action == "call_tool":
             properties["hypothesis_test"] = HYPOTHESIS_TEST_SCHEMA
-        if action in {"call_tool", "design_chart"}:
+        if action in {"call_tool", "design_chart", "design_dashboard"}:
             properties["finish_after"] = {"type": "boolean"}
         return {
             "type": "object",
@@ -358,6 +384,12 @@ def _research_response_schema(*, allow_charts: bool = True) -> dict[str, Any]:
             ),
         ]
     )
+    if allow_dashboard:
+        branches.append(branch(
+            "design_dashboard",
+            {"dashboard_spec": dashboard_response_schema(chart_properties)},
+            ["dashboard_spec"],
+        ))
     if not allow_charts:
         branches = [
             b for b in branches
@@ -410,6 +442,7 @@ def decide_next_research_step(
     prior_errors: list[str] | None = None,
     previous_results: list[dict[str, Any]] | None = None,
     relationship_hints: list[dict[str, Any]] | None = None,
+    dashboard_context: dict[str, Any] | None = None,
     timeout_s: float = 30.0,
     cancel_event: Any = None,
     allow_external: bool = False,
@@ -449,6 +482,11 @@ def decide_next_research_step(
     allow_charts = (
         execution_policy is None or execution_policy.get("allow_charts", True)
     )
+    allow_dashboard = (
+        execution_policy is None or execution_policy.get("allow_dashboard", False)
+    )
+    if allow_dashboard and dashboard_context:
+        payload["dashboard_context"] = dashboard_context
     if execution_policy is not None:
         payload["execution_policy"] = execution_policy
         if not allow_charts:
@@ -527,7 +565,9 @@ def decide_next_research_step(
                 keep_alive="10m",
                 cancel_event=cancel_event,
                 response_schema=(
-                    _research_response_schema(allow_charts=allow_charts)
+                    _research_response_schema(
+                        allow_charts=allow_charts, allow_dashboard=allow_dashboard
+                    )
                     if not is_provider_external_effective(provider)
                     else None
                 ),

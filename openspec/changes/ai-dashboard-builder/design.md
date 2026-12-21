@@ -1,0 +1,5 @@
+# Design
+
+The planner receives bounded dashboard source metadata and chooses layout, exact evidence identifiers, and chart/table fields. Python rejects an entire invalid recipe; it never accepts arbitrary figure JSON or invented data. Charts use the existing Plotly renderer and per-step claim validation. Current scope, dataset fingerprint, execution and tool must match the snapshot. Metric tiles use numeric server evidence. Remote planners receive only dataset-wide profile KPI metadata through the new context; existing tool-output sanitization still applies.
+
+A dashboard contains two to six tiles including one to three charts. The artifact carries source IDs and a new version on refinement. Client history is not returned as newly verified; old versions are preserved locally with a historical label. Refined dashboards require current-turn recomputation or validated cache reuse. Table filtering affects the displayed preview only; dashboards are analytical snapshots, not live cross-filtered BI reports.

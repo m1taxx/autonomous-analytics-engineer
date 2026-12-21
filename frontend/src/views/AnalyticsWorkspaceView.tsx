@@ -32,6 +32,7 @@ import type {
   AgentPlanEvent,
   AgentValidationCheck,
   ArtifactRecord,
+  ArtifactVersion,
   ChatChartItem,
   ChatToolCall,
   ResearchMode,
@@ -243,7 +244,23 @@ export function AnalyticsWorkspaceView({
           art.versions?.at(-1)?.dataset_fingerprint ??
           null;
         if (activeFp && artFp && artFp !== activeFp) continue;
-        byId.set(art.id, art);
+        const previous = byId.get(art.id);
+        if (
+          art.kind === "dashboard" && previous?.kind === "dashboard"
+          && artFp && artFp === previous.dataset_fingerprint
+          && art.dataset === previous.dataset
+        ) {
+          const versions = new Map<number, ArtifactVersion>(previous.versions.map((v) => [
+            v.version, { ...v, verified: false, client_supplied: true },
+          ]));
+          for (const v of art.versions) versions.set(v.version, v);
+          byId.set(art.id, {
+            ...art,
+            versions: [...versions.values()].sort((a, b) => a.version - b.version).slice(-4),
+          });
+        } else {
+          byId.set(art.id, art);
+        }
       }
     }
     return Array.from(byId.values());
@@ -781,7 +798,7 @@ export function AnalyticsWorkspaceView({
               dark={dark}
               onClose={() => setArtifactsOpen(false)}
               onRequestEdit={(art) =>
-                setInput(`Update artifact "${art.title}" (id: ${art.id}): `)
+                setInput(`Update ${art.kind === "dashboard" ? "dashboard" : "artifact"} "${art.title}" (id: ${art.id}): `)
               }
             />
           </div>
