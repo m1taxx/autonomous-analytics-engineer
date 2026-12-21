@@ -477,7 +477,7 @@ export default function App() {
           </button>
         </header>
 
-        <main className="aae-main mx-auto w-full max-w-[1440px] flex-1 space-y-6 p-4 md:p-7 lg:p-9">
+        <main className={activeTab === "analytics_workspace" ? "aae-main aae-workspace-main" : "aae-main mx-auto w-full max-w-[1440px] flex-1 space-y-6 p-4 md:p-7 lg:p-9"}>
           {activeTab !== "sql" &&
           activeTab !== "workspace" &&
           activeTab !== "analytics_workspace" ? (
@@ -613,4 +613,5 @@ export default function App() {
     </div>
   );
 }
+
 
