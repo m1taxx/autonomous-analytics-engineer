@@ -204,7 +204,94 @@ def test_loop_guard_stops_repeated_reused_calls() -> None:
     )
     assert res.executed_tools == ["profile"]
     assert res.duplicates_blocked == 2
-    assert res.plan_mode == "research_incomplete"
+    assert res.retries == 0
+    assert res.plan_mode == "llm_research"
+
+
+def test_non_sticky_filters_and_incremental_evidence_ids() -> None:
+    s = ResearchState(
+        user_goal="Mixed filtered and unfiltered checks",
+        dataset_fingerprint="fp_x",
+        execution_id="exec_x",
+        research_scope="scope_x",
+    )
+    s.record_action(
+        step_id="step_1",
+        tool="group_agg",
+        params={"group_col": "region", "metric": "sales", "filter": "2024"},
+        status="ok",
+        summary="filtered",
+    )
+    s.record_action(
+        step_id="step_2",
+        tool="profile",
+        params={},
+        status="ok",
+        summary="unfiltered profile",
+    )
+    # Unfiltered profile MUST be retrievable without inheriting filter="2024".
+    hit = s.lookup_reusable("profile", {})
+    assert hit is not None
+    assert hit["filters"] == {}
+
+    # Real run_research_loop populates non-empty evidence_ids on profile.
+    table = _sample_table()
+    provider = _SequenceProvider(
+        [
+            json.dumps({"action": "call_tool", "tool": "profile", "params": {}}),
+            json.dumps({"action": "call_tool", "tool": "profile", "params": {}}),
+            json.dumps({"action": "finish"}),
+        ]
+    )
+    res = run_research_loop(
+        table,
+        "Check profile",
+        provider=provider,
+        limits=AgentLimits(max_iterations=5, max_tool_calls=5, max_plan_retries=0),
+    )
+    assert res.plan_mode == "llm_research"
+    assert res.retries == 0
+    assert res.research_state is not None
+    assert len(res.research_state.get("available_evidence_ids") or []) > 0
+    reused_obs = [o for o in res.observations if o.get("reused")]
+    assert len(reused_obs) == 1
+    assert len(reused_obs[0].get("evidence_ids") or []) > 0
+
+
+def test_strict_conditions_and_unit_rejection_when_missing_in_evidence() -> None:
+    store = EvidenceStore()
+    store.add(
+        "ev_plain",
+        "Total sales",
+        450.0,
+        "group_agg",
+        display="450",
+        metric="sales",
+        group="All",
+        unit=None,
+        conditions=None,
+    )
+    claims = [
+        StructuredClaim(
+            claim_type="fact",
+            text="2024 sales were [[ev_plain]].",
+            metric="sales",
+            group="All",
+            conditions="year=2024",
+            evidence_id="ev_plain",
+        ),
+        StructuredClaim(
+            claim_type="fact",
+            text="Sales share was [[ev_plain]].",
+            metric="sales",
+            group="All",
+            unit="pct",
+            evidence_id="ev_plain",
+        ),
+    ]
+    verified, rejected, _ = validate_structured_claims(claims, store)
+    assert verified == []
+    assert {r["reason"] for r in rejected} == {"conditions_mismatch", "unit_mismatch"}
 
 
 def _make_evidence_store() -> EvidenceStore:

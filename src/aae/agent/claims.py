@@ -168,12 +168,16 @@ def _ref_matches_group(claim_group: str | None, ref: EvidenceRef) -> bool:
 
 
 def _ref_matches_conditions(claim_cond: str | None, ref: EvidenceRef) -> bool:
-    if not claim_cond or not ref.conditions:
+    if not claim_cond:
         return True
+    if not ref.conditions:
+        return False
     cc = _norm_token(claim_cond)
     rc = _norm_token(ref.conditions)
-    if not cc or not rc:
+    if not cc:
         return True
+    if not rc:
+        return False
     tokens = [t for t in cc.split() if len(t) >= 2]
     if not tokens:
         return True
@@ -182,9 +186,11 @@ def _ref_matches_conditions(claim_cond: str | None, ref: EvidenceRef) -> bool:
 
 def _ref_matches_unit(claim_unit: str | None, ref: EvidenceRef) -> bool:
     cu = _norm_unit(claim_unit)
-    ru = _norm_unit(ref.unit)
-    if not cu or not ru:
+    if not cu:
         return True
+    ru = _norm_unit(ref.unit)
+    if not ru:
+        return False
     return cu == ru
 
 

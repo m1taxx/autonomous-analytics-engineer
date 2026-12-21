@@ -390,6 +390,8 @@ def run_research_loop(
     retries = 0
     duplicates_blocked = 0
     tool_calls_used = 0
+    last_reuse_key: str | None = None
+    consecutive_reuses = 0
 
     while (
         iterations < cfg.max_iterations
@@ -629,7 +631,10 @@ def run_research_loop(
                     preview = {"chart_type": spec.chart_type, "title": spec.title}
                     state.record_artifact(
                         {
-                            "id": spec.target_artifact_id or spec.data_ref,
+                            "id": (
+                                spec.target_artifact_id
+                                or f"{spec.data_ref}:{spec.source_step_id}"
+                            ),
                             "kind": "chart",
                             "title": spec.title,
                             "source_step_id": spec.source_step_id,
@@ -755,12 +760,15 @@ def run_research_loop(
                 )
                 if on_tool_event is not None:
                     on_tool_event(reuse_obs)
-                prior_errors.append(
-                    f"Result reused (not re-executed): '{planned.tool}' with the "
-                    f"same filters/params is already available from {orig_step_id}. "
-                    "Use that existing result to continue with a new computation "
-                    "or return finish if evidence is sufficient."
-                )
+                reuse_key = state.result_key(planned.tool, planned.params)
+                if reuse_key == last_reuse_key:
+                    consecutive_reuses += 1
+                else:
+                    last_reuse_key = reuse_key
+                    consecutive_reuses = 1
+                if consecutive_reuses >= 2:
+                    break
+                continue
             else:
                 prior_errors.append(
                     f"Duplicate call blocked: '{planned.tool}' with same params "
@@ -943,6 +951,35 @@ def run_research_loop(
                 else structured
             )
         observations.append(obs)
+        step_ev_ids: list[str] = []
+        if status == "ok":
+            try:
+                from aae.agent.evidence import (
+                    EvidenceStore,
+                    populate_evidence_from_payload,
+                )
+
+                step_store = EvidenceStore()
+                populate_evidence_from_payload(
+                    step_store,
+                    {
+                        "source_name": table.source_name,
+                        "rows": ctx.get("rows", len(table.rows)),
+                        "columns": ctx.get("columns", len(table.columns)),
+                        "duplicate_rows": ctx.get("duplicate_rows", 0),
+                        "quality_findings": ctx.get("quality_findings", []),
+                        "anomalies": ctx.get("anomalies", []),
+                        "correlations": ctx.get("correlations", []),
+                        "ab_report": ctx.get("ab_report"),
+                        "retention_report": ctx.get("retention_report"),
+                        "workspace_results": ctx.get("workspace_results", {}),
+                    },
+                    [planned.tool],
+                )
+                step_ev_ids = [ref.id for ref in step_store.all()]
+            except Exception:
+                step_ev_ids = []
+        obs["evidence_ids"] = step_ev_ids
         state.record_action(
             step_id=step_id,
             tool=planned.tool,
@@ -952,10 +989,13 @@ def run_research_loop(
             filters=snap_created.get("filters") if snap_created else None,
             source_step_id=step_id if snap_created is not None else None,
             data=obs.get("data"),
+            evidence_ids=step_ev_ids,
             row_count=snap_created.get("row_count") if snap_created else None,
             columns=list(snap_created.get("columns") or []) if snap_created else None,
             decision=decision,
         )
+        last_reuse_key = None
+        consecutive_reuses = 0
         _emit_timeline_step(
             timeline_steps,
             on_timeline_step,

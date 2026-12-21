@@ -67,8 +67,7 @@ class ResearchState:
         params: dict[str, Any] | None = None,
         filters: dict[str, Any] | None = None,
     ) -> str:
-        eff_filters = dict(self.active_filters)
-        eff_filters.update(extract_filters_from_params(params))
+        eff_filters = dict(extract_filters_from_params(params))
         if isinstance(filters, dict):
             eff_filters.update(filters)
         return canonical_result_key(
@@ -156,13 +155,9 @@ class ResearchState:
         if plan_rev and plan_rev not in self.plan_revisions:
             self.plan_revisions.append(plan_rev[:220])
 
-        eff_filters = dict(self.active_filters)
-        eff_filters.update(extract_filters_from_params(params))
+        eff_filters = dict(extract_filters_from_params(params))
         if isinstance(filters, dict):
             eff_filters.update(filters)
-        if eff_filters and status == "ok":
-            self.active_filters = eff_filters
-
         key = self.result_key(tool, params, filters=eff_filters)
         self.completed_actions.append(
             {

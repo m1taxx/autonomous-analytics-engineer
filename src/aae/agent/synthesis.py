@@ -149,7 +149,13 @@ _SYNTHESIS_PROMPT = (
     "box, heatmap, funnel), `data_ref`, `title`, `x_field`, `y_fields`, optional "
     "`group_field`, `sort_by`, `sort_order`, `number_format`, `rationale`, and "
     "`target_artifact_id` (only when updating an existing artifact). Do NOT write "
-    "HTML, JS, Python, or code."
+    "HTML, JS, Python, or code.\n"
+    "STRUCTURED CLAIMS (preferred when making factual comparisons): You may return a "
+    "fenced ```claims ... ``` JSON block `{\"claims\": [{...}]}` where each item has "
+    "`claim_type` (`fact`, `comparison`, `hypothesis`, `recommendation`, or "
+    "`limitation`), `text` (using exact `[[ev_id]]` for factual values), and for "
+    "`fact`/`comparison` also `evidence_id`, `metric`, `group`, `conditions`, and "
+    "`unit` matching the provided evidence."
 )
 
 _REPAIR_PROMPT = (

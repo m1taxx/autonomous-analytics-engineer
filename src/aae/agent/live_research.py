@@ -91,6 +91,55 @@ def _build_research_payload(
     }
 
 
+def _append_claim_timeline_steps(
+    result: ResearchLoopResult,
+    synthesis: Any,
+) -> list[dict[str, Any]]:
+    """Append verified/rejected claim steps to timeline and return them."""
+    added: list[dict[str, Any]] = []
+    if getattr(synthesis, "claims_verified", None):
+        v_idx = len(result.timeline_steps) + 1
+        step = {
+            "step_id": f"step_synth_verified_claims_{v_idx}",
+            "index": v_idx,
+            "action": "verify_claims",
+            "tool": None,
+            "params": None,
+            "status": "verified_claim",
+            "duration_ms": 0,
+            "summary": (
+                f"{len(synthesis.claims_verified)} structured claim(s) verified "
+                "against EvidenceStore."
+            ),
+            "verified": True,
+        }
+        result.timeline_steps.append(step)
+        added.append(step)
+    if getattr(synthesis, "claims_rejected", None):
+        r_idx = len(result.timeline_steps) + 1
+        step = {
+            "step_id": f"step_synth_rejected_claims_{r_idx}",
+            "index": r_idx,
+            "action": "verify_claims",
+            "tool": None,
+            "params": None,
+            "status": "rejected_claim",
+            "duration_ms": 0,
+            "summary": (
+                f"{len(synthesis.claims_rejected)} structured claim(s) rejected "
+                "during verification."
+            ),
+            "warnings": [
+                f"{r.get('reason')}: {r.get('detail')}"
+                for r in synthesis.claims_rejected[:4]
+            ],
+            "verified": False,
+        }
+        result.timeline_steps.append(step)
+        added.append(step)
+    return added
+
+
 def _needs_deep_research_hint(result: ResearchLoopResult) -> bool:
     if not result.executed_tools:
         return True
@@ -446,46 +495,7 @@ def run_live_research_turn(
     )
     fallback_reason = synthesis.fallback_reason or result.fallback_reason
 
-    if synthesis.claims_verified:
-        v_idx = len(result.timeline_steps) + 1
-        result.timeline_steps.append(
-            {
-                "step_id": f"step_synth_verified_claims_{v_idx}",
-                "index": v_idx,
-                "action": "verify_claims",
-                "tool": None,
-                "params": None,
-                "status": "verified_claim",
-                "duration_ms": 0,
-                "summary": (
-                    f"{len(synthesis.claims_verified)} structured claim(s) verified "
-                    "against EvidenceStore."
-                ),
-                "verified": True,
-            }
-        )
-    if synthesis.claims_rejected:
-        r_idx = len(result.timeline_steps) + 1
-        result.timeline_steps.append(
-            {
-                "step_id": f"step_synth_rejected_claims_{r_idx}",
-                "index": r_idx,
-                "action": "verify_claims",
-                "tool": None,
-                "params": None,
-                "status": "rejected_claim",
-                "duration_ms": 0,
-                "summary": (
-                    f"{len(synthesis.claims_rejected)} structured claim(s) rejected "
-                    "during verification."
-                ),
-                "warnings": [
-                    f"{r.get('reason')}: {r.get('detail')}"
-                    for r in synthesis.claims_rejected[:4]
-                ],
-                "verified": False,
-            }
-        )
+    _append_claim_timeline_steps(result, synthesis)
 
     chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
     artifacts, artifact_warnings = build_artifacts_from_turn(
@@ -888,8 +898,10 @@ def stream_live_research(
         gen_status = (
             "warn"
             if (
-                is_incomplete or synthesis.used_fallback or not synthesis.verified
-                or result.plan_mode == "research_incomplete"
+                is_incomplete
+                or synthesis.used_fallback
+                or not synthesis.verified
+                or result.plan_mode in {"research_incomplete", "incomplete_research"}
             )
             else "ok"
         )
@@ -910,6 +922,8 @@ def stream_live_research(
         }
         result.timeline_steps.append(gen_step)
         yield _sse("timeline_step", gen_step)
+        for claim_step in _append_claim_timeline_steps(result, synthesis):
+            yield _sse("timeline_step", claim_step)
 
         for check in synthesis.checks:
             yield _sse("validation", check.to_dict())
@@ -924,7 +938,10 @@ def stream_live_research(
             and synthesis.verified
             and not result.clarifying_question
             and result.plan_mode not in {
-                "cancelled", "budget_exhausted", "research_incomplete"
+                "cancelled",
+                "budget_exhausted",
+                "research_incomplete",
+                "incomplete_research",
             }
             and not is_incomplete
         )
@@ -982,6 +999,8 @@ def stream_live_research(
                 "synthesis_repaired": synthesis.used_repair,
                 "partial_preserved": synthesis.partial_preserved,
                 "diagnostics": synthesis.diagnostics,
+                "claims_verified": synthesis.claims_verified,
+                "claims_rejected": synthesis.claims_rejected,
                 "has_hypotheses": synthesis.has_hypotheses,
                 "has_recommendations": synthesis.has_recommendations,
                 "iterations": result.iterations,
@@ -996,6 +1015,8 @@ def stream_live_research(
                 "provider": getattr(provider, "provider_name", "ollama"),
                 "model": getattr(provider, "model", "local"),
                 "timeline": result.timeline_steps,
+                "research_state": result.research_state,
+                "completion_assessment": result.completion_assessment,
                 "artifacts": artifacts,
                 "artifact_warnings": artifact_warnings,
             },
