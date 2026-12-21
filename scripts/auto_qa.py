@@ -349,8 +349,13 @@ def summarize(turn, name, mode, expected, target, *, chart=False, sql=False):
         "case": name, "mode": mode, "passed": all(checks.values()),
         "checks": checks, "expected_means": expected, "matched_groups": matches,
         "elapsed_s": turn.elapsed_s, "ttft_s": turn.ttft_s,
-        "synthesis_mode": done.get("synthesis_mode") if done.get("synthesis_mode") in
-        {"llm_synthesis", "deterministic_fallback", "deterministic", "clarify"} else None,
+        "synthesis_mode": (
+            done.get("synthesis_mode")
+            if done.get("synthesis_mode") in {
+                "llm_synthesis", "deterministic_fallback", "deterministic", "clarify"
+            }
+            else None
+        ),
         "fallback_categories": category(done.get("fallback_reason")),
         "evidence_count": len(turn.evidence),
         "artifact_kinds": [

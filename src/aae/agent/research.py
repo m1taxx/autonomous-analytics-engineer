@@ -41,6 +41,10 @@ _RESEARCH_PROMPT = (
     '"rationale": "<brief synthesis plan>"}\n'
     'Use \'text_to_sql\' with {"question": "..."} whenever custom aggregations, '
     "JOINs, filters, outlier exclusions, or window queries are needed. "
+    "Prefer a direct typed calculation tool over SQL generation when its contract "
+    "fully answers the question (e.g. group_agg for one simple group mean). "
+    "For SQL already executed successfully in observations, reuse its result; "
+    "if it answers all requested parts, finish rather than recalculate. "
     "For charts, copy data_ref and source_step_id from the observation chart_source; "
     "choose axis fields only from its columns. Never use execution_id as data_ref. "
     "If the user references an existing artifact, pass its id in "
@@ -54,7 +58,8 @@ _RESEARCH_PROMPT = (
     "requested evidence/artifacts; otherwise false. Keep metadata brief. "
     "Use exact required parameter names and enum values from available_tools. "
     "A ? in the catalog means optional; a colon introduces the expected type or "
-    "allowed values. Send actual values, never schema descriptors. Empty params are {}. "
+    "allowed values. Send actual values, never schema descriptors. "
+    "Empty params are {}. "
     "For segment_compare, use segment_column and metric_column; for group_agg, "
     "use group_by and metric. These are different tool contracts. "
     "The action is always one of the four action names, NEVER a tool name. "
@@ -216,7 +221,9 @@ def _research_response_schema() -> dict[str, Any]:
             "action": {"type": "string", "enum": [action]},
             **fields,
         }
-        for key in ("goal", "hypothesis", "rationale", "evidence_check", "plan_revision"):
+        for key in (
+            "goal", "hypothesis", "rationale", "evidence_check", "plan_revision"
+        ):
             properties[key] = {"type": "string"}
         if action in {"call_tool", "design_chart"}:
             properties["finish_after"] = {"type": "boolean"}
@@ -272,14 +279,18 @@ def _research_response_schema() -> dict[str, Any]:
                     "chart_spec": {
                         "type": "object",
                         "properties": chart_properties,
-                        "required": ["chart_type", "data_ref", "source_step_id", "title"],
+                        "required": [
+                            "chart_type", "data_ref", "source_step_id", "title"
+                        ],
                         "additionalProperties": False,
                     }
                 },
                 ["chart_spec"],
             ),
             branch(
-                "clarify", {"question": {"type": "string", "minLength": 1}}, ["question"]
+                "clarify",
+                {"question": {"type": "string", "minLength": 1}},
+                ["question"],
             ),
             branch("finish", {}, []),
         ]

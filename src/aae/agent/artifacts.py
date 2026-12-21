@@ -696,7 +696,10 @@ def resolve_verified_rows(
                 f"Snapshot '{source_step_id}' belongs to a different execution.",
             )
         if str(snap.get("tool") or "").strip().lower() != norm_ref:
-            return None, f"Snapshot '{source_step_id}' does not match tool '{data_ref}'."
+            return (
+                None,
+                f"Snapshot '{source_step_id}' does not match tool '{data_ref}'.",
+            )
         if current_fp and snap_fp and snap_fp != current_fp:
             return (
                 None,

@@ -648,7 +648,9 @@ def run_research_loop(
             duplicates_blocked += 1
             prior_errors.append(
                 f"Duplicate call blocked: '{planned.tool}' with same params "
-                "was already executed."
+                "was already executed. Inspect the existing observation. "
+                "If it answers the question, return finish; otherwise choose "
+                "a genuinely different computation addressing missing evidence."
             )
             if retries < cfg.max_plan_retries:
                 retries += 1
