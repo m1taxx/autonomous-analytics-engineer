@@ -321,3 +321,39 @@ def test_research_window_preserves_global_deadline_and_cancellation() -> None:
     assert parent.deadline - child.deadline == pytest.approx(120)
     child.cancel()
     assert parent.is_cancelled()
+
+
+def test_structured_planner_schema_matches_registered_tool_contracts() -> None:
+    from aae.agent.research import _compact_tool_catalog, _research_response_schema
+    from aae.agent.tools import TOOL_SCHEMAS
+
+    branches = _research_response_schema()["anyOf"]
+    tool_branches = {
+        branch["properties"]["tool"]["enum"][0]: branch
+        for branch in branches
+        if "tool" in branch["properties"]
+    }
+    assert set(tool_branches) == set(TOOL_SCHEMAS)
+    chart_branch = next(
+        branch for branch in branches if "chart_spec" in branch["properties"]
+    )
+    chart_spec = chart_branch["properties"]["chart_spec"]
+    assert "source_step_id" in chart_spec["required"]
+    assert chart_spec["additionalProperties"] is False
+    for name, branch in tool_branches.items():
+        assert branch["required"] == ["action", "tool", "params"]
+        params = branch["properties"]["params"]
+        original = TOOL_SCHEMAS[name]["parameters"]
+        assert params.get("required", []) == original.get("required", [])
+        assert params["additionalProperties"] is False
+        assert set(params["properties"]) == set(original["properties"])
+    segment = tool_branches["segment_compare"]["properties"]["params"]
+    assert segment["required"] == ["segment_column", "metric_column"]
+    agg = tool_branches["group_agg"]["properties"]["params"]["properties"]["agg"]
+    assert agg["enum"] == ["count", "sum", "mean", "median", "min", "max"]
+    catalog = _compact_tool_catalog()
+    assert "segment_column:string" in catalog["segment_compare"]
+    assert "agg?:count|sum|mean|median|min|max" in catalog["group_agg"]
+    assert parse_research_step(
+        '{"action":"call_tool","tool":"segment_compare","params":{"group_by":"a"}}'
+    )[0] is None

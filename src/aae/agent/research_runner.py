@@ -811,6 +811,12 @@ def run_research_loop(
             "exec_duration_ms": exec_duration_ms,
             "verified": False,
         }
+        if snap_created and snap_created.get("rows"):
+            obs["chart_source"] = {
+                "data_ref": planned.tool,
+                "source_step_id": step_id,
+                "columns": list(snap_created.get("columns") or []),
+            }
         structured = extract_structured_observation(planned.tool, ctx)
         if structured is not None:
             obs["data"] = (

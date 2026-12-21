@@ -113,5 +113,22 @@ class AutoQATest(unittest.TestCase):
         self.assertIn("timeout", result["error_categories"])
 
 
+    def test_precise_synthesis_failure_categories_are_sanitized(self):
+        turn = qa.Turn(done={
+            "fallback_reason": "unsupported_number",
+            "synthesis_mode": "deterministic_fallback",
+            "diagnostics": [
+                {"reason": "context_mismatch", "claim": "private-value"},
+                {"reason": "malformed_evidence_reference", "expected": "private-value"},
+            ],
+        })
+        report = qa.summarize(turn, "synthetic", "fast", {"books": 20}, "revenue")
+        self.assertEqual(report["fallback_categories"], ["unsupported_number"])
+        self.assertEqual(report["synthesis_mode"], "deterministic_fallback")
+        self.assertIn("context_mismatch", report["error_categories"])
+        self.assertIn("malformed_evidence_reference", report["error_categories"])
+        self.assertNotIn("private-value", str(report))
+
+
 if __name__ == "__main__":
     unittest.main()

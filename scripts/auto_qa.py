@@ -37,6 +37,9 @@ ERROR_CODES = (
     "malformed evidence reference", "ambiguous source", "sql", "cancelled",
     "unsupported action", "expected params schema", "json decode error",
     "chart spec rejected", "data source", "duplicate call",
+    "unsupported_number", "unsupported_claim", "context_mismatch",
+    "invalid_statistical_conclusion", "unknown_evidence_reference",
+    "malformed_evidence_reference", "empty_response", "deterministic_fallback",
 )
 # Generated independently of AAE. The flagged south shipment is deliberately large.
 LOGISTICS = b"""shipment_id,hub_region,delay_hours,flagged
@@ -143,6 +146,17 @@ def category(value: Any) -> list[str]:
     return [code for code in ERROR_CODES if code in raw]
 
 
+def diagnostic_categories(value: Any) -> list[str]:
+    """Publish only allowlisted reason codes, never claim or expected text."""
+    if not isinstance(value, list):
+        return []
+    return sorted({
+        code
+        for item in value if isinstance(item, dict)
+        for code in category(item.get("reason"))
+    })
+
+
 def run_turn(base, mode, prompt, filename, dataset, conversation, history, timeout):
     turn = Turn()
     fields = {
@@ -170,6 +184,8 @@ def run_turn(base, mode, prompt, filename, dataset, conversation, history, timeo
                     turn.reply += str(item.get("text", ""))
                 elif event == "replace":
                     turn.reply = str(item.get("text", ""))
+                    turn.diagnostics.extend(category(item.get("fallback_reason")))
+                    turn.diagnostics.extend(diagnostic_categories(item.get("diagnostics")))
                 elif event == "evidence":
                     turn.evidence = item.get("items", [])
                 elif event == "artifact":
@@ -325,13 +341,17 @@ def summarize(turn, name, mode, expected, target, *, chart=False, sql=False):
         )
     errors = sorted(set(
         turn.diagnostics + category(done.get("fallback_reason"))
-        + category(done.get("diagnostics")) + category(done.get("artifact_warnings"))
+        + diagnostic_categories(done.get("diagnostics"))
+        + category(done.get("artifact_warnings"))
         + [err for s in steps for err in s["errors"]]
     ))
     return {
         "case": name, "mode": mode, "passed": all(checks.values()),
         "checks": checks, "expected_means": expected, "matched_groups": matches,
         "elapsed_s": turn.elapsed_s, "ttft_s": turn.ttft_s,
+        "synthesis_mode": done.get("synthesis_mode") if done.get("synthesis_mode") in
+        {"llm_synthesis", "deterministic_fallback", "deterministic", "clarify"} else None,
+        "fallback_categories": category(done.get("fallback_reason")),
         "evidence_count": len(turn.evidence),
         "artifact_kinds": [
             a["kind"] for a in turn.artifacts

@@ -680,8 +680,8 @@ def resolve_verified_rows(
     ref = data_ref.strip().lower()
     norm_ref = "text_to_sql" if ref == "sql" else ref
 
-    if source_step_id and isinstance(snapshots, dict):
-        snap = snapshots.get(source_step_id)
+    if source_step_id:
+        snap = snapshots.get(source_step_id) if isinstance(snapshots, dict) else None
         if not isinstance(snap, dict):
             return (
                 None,
@@ -689,6 +689,14 @@ def resolve_verified_rows(
             )
         snap_ds = str(snap.get("dataset") or "")
         snap_fp = str(snap.get("dataset_fingerprint") or "")
+        current_exec = ctx.get("execution_id")
+        if current_exec and snap.get("execution_id") != current_exec:
+            return (
+                None,
+                f"Snapshot '{source_step_id}' belongs to a different execution.",
+            )
+        if str(snap.get("tool") or "").strip().lower() != norm_ref:
+            return None, f"Snapshot '{source_step_id}' does not match tool '{data_ref}'."
         if current_fp and snap_fp and snap_fp != current_fp:
             return (
                 None,
@@ -711,6 +719,11 @@ def resolve_verified_rows(
         matching: list[tuple[str, dict[str, Any]]] = []
         for sid, sdata in snapshots.items():
             if not isinstance(sdata, dict):
+                continue
+            if (
+                ctx.get("execution_id")
+                and sdata.get("execution_id") != ctx["execution_id"]
+            ):
                 continue
             stool = str(sdata.get("tool") or "").strip().lower()
             if stool != norm_ref:
@@ -803,27 +816,36 @@ def _apply_sort(
 
 
 def canonical_chart_source(spec: ChartSpec, ctx: dict[str, Any]) -> ChartSpec:
-    """Repair an exact current execution ID only if its source is unambiguous."""
+    """Pin only an exact, unambiguous source from the current research turn."""
     current_exec = ctx.get("execution_id")
-    if spec.source_step_id or not current_exec or spec.data_ref != current_exec:
-        return spec
     snapshots = ctx.get("result_snapshots") or {}
-    if not isinstance(snapshots, dict):
+    if not current_exec or not isinstance(snapshots, dict):
         return spec
-    matches = [
-        (sid, snap)
-        for sid, snap in snapshots.items()
-        if isinstance(snap, dict)
-        and snap.get("execution_id") == current_exec
-        and snap.get("dataset_fingerprint") == ctx.get("dataset_fingerprint")
-        and snap.get("dataset") == ctx.get("source_name")
-        and snap.get("rows")
-        and snap.get("tool")
-    ]
+    ref = spec.data_ref.strip().lower()
+    norm_ref = "text_to_sql" if ref == "sql" else ref
+    matches = []
+    for sid, snap in snapshots.items():
+        if not (
+            isinstance(snap, dict)
+            and snap.get("execution_id") == current_exec
+            and snap.get("dataset_fingerprint") == ctx.get("dataset_fingerprint")
+            and snap.get("dataset") == ctx.get("source_name")
+            and snap.get("rows")
+            and snap.get("tool")
+        ):
+            continue
+        if spec.source_step_id and sid != spec.source_step_id:
+            continue
+        tool = str(snap["tool"]).strip().lower()
+        if norm_ref in {tool, str(sid).lower(), str(current_exec).lower()}:
+            matches.append((sid, snap))
     if len(matches) != 1:
         return spec
     sid, snap = matches[0]
-    return replace(spec, data_ref=str(snap["tool"]), source_step_id=str(sid))
+    return replace(
+        spec, data_ref=str(snap["tool"]), source_step_id=str(sid),
+        execution_id=str(current_exec),
+    )
 
 
 def validate_and_build_plotly_figure(

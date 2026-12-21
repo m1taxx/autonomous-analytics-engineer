@@ -1265,3 +1265,45 @@ def test_segment_snapshot_table_and_unambiguous_execution_chart_reference() -> N
     )
     figure, error = validate_and_build_plotly_figure(spec, ctx)
     assert figure is None and error is not None
+
+
+def test_chart_source_explicit_step_alias_and_mismatched_tool_rejection() -> None:
+    from aae.agent.artifacts import canonical_chart_source
+
+    snapshot = {
+        "tool": "group_agg",
+        "dataset": "orders.csv",
+        "dataset_fingerprint": "fp",
+        "execution_id": "exec_current",
+        "rows": [{"group": "a", "mean": 20.0}],
+    }
+    ctx = {
+        "source_name": "orders.csv",
+        "dataset_fingerprint": "fp",
+        "execution_id": "exec_current",
+        "result_snapshots": {"step_a": snapshot, "step_b": dict(snapshot)},
+    }
+    for ref, step_id in (("step_a", None), ("exec_current", "step_a")):
+        spec = ChartSpec(
+            chart_type="bar", data_ref=ref, source_step_id=step_id,
+            title="Mean", x_field="group", y_fields=("mean",),
+        )
+        pinned = canonical_chart_source(spec, ctx)
+        assert pinned.data_ref == "group_agg" and pinned.source_step_id == "step_a"
+        figure, error = validate_and_build_plotly_figure(spec, ctx)
+        assert figure is not None and error is None
+
+    mismatch = ChartSpec(
+        chart_type="bar", data_ref="segment_compare", source_step_id="step_a",
+        title="Mean", x_field="group", y_fields=("mean",),
+    )
+    figure, error = validate_and_build_plotly_figure(mismatch, ctx)
+    assert figure is None and error and "does not match tool" in error
+
+    snapshot["execution_id"] = "exec_old"
+    stale = ChartSpec(
+        chart_type="bar", data_ref="group_agg", source_step_id="step_a",
+        title="Mean", x_field="group", y_fields=("mean",),
+    )
+    figure, error = validate_and_build_plotly_figure(stale, ctx)
+    assert figure is None and error and "different execution" in error

@@ -41,8 +41,8 @@ _RESEARCH_PROMPT = (
     '"rationale": "<brief synthesis plan>"}\n'
     'Use \'text_to_sql\' with {"question": "..."} whenever custom aggregations, '
     "JOINs, filters, outlier exclusions, or window queries are needed. "
-    "For charts, copy data_ref from the observation tool and source_step_id "
-    "from its source_step_id. Never use execution_id as data_ref. "
+    "For charts, copy data_ref and source_step_id from the observation chart_source; "
+    "choose axis fields only from its columns. Never use execution_id as data_ref. "
     "If the user references an existing artifact, pass its id in "
     "target_artifact_id and recompute data first if filters/conditions changed. "
     "Write all human-readable fields ('goal', 'hypothesis', 'rationale', "
@@ -53,6 +53,10 @@ _RESEARCH_PROMPT = (
     "Set finish_after to true only if this successful action will provide all "
     "requested evidence/artifacts; otherwise false. Keep metadata brief. "
     "Use exact required parameter names and enum values from available_tools. "
+    "A ? in the catalog means optional; a colon introduces the expected type or "
+    "allowed values. Send actual values, never schema descriptors. Empty params are {}. "
+    "For segment_compare, use segment_column and metric_column; for group_agg, "
+    "use group_by and metric. These are different tool contracts. "
     "The action is always one of the four action names, NEVER a tool name. "
     "Use the tool field for the registered tool and params for its arguments. "
     "Correct errors_to_fix before proceeding; do not repeat rejected decisions. "
@@ -181,40 +185,133 @@ def call_signature(tool: str, params: dict[str, Any]) -> str:
     return f"{tool.strip().lower()}:{json.dumps(params, sort_keys=True, default=str)}"
 
 
+def _parameter_schema(value: Any) -> Any:
+    """Keep the registry's constraints without verbose Pydantic metadata."""
+    if isinstance(value, list):
+        return [_parameter_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    out = {
+        key: _parameter_schema(item)
+        for key, item in value.items()
+        if key not in {"title", "default"}
+    }
+    pattern = out.get("pattern")
+    if isinstance(pattern, str):
+        match = re.fullmatch(r"\^\(([A-Za-z0-9_|]+)\)\$", pattern)
+        if match:
+            out["enum"] = match.group(1).split("|")
+            del out["pattern"]
+    return out
+
+
 def _research_response_schema() -> dict[str, Any]:
-    """Constrain the decision envelope; tool validation stays server-side."""
-    properties: dict[str, Any] = {
-        "action": {"type": "string", "enum": sorted(_ALLOWED_ACTIONS)},
-        "tool": {"type": "string", "enum": sorted(TOOL_SCHEMAS)},
-        "params": {"type": "object", "additionalProperties": True},
-        "chart_spec": {"type": "object", "additionalProperties": True},
-        "question": {"type": "string"},
-        "finish_after": {"type": "boolean"},
+    """Match each action and tool to its actual argument schema."""
+    from aae.agent.artifacts import ALLOWED_CHART_TYPES
+
+    def branch(
+        action: str, fields: dict[str, Any], required: list[str]
+    ) -> dict[str, Any]:
+        properties: dict[str, Any] = {
+            "action": {"type": "string", "enum": [action]},
+            **fields,
+        }
+        for key in ("goal", "hypothesis", "rationale", "evidence_check", "plan_revision"):
+            properties[key] = {"type": "string"}
+        if action in {"call_tool", "design_chart"}:
+            properties["finish_after"] = {"type": "boolean"}
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": ["action", *required],
+            "additionalProperties": False,
+        }
+
+    branches = [
+        branch(
+            "call_tool",
+            {
+                "tool": {"type": "string", "enum": [name]},
+                "params": _parameter_schema(meta["parameters"]),
+            },
+            ["tool", "params"],
+        )
+        for name, meta in TOOL_SCHEMAS.items()
+    ]
+    chart_properties: dict[str, Any] = {
+        "chart_type": {"type": "string", "enum": sorted(ALLOWED_CHART_TYPES)},
+        "data_ref": {"type": "string"},
+        "source_step_id": {"type": "string"},
+        "title": {"type": "string"},
+        "x_field": {"type": ["string", "null"]},
+        "y_fields": {"type": "array", "items": {"type": "string"}},
+        "group_field": {"type": ["string", "null"]},
+        "sort_by": {"type": ["string", "null"]},
+        "sort_order": {"type": "string", "enum": ["asc", "desc", "none"]},
+        "number_format": {
+            "type": "string",
+            "enum": ["auto", "number", "integer", "percent", "currency"],
+        },
+        "color_scheme": {"type": "string"},
+        "subtitle": {"type": "string"},
+        "x_label": {"type": "string"},
+        "y_label": {"type": "string"},
+        "rationale": {"type": "string"},
+        "target_artifact_id": {"type": ["string", "null"]},
+        "legend_visible": {"type": "boolean"},
+        "interactive": {"type": "boolean"},
+        "annotations": {"type": "array", "items": {"type": "object"}},
+        "statistical_highlights": {"type": "array", "items": {"type": "string"}},
+        "evidence_refs": {"type": "array", "items": {"type": "string"}},
     }
-    for key in ("goal", "hypothesis", "rationale", "evidence_check", "plan_revision"):
-        properties[key] = {"type": ["string", "null"]}
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": ["action"],
-        "additionalProperties": False,
-    }
+    branches.extend(
+        [
+            branch(
+                "design_chart",
+                {
+                    "chart_spec": {
+                        "type": "object",
+                        "properties": chart_properties,
+                        "required": ["chart_type", "data_ref", "source_step_id", "title"],
+                        "additionalProperties": False,
+                    }
+                },
+                ["chart_spec"],
+            ),
+            branch(
+                "clarify", {"question": {"type": "string", "minLength": 1}}, ["question"]
+            ),
+            branch("finish", {}, []),
+        ]
+    )
+    return {"anyOf": branches}
 
 
 def _compact_tool_catalog() -> dict[str, str]:
     catalog: dict[str, str] = {}
     for name, meta in TOOL_SCHEMAS.items():
-        props = meta["parameters"].get("properties", {})
-        required = set(meta["parameters"].get("required", []))
+        schema = _parameter_schema(meta["parameters"])
+        props = schema.get("properties", {})
+        required = set(schema.get("required", []))
         names = []
         for key, prop in props.items():
             label = key if key in required else f"{key}?"
             if prop.get("enum"):
                 label += ":" + "|".join(map(str, prop["enum"]))
+            else:
+                kind = prop.get("type")
+                if isinstance(kind, str):
+                    label += ":" + kind
+                elif prop.get("anyOf"):
+                    label += ":" + "|".join(
+                        str(option.get("type", "any")) for option in prop["anyOf"]
+                    )
+                else:
+                    label += ":any"
             names.append(label)
         param_names = ", ".join(names)
         desc = str(meta["description"]).split(".", 1)[0]
-        catalog[name] = f"{desc} (params: {param_names})" if param_names else desc
+        catalog[name] = f"{desc} (params: {param_names or '{}'})"
     return catalog
 
 
