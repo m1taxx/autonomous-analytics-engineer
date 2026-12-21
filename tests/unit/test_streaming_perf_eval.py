@@ -14,7 +14,7 @@ import pytest
 from aae.agent.evidence import EvidenceStore
 from aae.agent.live_research import stream_live_research
 from aae.agent.memory import AnalysisCache, MemoryScope
-from aae.agent.models import ExecutionBudget, research_mode_limits
+from aae.agent.models import AgentLimits, ExecutionBudget, research_mode_limits
 from aae.agent.research_runner import run_research_loop
 from aae.agent.validator import verify_claims_with_context
 from aae.analytics import AnalyticsTable
@@ -129,6 +129,49 @@ def test_adaptive_research_mode_limits() -> None:
     assert deep.timeout_s == pytest.approx(120.0)
     assert det.max_iterations == 1
     assert det.max_tool_calls == 6
+
+
+@pytest.mark.parametrize(
+    ("requested", "per_call", "expected_total", "expected_call"),
+    [
+        (300.0, 150.0, 300.0, 150.0),
+        (600.0, 120.0, 600.0, 120.0),
+        (900.0, 900.0, 600.0, 600.0),
+        (60.0, 120.0, 60.0, 60.0),
+    ],
+)
+def test_deep_research_honors_configured_budget(
+    requested: float, per_call: float, expected_total: float, expected_call: float
+) -> None:
+    limits = research_mode_limits(
+        "deep", base=AgentLimits(timeout_s=requested, llm_timeout_s=per_call)
+    )
+    assert limits.timeout_s == expected_total
+    assert limits.llm_timeout_s == expected_call
+
+
+def test_deep_stream_uses_configured_budget_and_per_call_timeout() -> None:
+    provider = _FakeStreamProvider(
+        responses=[
+            '{"action":"call_tool","tool":"profile","params":{}}',
+            '{"action":"finish"}',
+            "Dataset has 3 rows and 3 columns.",
+        ],
+        stream_chunks=["Dataset has 3 rows and 3 columns."],
+    )
+    events = list(
+        stream_live_research(
+            _domain_table("ecommerce"),
+            "Profile orders",
+            use_llm=True,
+            research_mode="deep",
+            limits=AgentLimits(timeout_s=300.0, llm_timeout_s=150.0),
+            llm_provider_factory=lambda: provider,
+        )
+    )
+    assert '"timeout_s": 300.0' in "".join(events)
+    assert provider.calls[0].timeout_s == pytest.approx(150.0)
+    assert "event: done" in "".join(events)
 
 
 def test_execution_budget_deadline_and_cancel() -> None:

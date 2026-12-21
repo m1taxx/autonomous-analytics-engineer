@@ -9,6 +9,8 @@ from typing import Any
 
 FAST_BUDGET_CHOICES: tuple[int, ...] = (60, 90, 120)
 DEFAULT_FAST_BUDGET_S = 90.0
+DEFAULT_DEEP_BUDGET_S = 120.0
+MAX_DEEP_BUDGET_S = 600.0
 
 
 def resolve_fast_budget_s(explicit: float | int | None = None) -> float:
@@ -89,7 +91,11 @@ def research_mode_limits(
             llm_timeout_s=1.0,
         )
     if normalized == "deep":
-        timeout_s = min(base.timeout_s, 120.0) if base else 120.0
+        # Match the configurable 600-second ceiling exposed in AI Settings.
+        timeout_s = (
+            min(base.timeout_s, MAX_DEEP_BUDGET_S)
+            if base else DEFAULT_DEEP_BUDGET_S
+        )
         # Respect user-configured llm_timeout_s from AI Settings, capped only
         # by the global turn deadline.
         llm_timeout_s = (
