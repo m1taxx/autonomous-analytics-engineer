@@ -807,8 +807,11 @@ def synthesize_research_answer(
     }
     if active_artifacts:
         cur_ds = str((payload or {}).get("source_name") or "") or None
+        cur_fp = str((payload or {}).get("dataset_fingerprint") or "") or None
         llm_payload["active_artifacts"] = summarize_active_artifacts(
-            active_artifacts, current_dataset=cur_ds
+            active_artifacts,
+            current_dataset=cur_ds,
+            current_fingerprint=cur_fp,
         )
     step_timeout = (
         max(0.5, budget.step_timeout(timeout_s)) if budget is not None else timeout_s

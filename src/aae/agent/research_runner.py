@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from aae.agent.artifacts import ChartSpec, validate_and_build_plotly_figure
+from aae.agent.artifacts import (
+    ChartSpec,
+    compute_dataset_fingerprint,
+    validate_and_build_plotly_figure,
+)
 from aae.agent.handlers import TOOL_HANDLERS
 from aae.agent.models import AgentLimits, ToolExecutionRecord
 from aae.agent.research import call_signature, decide_next_research_step
@@ -242,13 +247,15 @@ def _emit_timeline_step(
 
 def _snapshot_rows_for_step(
     tool: str, ctx: dict[str, Any], step_id: str, params: dict[str, Any]
-) -> None:
+) -> dict[str, Any] | None:
     """Persist an immutable row snapshot bound to a unique tool step_id."""
     from aae.agent.artifacts import resolve_verified_rows
 
-    rows, _err = resolve_verified_rows(tool, ctx)
+    # Read from the fresh workspace/ctx output directly (not prior snapshots)
+    fresh_ctx = {k: v for k, v in ctx.items() if k != "result_snapshots"}
+    rows, _err = resolve_verified_rows(tool, fresh_ctx)
     if not rows:
-        return
+        return None
     ws = ctx.get("workspace_results") or {}
     sql_text = None
     if tool == "text_to_sql" and isinstance(ws, dict):
@@ -261,17 +268,23 @@ def _snapshot_rows_for_step(
         for k, v in params.items()
         if k in {"filter", "filters", "where", "cohort", "group", "segment"}
     }
-    snaps = ctx.setdefault("result_snapshots", {})
-    snaps[step_id] = {
+    snap = {
         "step_id": step_id,
+        "execution_id": str(ctx.get("execution_id") or ""),
         "tool": tool,
         "dataset": str(ctx.get("source_name") or ""),
+        "dataset_fingerprint": str(ctx.get("dataset_fingerprint") or ""),
+        "research_scope": str(ctx.get("research_scope") or ""),
         "params": dict(params),
         "filters": filters or None,
         "sql": sql_text,
-        "columns": list(rows[0].keys()),
-        "rows": [dict(r) for r in rows[:200]],
+        "columns": tuple(rows[0].keys()),
+        "row_count": len(rows),
+        "rows": tuple(dict(r) for r in rows[:200]),
     }
+    snaps = ctx.setdefault("result_snapshots", {})
+    snaps[step_id] = snap
+    return snap
 
 
 def run_research_loop(
@@ -327,12 +340,21 @@ def run_research_loop(
         )
 
     effective_ext = is_provider_external_effective(provider)
+    execution_id = f"exec_{uuid.uuid4().hex[:12]}"
+    dataset_fp = compute_dataset_fingerprint(
+        table, extra_tables=warehouse_tables
+    )
+    research_scope = str(getattr(memory, "scope_id", "") or execution_id)
     schema = build_table_schema_metadata(table)
+    schema["dataset_fingerprint"] = dataset_fp
     tables_map = dict(warehouse_tables) if warehouse_tables else {}
     tables_map.setdefault("dataset", table)
     tables_schema = build_warehouse_schema_metadata(tables_map)
     ctx: dict[str, Any] = {
         "source_name": table.source_name,
+        "dataset_fingerprint": dataset_fp,
+        "execution_id": execution_id,
+        "research_scope": research_scope,
         "warehouse_tables": tables_map,
     }
     history_list = list(history or [])[-cfg.max_history :] if cfg.max_history else []
@@ -707,17 +729,25 @@ def run_research_loop(
 
         rec = ToolExecutionRecord(tool=planned.tool, status=status, summary=summary)
         tool_records.append(rec)
+        snap_created: dict[str, Any] | None = None
         if status == "ok":
             executed_tools.append(planned.tool)
-            _snapshot_rows_for_step(planned.tool, ctx, step_id, planned.params)
+            snap_created = _snapshot_rows_for_step(
+                planned.tool, ctx, step_id, planned.params
+            )
 
         exec_duration_ms = int(round((time.perf_counter() - exec_started) * 1000))
         dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
         obs: dict[str, Any] = {
             "step": len(observations) + 1,
             "step_id": step_id,
+            "source_step_id": step_id if snap_created is not None else None,
+            "execution_id": execution_id,
+            "dataset_fingerprint": dataset_fp,
             "tool": planned.tool,
             "params": planned.params,
+            "filters": snap_created.get("filters") if snap_created else None,
+            "row_count": snap_created.get("row_count") if snap_created else None,
             "status": status,
             "summary": summary,
             "duration_ms": dur_ms,

@@ -193,8 +193,11 @@ def decide_next_research_step(
         from aae.agent.artifacts import summarize_active_artifacts
 
         cur_ds = str(schema.get("source_name") or "") or None
+        cur_fp = str(schema.get("dataset_fingerprint") or "") or None
         compact_arts = summarize_active_artifacts(
-            active_artifacts, current_dataset=cur_ds
+            active_artifacts,
+            current_dataset=cur_ds,
+            current_fingerprint=cur_fp,
         )
         if compact_arts:
             payload["active_artifacts"] = compact_arts
