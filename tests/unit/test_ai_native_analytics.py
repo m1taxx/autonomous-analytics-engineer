@@ -1217,3 +1217,51 @@ def test_planner_passes_russian_response_language_for_timeline_fields() -> None:
     assert captured[0].payload.get("response_language") == "Russian"
     assert "response_language" in captured[0].prompt
 
+
+
+def test_segment_snapshot_table_and_unambiguous_execution_chart_reference() -> None:
+    rows = [
+        {"segment": "A", "count": 2, "mean": 15.0},
+        {"segment": "B", "count": 1, "mean": 30.0},
+    ]
+    ctx = {
+        "source_name": "synthetic.csv",
+        "dataset_fingerprint": "fp_test",
+        "execution_id": "exec_test",
+        "result_snapshots": {
+            "step_compare": {
+                "tool": "segment_compare",
+                "dataset": "synthetic.csv",
+                "dataset_fingerprint": "fp_test",
+                "execution_id": "exec_test",
+                "columns": ["segment", "count", "mean"],
+                "rows": rows,
+                "row_count": 2,
+            }
+        },
+    }
+    spec = ChartSpec(
+        chart_type="bar",
+        data_ref="exec_test",
+        title="Mean by segment",
+        x_field="segment",
+        y_fields=("mean",),
+    )
+    figure, error = validate_and_build_plotly_figure(spec, ctx)
+    assert error is None and figure is not None
+    artifacts, warnings = build_artifacts_from_turn(
+        ctx=ctx, chart_specs=[spec], reply_text=""
+    )
+    assert not warnings
+    chart = next(a for a in artifacts if a["kind"] == "chart")["versions"][0]
+    assert chart["source_step_id"] == "step_compare"
+    assert chart["spec"]["data_ref"] == "segment_compare"
+    table = next(a for a in artifacts if a["kind"] == "table")["versions"][0]
+    assert table["table_data"]["rows"] == [["A", 2, 15.0], ["B", 1, 30.0]]
+    assert table["source_step_id"] == "step_compare"
+
+    ctx["result_snapshots"]["step_other"] = dict(
+        ctx["result_snapshots"]["step_compare"]
+    )
+    figure, error = validate_and_build_plotly_figure(spec, ctx)
+    assert figure is None and error is not None

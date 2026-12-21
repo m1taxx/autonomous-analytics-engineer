@@ -234,3 +234,54 @@ def test_live_api_runs_research_sql_evidence_and_conversational_synthesis() -> N
     assert "560.0" in body["reply"]
     ev_ids = {item["id"] for item in body["evidence"]}
     assert "ev_text_to_sql_r0_total" in ev_ids
+
+
+def test_segment_compare_survives_failed_sql_in_fallback_summary() -> None:
+    from aae.agent.evidence import resolve_evidence_refs
+    from aae.agent.graph import _build_evidence_reply
+    from aae.analytics.workspace_tools import compare_segments
+
+    segment = compare_segments(
+        _orders_table(), segment_column="category", metric_column="revenue"
+    )
+    payload = {
+        "rows": 3,
+        "columns": 3,
+        "workspace_results": {
+            "segment_compare": segment,
+            "text_to_sql": {"ok": False, "errors": ["bad SQL"]},
+        },
+    }
+    store = EvidenceStore()
+    populate_evidence_from_payload(store, payload, ["segment_compare"])
+    assert store.get("ev_segment_0_mean").value == 80.0
+    assert store.get("ev_segment_1_mean").value == 280.0
+    assert store.get("ev_segment_1_mean").group == "electronics"
+    raw = _build_evidence_reply("Compare revenue", ["segment_compare"], payload)
+    resolved, _ = resolve_evidence_refs(raw, store)
+    assert "apparel" in resolved and "80.000000" in resolved
+    assert "electronics" in resolved and "280.000000" in resolved
+    assert "[[ev_" not in resolved
+
+
+def test_sql_matrix_rows_ground_numeric_evidence() -> None:
+    store = EvidenceStore()
+    populate_evidence_from_payload(
+        store,
+        {
+            "workspace_results": {
+                "text_to_sql": {
+                    "ok": True,
+                    "result": {
+                        "columns": ["category", "mean"],
+                        "rows": [["apparel", 80.0]],
+                        "row_count": 1,
+                    },
+                },
+            },
+        },
+        ["text_to_sql"],
+    )
+    item = store.get("ev_text_to_sql_r0_mean")
+    assert item is not None
+    assert item.value == 80.0 and item.group == "apparel"

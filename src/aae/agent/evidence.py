@@ -290,6 +290,44 @@ def populate_evidence_from_payload(
             )
 
     ws = payload.get("workspace_results") or {}
+    if "segment_compare" in executed_tools:
+        result = ws.get("segment_compare") or {}
+        metric_name = str(result.get("metric_column", "metric"))
+        segment_column = str(result.get("segment_column", "segment"))
+        overall = result.get("overall_mean")
+        if finite(overall):
+            store.add(
+                "ev_segment_overall_mean", f"Overall mean of {metric_name}",
+                overall, "segment_compare", digits=6,
+                metric=f"mean({metric_name})",
+            )
+        for i, segment in enumerate(result.get("segments", [])[:20]):
+            if not isinstance(segment, dict) or "segment" not in segment:
+                continue
+            prefix = f"ev_segment_{i}"
+            name = str(segment["segment"])
+            store.add(
+                f"{prefix}_name", f"{segment_column}: {name}", name,
+                "segment_compare", group=name,
+            )
+            for key in ("count", "mean", "median", "std", "min", "max"):
+                value = segment.get(key)
+                if not finite(value):
+                    continue
+                metric = "count" if key == "count" else f"{key}({metric_name})"
+                store.add(
+                    f"{prefix}_{key}", f"{name}: {metric}", value,
+                    "segment_compare", digits=0 if key == "count" else 6,
+                    metric=metric, group=name,
+                )
+            lift = segment.get("lift_vs_overall_pct")
+            if finite(lift):
+                store.add(
+                    f"{prefix}_lift", f"{name}: lift vs overall (%)", lift,
+                    "segment_compare", display=f"{lift:.2f}%",
+                    metric="lift_vs_overall_pct", group=name, unit="pct",
+                )
+
     for sql_tool in ("sql_query", "text_to_sql"):
         if sql_tool not in executed_tools:
             continue
@@ -315,6 +353,8 @@ def populate_evidence_from_payload(
         rows = qres.get("rows") or []
         cols = list(qres.get("columns") or [])
         for r_idx, row in enumerate(rows[:20]):
+            if isinstance(row, (list, tuple)) and len(row) == len(cols):
+                row = dict(zip(cols, row, strict=True))
             if not isinstance(row, dict):
                 continue
             row_group: str | None = None

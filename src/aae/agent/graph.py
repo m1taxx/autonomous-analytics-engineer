@@ -437,6 +437,22 @@ def _build_evidence_reply(
                     f"(n = [[ev_group_{i}_count]])."
                 )
 
+    if "segment_compare" in executed_tools:
+        segments = (payload.get("workspace_results") or {}).get("segment_compare")
+        if isinstance(segments, dict) and segments.get("segments"):
+            title = "Сравнение групп" if ru else "Segment comparison"
+            parts.append(
+                f"**{title}**: {segments['metric_column']} "
+                f"by {segments['segment_column']}."
+            )
+            label = "среднее" if ru else "mean"
+            for i, _ in enumerate(segments["segments"][:20]):
+                parts.append(
+                    f"**[[ev_segment_{i}_name]]**: "
+                    f"{label} [[ev_segment_{i}_mean]] "
+                    f"(n = [[ev_segment_{i}_count]])."
+                )
+
     if "sql_query" in executed_tools:
         sql_res = (payload.get("workspace_results") or {}).get("sql_query") or {}
         if sql_res:

@@ -7,7 +7,7 @@ import json
 import math
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 
@@ -802,6 +802,30 @@ def _apply_sort(
         return rows
 
 
+def _canonical_chart_source(spec: ChartSpec, ctx: dict[str, Any]) -> ChartSpec:
+    """Repair an exact current execution ID only if its source is unambiguous."""
+    current_exec = ctx.get("execution_id")
+    if spec.source_step_id or not current_exec or spec.data_ref != current_exec:
+        return spec
+    snapshots = ctx.get("result_snapshots") or {}
+    if not isinstance(snapshots, dict):
+        return spec
+    matches = [
+        (sid, snap)
+        for sid, snap in snapshots.items()
+        if isinstance(snap, dict)
+        and snap.get("execution_id") == current_exec
+        and snap.get("dataset_fingerprint") == ctx.get("dataset_fingerprint")
+        and snap.get("dataset") == ctx.get("source_name")
+        and snap.get("rows")
+        and snap.get("tool")
+    ]
+    if len(matches) != 1:
+        return spec
+    sid, snap = matches[0]
+    return replace(spec, data_ref=str(snap["tool"]), source_step_id=str(sid))
+
+
 def validate_and_build_plotly_figure(
     spec: ChartSpec,
     ctx: dict[str, Any],
@@ -809,6 +833,7 @@ def validate_and_build_plotly_figure(
     resolved_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Validate ChartSpec fields against verified rows and build a Plotly figure."""
+    spec = _canonical_chart_source(spec, ctx)
     if resolved_rows is not None:
         rows, err = resolved_rows, None
     else:
@@ -1209,6 +1234,7 @@ def build_artifacts_from_turn(
     warnings: list[str] = []
 
     for idx, spec in enumerate(chart_specs, start=1):
+        spec = _canonical_chart_source(spec, ctx)
         # Strictly resolve rows ONCE from immutable snapshot; never silently
         # substitute the latest tool call when multiple snapshots match.
         rows, row_err = resolve_verified_rows(
@@ -1458,7 +1484,12 @@ def build_artifacts_from_turn(
                                 verified=True,
                                 table_data={
                                     "columns": list(qres["columns"]),
-                                    "rows": list(qres["rows"][:100]),
+                                    "rows": [
+                                        [row.get(col) for col in qres["columns"]]
+                                        if isinstance(row, dict) else list(row)
+                                        for row in qres["rows"][:100]
+                                        if isinstance(row, (dict, list, tuple))
+                                    ],
                                     "row_count": int(
                                         qres.get("row_count", len(qres["rows"]))
                                     ),
@@ -1468,6 +1499,54 @@ def build_artifacts_from_turn(
                         ],
                     ).to_dict()
                 )
+
+    # Preserve computed segment comparisons independently of later SQL/LLM errors.
+    for idx, (sid, snap) in enumerate(snapshots.items(), start=1):
+        if (
+            not isinstance(snap, dict)
+            or snap.get("tool") != "segment_compare"
+            or snap.get("execution_id") != current_exec
+            or snap.get("dataset_fingerprint") != current_fp
+            or snap.get("dataset") != current_dataset
+        ):
+            continue
+        columns = list(snap.get("columns") or [])
+        rows = [r for r in (snap.get("rows") or []) if isinstance(r, dict)]
+        if not columns or not rows:
+            continue
+        artifacts.append(
+            ArtifactRecord(
+                id=f"segment_table_{int(now * 1000)}_{idx}",
+                kind="table",
+                title="Segment Comparison",
+                dataset=current_dataset,
+                dataset_fingerprint=current_fp,
+                current_version=1,
+                versions=[
+                    ArtifactVersion(
+                        version=1,
+                        created_at=now,
+                        change_note="Computed segment statistics",
+                        source_step_id=str(sid),
+                        execution_id=current_exec,
+                        dataset=current_dataset,
+                        dataset_fingerprint=current_fp,
+                        research_scope=current_scope,
+                        params=snap.get("params"),
+                        filters=snap.get("filters"),
+                        verified=True,
+                        table_data={
+                            "columns": columns,
+                            "rows": [
+                                [r.get(col) for col in columns] for r in rows[:100]
+                            ],
+                            "row_count": int(snap.get("row_count", len(rows))),
+                            "truncated": len(rows) > 100,
+                        },
+                    )
+                ],
+            ).to_dict()
+        )
 
     if reply_text.strip():
         artifacts.append(

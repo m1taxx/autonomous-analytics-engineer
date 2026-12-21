@@ -31,7 +31,8 @@ _RESEARCH_PROMPT = (
     '"rationale": "<why this step>", "plan_revision": "<if adapting plan>"}\n'
     '  {"action": "design_chart", "chart_spec": {"chart_type": '
     '"line|bar|grouped_bar|stacked_bar|scatter|histogram|box|heatmap|funnel", '
-    '"data_ref": "<executed tool name>", "title": "...", "x_field": "...", '
+    '"data_ref": "<executed tool name>", "source_step_id": "<source_step_id>", '
+    '"title": "...", "x_field": "...", '
     '"y_fields": ["..."], "group_field": null, "rationale": "...", '
     '"target_artifact_id": "<optional existing artifact id to update>"}, '
     '"rationale": "<why this chart fits the question>"}\n'
@@ -40,6 +41,8 @@ _RESEARCH_PROMPT = (
     '"rationale": "<brief synthesis plan>"}\n'
     'Use \'text_to_sql\' with {"question": "..."} whenever custom aggregations, '
     "JOINs, filters, outlier exclusions, or window queries are needed. "
+    "For charts, copy data_ref from the observation tool and source_step_id "
+    "from its source_step_id. Never use execution_id as data_ref. "
     "If the user references an existing artifact, pass its id in "
     "target_artifact_id and recompute data first if filters/conditions changed. "
     "Write all human-readable fields ('goal', 'hypothesis', 'rationale', "
