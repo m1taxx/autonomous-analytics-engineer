@@ -28,7 +28,7 @@ from aae.agent.schema import (
     build_warehouse_schema_metadata,
 )
 from aae.agent.text_to_sql import run_text_to_sql
-from aae.agent.tools import validate_tool_call
+from aae.agent.tools import validate_column_references, validate_tool_call
 from aae.analytics import AnalyticsTable
 from aae.llm import DisabledProvider, LLMProvider
 
@@ -934,6 +934,21 @@ def run_research_loop(
                 continue
             break
 
+        column_error = validate_column_references(planned, table.columns)
+        if column_error:
+            prior_errors.append(column_error)
+            _emit_timeline_step(
+                timeline_steps, on_timeline_step,
+                step_id=f"step_{iterations}_{len(timeline_steps) + 1}_column_check",
+                action="planning", status="warn", duration_ms=plan_duration_ms,
+                tool=planned.tool, params=planned.params, summary=column_error,
+                decision=decision, warnings=[column_error],
+            )
+            if retries < cfg.max_plan_retries:
+                retries += 1
+                continue
+            break
+
         if not allow_charts and planned.tool in {"chart", "charts"}:
             terminal_reason = "Optional chart tool skipped in Fast mode."
             prior_errors.append(terminal_reason)
@@ -1019,7 +1034,9 @@ def run_research_loop(
                 if adaptive:
                     prior_errors.append(
                         "Result already available; inspect reused evidence. "
-                        "Return finish if sufficient, otherwise choose a new check."
+                        + ("Choose a new numeric computation for the dashboard."
+                           if dashboard_requested and not ctx.get("dashboard_specs")
+                           else "Return finish if sufficient, or choose a new check.")
                     )
                 if consecutive_reuses >= 2:
                     if adaptive:

@@ -183,8 +183,8 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
                         {step.goal}
                       </p>
                     )}
-                    {!step.goal && step.summary && (
-                      <p className="mt-1 truncate text-xs text-[var(--aae-text-muted)]">
+                    {(!step.goal || step.status === "error" || step.status === "warn") && step.summary && (
+                      <p className={`mt-1 text-xs text-[var(--aae-text-muted)] ${step.status === "error" || step.status === "warn" ? "whitespace-normal break-words" : "truncate"}`}>
                         {step.summary}
                       </p>
                     )}

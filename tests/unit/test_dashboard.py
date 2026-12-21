@@ -17,7 +17,8 @@ from aae.agent.dashboard import (
 )
 from aae.agent.live_research import run_live_research_turn, stream_live_research
 from aae.agent.models import EvidenceRef
-from aae.agent.research import parse_research_step
+from aae.agent.research import _research_response_schema, parse_research_step
+from aae.agent.tools import validate_column_references, validate_tool_call
 from aae.analytics import AnalyticsTable
 from aae.llm import LLMRequest, LLMResponse
 
@@ -148,14 +149,39 @@ def test_dashboard_planning_context_has_no_sql_cell_data_for_remote_models() -> 
     assert "rows" not in cloud["sources"][0]
 
 
+def test_column_contract_uses_exact_names_not_aggregation_expressions() -> None:
+    schema = _research_response_schema(primary_columns=["region", "revenue"])
+    branch = next(
+        branch for branch in schema["anyOf"]
+        if branch["properties"].get("tool", {}).get("enum") == ["group_agg"]
+    )
+    props = branch["properties"]["params"]["properties"]
+    assert props["metric"]["enum"] == ["region", "revenue"]
+    assert props["group_by"]["enum"] == ["region", "revenue"]
+    call, error = validate_tool_call(
+        "group_agg", {"group_by": "region", "metric": "mean(revenue)"}
+    )
+    assert error is None and call is not None
+    error = validate_column_references(call, ("region", "revenue"))
+    assert error and "group_agg.metric" in error and "region, revenue" in error
+    call, error = validate_tool_call(
+        "group_agg", {"group_by": "region", "metric": "revenue", "agg": "mean"}
+    )
+    assert error is None and call is not None
+    assert validate_column_references(call, ("region", "revenue")) is None
+
+
 class _DashboardProvider:
     provider_name = "mock"
     model = "mock-dashboard"
     is_external = False
 
-    def __init__(self, *, early_attempt: bool = False) -> None:
+    def __init__(
+        self, *, early_attempt: bool = False, invalid_metric: bool = False,
+    ) -> None:
         self.plans = 0
         self.early_attempt = early_attempt
+        self.invalid_metric = invalid_metric
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         if request.task_type != "agent_research_step":
@@ -180,7 +206,15 @@ class _DashboardProvider:
             # A provider may ignore its structured-output schema. The runtime
             # must reject the premature design and permit further research.
             decision = {"action": "design_dashboard", "dashboard_spec": recipe()}
+        elif self.plans == 2 and self.invalid_metric:
+            assert "profile" not in request.payload["available_tools"]
+            decision = {
+                "action": "call_tool", "tool": "group_agg",
+                "params": {"group_by": "region", "metric": "mean(revenue)"},
+            }
         elif not available["ready"]:
+            if self.invalid_metric:
+                assert "group_agg.metric" in request.payload["errors_to_fix"][-1]
             decision = {
                 "action": "call_tool", "tool": "group_agg",
                 "params": {"group_by": "region", "metric": "revenue", "agg": "mean"},
@@ -232,7 +266,7 @@ def test_dashboard_action_and_runtime_sync_sse() -> None:
         step["action"] == "design_dashboard" and step["status"] == "ok"
         for step in result["timeline"]
     )
-    streaming_provider = _DashboardProvider()
+    streaming_provider = _DashboardProvider(invalid_metric=True)
     chunks = list(stream_live_research(
         table, "Create a dashboard", research_mode="deep",
         llm_provider_factory=lambda: streaming_provider, heartbeat_interval_s=0.2,

@@ -8,7 +8,7 @@ from typing import Any
 
 from aae.agent.dashboard import dashboard_response_schema, parse_dashboard_spec
 from aae.agent.hypotheses import HYPOTHESIS_TEST_SCHEMA, parse_hypothesis_test
-from aae.agent.tools import TOOL_SCHEMAS, validate_tool_call
+from aae.agent.tools import COLUMN_PARAMETERS, TOOL_SCHEMAS, validate_tool_call
 from aae.llm import LLMProvider
 from aae.llm.models import LLMRequest
 
@@ -97,6 +97,9 @@ _RESEARCH_PROMPT = (
     "Empty params are {}. "
     "For segment_compare, use segment_column and metric_column; for group_agg, "
     "use group_by and metric. These are different tool contracts. "
+    "Column parameters must be exact primary-table column names, not aliases, "
+    "functions or expressions. For group_agg, metric is a column and agg is "
+    "the function (mean, sum, count, etc.). Never set metric to mean(column). "
     "The action is always an allowed action name, NEVER a tool name. "
     "For dashboards, choose 2–6 meaningful tiles in scan order, with 1–3 charts. "
     "Use span 1 (half width) or 2 (full width); put key metrics before detail. "
@@ -291,6 +294,8 @@ def _parameter_schema(value: Any) -> Any:
 
 def _research_response_schema(
     *, allow_charts: bool = True, allow_dashboard: bool = False,
+    primary_columns: list[str] | None = None,
+    omit_profile: bool = False,
 ) -> dict[str, Any]:
     """Match each action and tool to its actual argument schema."""
     from aae.agent.artifacts import ALLOWED_CHART_TYPES
@@ -317,16 +322,30 @@ def _research_response_schema(
             "additionalProperties": False,
         }
 
+    def tool_params(name: str, meta: dict[str, Any]) -> dict[str, Any]:
+        params = _parameter_schema(meta["parameters"])
+        if primary_columns:
+            for key in COLUMN_PARAMETERS.get(name, ()):
+                prop = params["properties"][key]
+                if key == "columns":
+                    for option in prop.get("anyOf", [prop]):
+                        if option.get("type") == "array":
+                            option["items"]["enum"] = primary_columns
+                else:
+                    prop["enum"] = primary_columns
+        return params
+
     branches = [
         branch(
             "call_tool",
             {
                 "tool": {"type": "string", "enum": [name]},
-                "params": _parameter_schema(meta["parameters"]),
+                "params": tool_params(name, meta),
             },
             ["tool", "params"],
         )
         for name, meta in TOOL_SCHEMAS.items()
+        if not (omit_profile and name == "profile")
     ]
     chart_properties: dict[str, Any] = {
         "chart_type": {"type": "string", "enum": sorted(ALLOWED_CHART_TYPES)},
@@ -489,6 +508,24 @@ def decide_next_research_step(
     allow_dashboard = (
         execution_policy is None or execution_policy.get("allow_dashboard", False)
     )
+    primary_columns = [
+        col["name"] for col in schema.get("columns", [])
+        if isinstance(col, dict) and isinstance(col.get("name"), str)
+    ]
+    if primary_columns:
+        payload["primary_table_columns"] = primary_columns
+    omit_profile = bool(
+        execution_policy and execution_policy.get("dashboard_requested")
+        and not execution_policy.get("dashboard_ready")
+        and any(obs.get("tool") == "profile" and obs.get("status") == "ok"
+                for obs in observations)
+    )
+    if omit_profile:
+        payload["available_tools"].pop("profile", None)
+        payload["dashboard_guidance"] = (
+            "Profile is already available. Choose a new computation using "
+            "primary_table_columns; a dashboard needs numeric chart data."
+        )
     if dashboard_context is not None:
         payload["dashboard_context"] = dashboard_context
     if execution_policy is not None:
@@ -570,7 +607,8 @@ def decide_next_research_step(
                 cancel_event=cancel_event,
                 response_schema=(
                     _research_response_schema(
-                        allow_charts=allow_charts, allow_dashboard=allow_dashboard
+                        allow_charts=allow_charts, allow_dashboard=allow_dashboard,
+                        primary_columns=primary_columns, omit_profile=omit_profile,
                     )
                     if not is_provider_external_effective(provider)
                     else None
