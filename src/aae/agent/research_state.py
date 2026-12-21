@@ -207,7 +207,8 @@ class ResearchState:
             "completed_parts": completed[:8],
             "remaining_parts": remaining[:8],
             "evidence_sufficient": (
-                bool(ev_sufficient) if ev_sufficient is not None else not remaining and not needs_more
+                bool(ev_sufficient)
+                if ev_sufficient is not None else not remaining and not needs_more
             ),
             "needs_more_checks": needs_more,
             "limitations": limitations[:6],

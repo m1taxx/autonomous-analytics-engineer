@@ -892,7 +892,9 @@ def run_research_loop(
                     )
                 if consecutive_reuses >= 2:
                     if adaptive:
-                        terminal_reason = "Repeated tool calls made no research progress."
+                        terminal_reason = (
+                            "Repeated tool calls made no research progress."
+                        )
                     break
                 continue
             else:
@@ -1152,7 +1154,9 @@ def run_research_loop(
             on_tool_event(obs)
         if status == "ok" and decision.get("finish_after"):
             if adaptive and not state.evidence_ids:
-                prior_errors.append("No validated evidence registered; continue research.")
+                prior_errors.append(
+                    "No validated evidence registered; continue research."
+                )
                 continue
             explicitly_finished = True
             break
@@ -1168,14 +1172,18 @@ def run_research_loop(
             prior_errors = []
         else:
             terminal_reason = terminal_reason or (
-                prior_errors[-1] if prior_errors else "Research iteration/tool limit reached."
+                prior_errors[-1]
+                if prior_errors else "Research iteration/tool limit reached."
             )
             mark_incomplete(terminal_reason)
 
     return ResearchLoopResult(
         plan_mode=(
-            ("research_incomplete" if prior_errors or (adaptive and not explicitly_finished)
-             else "llm_research")
+            (
+                "research_incomplete"
+                if prior_errors or (adaptive and not explicitly_finished)
+                else "llm_research"
+            )
             if executed_tools
             else "deterministic_fallback"
         ),

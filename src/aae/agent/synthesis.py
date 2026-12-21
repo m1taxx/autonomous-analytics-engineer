@@ -1236,7 +1236,9 @@ def synthesize_research_answer(
                     candidate_text, store
                 )
                 _, repair_diags, repair_kept, _, repair_hyp, repair_rec = (
-                    _verify_and_partition_sentences(candidate_text, store, partial=False)
+                    _verify_and_partition_sentences(
+                        candidate_text, store, partial=False
+                    )
                 )
                 repair_ok = repair_ok and not repair_diags and repair_kept > 0
         build_and_emit_usage(
@@ -1250,7 +1252,9 @@ def synthesize_research_answer(
         )
         if repair_ok:
             if candidate_claims:
-                has_hyp = any(c.get("claim_type") == "hypothesis" for c in repair_verified)
+                has_hyp = any(
+                    c.get("claim_type") == "hypothesis" for c in repair_verified
+                )
                 has_rec = any(
                     c.get("claim_type") == "recommendation" for c in repair_verified
                 )

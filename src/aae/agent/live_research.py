@@ -877,7 +877,9 @@ def stream_live_research(
                     history=history,
                     timeout_s=active_limits.llm_timeout_s,
                     max_repair_attempts=max_repairs,
-                    allow_optional_chart=mode_name != "fast" or requested_chart(message),
+                    allow_optional_chart=(
+                        mode_name != "fast" or requested_chart(message)
+                    ),
                     budget=budget,
                     on_token=_on_token,
                     active_artifacts=active_artifacts,

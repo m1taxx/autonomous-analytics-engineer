@@ -412,7 +412,9 @@ def decide_next_research_step(
         "history": history[-4:],
         "available_tools": _compact_tool_catalog(),
     }
-    allow_charts = execution_policy is None or execution_policy.get("allow_charts", True)
+    allow_charts = (
+        execution_policy is None or execution_policy.get("allow_charts", True)
+    )
     if execution_policy is not None:
         payload["execution_policy"] = execution_policy
         if not allow_charts:
