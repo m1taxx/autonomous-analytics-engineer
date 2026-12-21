@@ -420,3 +420,153 @@ def test_extract_and_synthesize_structured_claims_end_to_end() -> None:
     assert synth.claims_rejected == []
     assert "250" in synth.text
     assert "Recommendation:" in synth.text
+
+
+def test_scoped_evidence_preserves_filtered_sql_results() -> None:
+    from aae.agent.evidence import (
+        merge_research_evidence,
+        populate_evidence_from_payload,
+        scope_step_evidence,
+    )
+
+    def make_store(flag: int, value: float) -> EvidenceStore:
+        store = EvidenceStore()
+        populate_evidence_from_payload(
+            store,
+            {
+                "rows": 4,
+                "columns": 3,
+                "workspace_results": {
+                    "sql_query": {
+                        "sql": f"SELECT region, AVG(sales) AS mean FROM dataset "
+                        f"WHERE flagged = {flag} GROUP BY region",
+                        "columns": ["region", "mean"],
+                        "rows": [["North", value]],
+                        "row_count": 1,
+                    },
+                },
+            },
+            ["sql_query"],
+        )
+        return store
+
+    first, second = make_store(0, 125.0), make_store(1, 75.0)
+    snapshots = {
+        "a": scope_step_evidence(
+            first, tool="sql_query", step_id="a", execution_id="exec",
+            dataset_fingerprint="fp",
+        ),
+        "b": scope_step_evidence(
+            second, tool="sql_query", step_id="b", execution_id="exec",
+            dataset_fingerprint="fp",
+        ),
+        "foreign": scope_step_evidence(
+            first, tool="sql_query", step_id="foreign", execution_id="exec",
+            dataset_fingerprint="other",
+        ),
+    }
+    merged = merge_research_evidence(
+        second, snapshots, execution_id="exec", dataset_fingerprint="fp"
+    )
+    assert merged.get("ev_sql_query_r0_mean") is None
+    refs = [r for r in merged.all() if r.metric == "mean"]
+    assert len(refs) == 2
+    a, b = refs
+    assert a.id != b.id
+    assert a.value == 125.0 and b.value == 75.0
+    assert a.conditions != b.conditions
+    assert all(r.dataset_fingerprint == "fp" for r in refs)
+    good = StructuredClaim(
+        claim_type="fact", text=f"North mean: [[{a.id}]].",
+        metric="mean", group="North", unit="number",
+        conditions=a.conditions, evidence_id=a.id,
+    )
+    wrong_filter = StructuredClaim(
+        claim_type="fact", text=f"North mean: [[{a.id}]].",
+        metric="mean", group="North", unit="number",
+        conditions=b.conditions, evidence_id=a.id,
+    )
+    wrong_value = StructuredClaim(
+        claim_type="fact", text="North mean: 75.0.",
+        metric="mean", group="North", unit="number",
+        conditions=a.conditions, evidence_id=a.id,
+    )
+    verified, rejected, _ = validate_structured_claims(
+        [good, wrong_filter, wrong_value], merged
+    )
+    assert len(verified) == 1
+    assert {r["reason"] for r in rejected} == {
+        "conditions_mismatch", "unsupported_number",
+    }
+
+
+def test_claim_cannot_borrow_significance_from_other_metric() -> None:
+    store = EvidenceStore()
+    store.add(
+        "ev_ab_prop_0_p", "D1 p-value", 0.2, "ab", metric="D1"
+    )
+    store.add(
+        "ev_ab_prop_0_status", "D1 status", "not_significant", "ab"
+    )
+    store.add(
+        "ev_ab_prop_1_status", "D7 status", "significant", "ab"
+    )
+    positive = StructuredClaim(
+        claim_type="fact", text="D1 difference is statistically significant.",
+        metric="D1", evidence_id="ev_ab_prop_0_p", unit="number",
+    )
+    negative = StructuredClaim(
+        claim_type="fact", text="D1 difference is not statistically significant.",
+        metric="D1", evidence_id="ev_ab_prop_0_p", unit="number",
+    )
+    verified, rejected, _ = validate_structured_claims(
+        [positive, negative], store
+    )
+    assert len(verified) == 1
+    assert rejected[0]["reason"] == "invalid_statistical_conclusion"
+
+
+def test_claim_cannot_borrow_small_integer_from_other_metric() -> None:
+    store = EvidenceStore()
+    store.add("ev_a", "North count", 2, "group_agg", group="North", metric="count")
+    store.add("ev_b", "South count", 3, "group_agg", group="South", metric="count")
+    claim = StructuredClaim(
+        claim_type="fact", text="North count is 3.", metric="count",
+        group="North", evidence_id="ev_a", unit="number",
+    )
+    verified, rejected, _ = validate_structured_claims([claim], store)
+    assert not verified
+    assert rejected[0]["reason"] == "unsupported_number"
+
+
+def test_loop_preserves_evidence_from_two_sql_steps() -> None:
+    from aae.agent.evidence import merge_research_evidence
+
+    sqls = [
+        "SELECT region, SUM(sales) AS total FROM dataset GROUP BY region",
+        "SELECT region, SUM(sales) AS total FROM dataset WHERE orders > 2 "
+        "GROUP BY region",
+    ]
+    provider = _SequenceProvider([
+        json.dumps({
+            "action": "call_tool", "tool": "sql_query",
+            "params": {"sql": sql}, "goal": "Calculate regional sales",
+        })
+        for sql in sqls
+    ] + ['{"action":"finish"}'])
+    result = run_research_loop(
+        _sample_table(), "Compare unfiltered and filtered sales totals",
+        provider=provider,
+        limits=AgentLimits(max_iterations=5, max_tool_calls=5, max_plan_retries=3),
+    )
+    assert result.executed_tools.count("sql_query") == 2
+    snapshots = result.ctx["step_evidence"]
+    assert len(snapshots) == 2
+    merged = merge_research_evidence(
+        EvidenceStore(), snapshots,
+        execution_id=result.ctx["execution_id"],
+        dataset_fingerprint=result.ctx["dataset_fingerprint"],
+    )
+    north = [r for r in merged.all() if r.metric == "total" and r.group == "North"]
+    assert {r.value for r in north} == {250.0, 150.0}
+    assert len({r.id for r in north}) == 2

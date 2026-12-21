@@ -1,11 +1,78 @@
 """Deterministic ResultValidator for agentic analytical outputs."""
 
 import math
+import re
 from typing import Any
 
 from aae.agent.evidence import EvidenceStore, resolve_evidence_refs
-from aae.agent.models import ValidationCheck
+from aae.agent.models import EvidenceRef, ValidationCheck
 from aae.agent.reasoning import finite, probability
+
+
+_STAT_SIGNIFICANT_RE = re.compile(
+    r"("
+    r"\bstatistically\s+significant\b|\bsignificant\s+difference\b|\bsignificantly\s+"
+    r"(?:higher|lower|better|worse|different|outperform\w*)\b|"
+    r"статистически\s+значим\w*|статистично\s+значущ\w*|"
+    r"значим\w*\s+различи\w*|значущ\w*\s+різниц\w*|"
+    r"значимо\s+(?:выше|ниже|лучше|хуже|отличается)|"
+    r"значуще\s+(?:вище|нижче|краще|гірше|відрізняється)"
+    r")",
+    re.IGNORECASE,
+)
+
+_STAT_NEGATION_RE = re.compile(
+    r"\b(not|no|never|without|insignificant|не|нет|ні|незначим\w*|незначущ\w*)\s+"
+    r"(?:\w+\s+){0,2}(?:statistically\s+|статистически\s+|статистично\s+)?$",
+    re.IGNORECASE,
+)
+
+def check_statistical_conclusion(
+    sentence: str, store: EvidenceStore, *, evidence_ref: EvidenceRef | None = None,
+    strict: bool = False,
+) -> str | None:
+    """Check scoped A/B inference rather than unrelated significant metrics."""
+    match = _STAT_SIGNIFICANT_RE.search(sentence)
+    if not match:
+        return None
+    prefix = sentence[max(0, match.start() - 28):match.start()]
+    negated = bool(_STAT_NEGATION_RE.search(prefix))
+    status_refs = [
+        ref for ref in store.all()
+        if (ref.base_id or ref.id).startswith("ev_ab_")
+        and (ref.base_id or ref.id).endswith("_status")
+    ]
+    if strict:
+        test = re.match(
+            r"^(ev_ab_(?:prop|cont)_\d+)_",
+            (evidence_ref.base_id or evidence_ref.id) if evidence_ref else "",
+        )
+        status_refs = [
+            ref for ref in status_refs
+            if test is not None
+            and (ref.base_id or ref.id) == f"{test.group(1)}_status"
+            and evidence_ref is not None
+            and ref.source_step_id == evidence_ref.source_step_id
+            and ref.execution_id == evidence_ref.execution_id
+            and ref.dataset_fingerprint == evidence_ref.dataset_fingerprint
+        ]
+        wanted = "not_significant" if negated else "significant"
+        if status_refs and all(
+            str(ref.display).lower() == wanted for ref in status_refs
+        ):
+            return None
+        return "Statistical conclusion is not supported by the linked test evidence."
+    # Legacy prose has no explicit binding: resolve the mentioned metric, or
+    # require agreement of all available statuses rather than borrowing one.
+    named = [
+        ref for ref in status_refs
+        if ref.label.removesuffix(" inference status").lower() in sentence.lower()
+    ]
+    applicable = named or status_refs
+    wanted = "not_significant" if negated else "significant"
+    if applicable and all(str(ref.display).lower() == wanted for ref in applicable):
+        return None
+    return "Sentence claims statistical significance, but evidence does not confirm it."
 
 
 def _is_valid_prob(value: Any) -> bool:
@@ -219,14 +286,16 @@ def validate_synthesized_text(
     )
 
 
-def _extract_candidate_numbers(text: str) -> list[tuple[str, float, str]]:
+def _extract_candidate_numbers(
+    text: str, *, include_small_integers: bool = False
+) -> list[tuple[str, float, str]]:
     import re
 
     stripped = re.sub(r"\bv\d+\.\d+(?:\.\d+)?\b", " ", text, flags=re.IGNORECASE)
     stripped = re.sub(r"\bD\d+\b", " ", stripped)
     stripped = re.sub(r"\[unverified:[^\]]+\]", " ", stripped)
     matches: list[tuple[str, float, str]] = []
-    pattern = r"(?<![A-Za-z_])([-\u2212+]?\d[\d,]*(?:\.\d+)?(?:%| pp| п\.п\.)?)"
+    pattern = r"(?<![A-Za-z_0-9])([-\u2212+]?\d[\d,]*(?:\.\d+)?(?:%| pp| п\.п\.)?)"
     for raw in re.findall(pattern, stripped):
         unit = "pct" if raw.endswith("%") else (
             "pp" if raw.endswith((" pp", " п.п.")) else "number"
@@ -239,7 +308,7 @@ def _extract_candidate_numbers(text: str) -> list[tuple[str, float, str]]:
             continue
         if not math.isfinite(val):
             continue
-        if "." in raw or unit != "number" or abs(val) >= 10:
+        if include_small_integers or "." in raw or unit != "number" or abs(val) >= 10:
             matches.append((raw, val, unit))
     return matches
 
@@ -267,12 +336,15 @@ def _store_numeric_pool(
 
 
 def verify_numeric_claims(
-    text: str, store: EvidenceStore, *, rel_tol: float = 0.015, abs_tol: float = 0.02
+    text: str, store: EvidenceStore, *, rel_tol: float = 0.015, abs_tol: float = 0.02,
+    include_small_integers: bool = False
 ) -> tuple[list[str], ValidationCheck]:
     """Verify numeric claims with strict sign and unit-type matching."""
     pct_pool, num_pool, pp_pool = _store_numeric_pool(store)
     unverified: list[str] = []
-    for raw, val, unit in _extract_candidate_numbers(text):
+    for raw, val, unit in _extract_candidate_numbers(
+        text, include_small_integers=include_small_integers
+    ):
         pool = pct_pool if unit == "pct" else pp_pool if unit == "pp" else num_pool
         matched = any(
             math.isclose(val, expected, rel_tol=rel_tol, abs_tol=abs_tol)

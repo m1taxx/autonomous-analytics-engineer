@@ -190,6 +190,10 @@ class EvidenceRef:
     group: str | None = None
     unit: str | None = None
     conditions: str | None = None
+    source_step_id: str | None = None
+    execution_id: str | None = None
+    dataset_fingerprint: str | None = None
+    base_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -207,6 +211,10 @@ class EvidenceRef:
             payload["unit"] = self.unit
         if self.conditions is not None:
             payload["conditions"] = self.conditions
+        for key in ("source_step_id", "execution_id", "dataset_fingerprint", "base_id"):
+            value = getattr(self, key)
+            if value is not None:
+                payload[key] = value
         return payload
 
 

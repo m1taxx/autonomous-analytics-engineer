@@ -11,7 +11,11 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 from aae.agent.artifacts import ChartSpec, build_artifacts_from_turn
-from aae.agent.evidence import EvidenceStore, populate_evidence_from_payload
+from aae.agent.evidence import (
+    EvidenceStore,
+    merge_research_evidence,
+    populate_evidence_from_payload,
+)
 from aae.agent.graph import (
     _deterministic_plan,
     run_agent_turn,
@@ -446,6 +450,11 @@ def run_live_research_turn(
     payload = _build_research_payload(table, result)
     store = EvidenceStore()
     populate_evidence_from_payload(store, payload, result.executed_tools)
+    store = merge_research_evidence(
+        store, result.ctx.get("step_evidence", {}),
+        execution_id=payload.get("execution_id"),
+        dataset_fingerprint=payload.get("dataset_fingerprint"),
+    )
     checks: list[ValidationCheck] = []
     validation_ok = False
     if result.executed_tools:
@@ -765,6 +774,11 @@ def stream_live_research(
         payload = _build_research_payload(table, result)
         store = EvidenceStore()
         populate_evidence_from_payload(store, payload, result.executed_tools)
+        store = merge_research_evidence(
+            store, result.ctx.get("step_evidence", {}),
+            execution_id=payload.get("execution_id"),
+            dataset_fingerprint=payload.get("dataset_fingerprint"),
+        )
         if store.all():
             yield _sse("evidence", {"items": store.to_list()})
 

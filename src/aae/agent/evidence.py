@@ -1,7 +1,9 @@
 """Structured Evidence References for verifiable numeric grounding."""
 
+import hashlib
 import math
 import re
+from dataclasses import replace
 from typing import Any
 
 from aae.agent.models import EvidenceRef
@@ -77,8 +79,15 @@ class EvidenceStore:
             unit=inferred_unit,
             conditions=conditions,
         )
-        self._items[ev_id] = ref
+        self._items[ref.id] = ref
         return ref
+
+    def register(self, ref: EvidenceRef) -> None:
+        """Import an immutable server-side reference; never overwrite a collision."""
+        previous = self._items.get(ref.id)
+        if previous is not None and previous != ref:
+            raise ValueError(f"Conflicting evidence ID: {ref.id}")
+        self._items[ref.id] = ref
 
     def get(self, ev_id: str) -> EvidenceRef | None:
         return self._items.get(ev_id)
@@ -88,6 +97,73 @@ class EvidenceStore:
 
     def to_list(self) -> list[dict[str, Any]]:
         return [item.to_dict() for item in self._items.values()]
+
+
+def scope_step_evidence(
+    store: EvidenceStore,
+    *,
+    tool: str,
+    step_id: str,
+    execution_id: str,
+    dataset_fingerprint: str,
+) -> tuple[EvidenceRef, ...]:
+    """Freeze evidence under an execution/step identity, excluding other tools."""
+    namespace = hashlib.sha256(
+        f"{dataset_fingerprint}:{execution_id}:{step_id}".encode()
+    ).hexdigest()[:20]
+    return tuple(
+        replace(
+            ref,
+            id=(
+                f"ev_s_{namespace}_{ref.id.removeprefix('ev_')}"
+                if len(ref.id) <= 70
+                else f"ev_s_{namespace}_{hashlib.sha256(ref.id.encode()).hexdigest()}"
+            ),
+            base_id=ref.id,
+            source_step_id=step_id,
+            execution_id=execution_id,
+            dataset_fingerprint=dataset_fingerprint,
+        )
+        for ref in store.all()
+        if ref.source == tool
+    )
+
+
+def merge_research_evidence(
+    latest: EvidenceStore,
+    snapshots: dict[str, tuple[EvidenceRef, ...]],
+    *,
+    execution_id: str | None,
+    dataset_fingerprint: str | None,
+) -> EvidenceStore:
+    """Preserve all accepted step results; suppress ambiguous legacy aliases."""
+    accepted = [
+        ref
+        for step_id, refs in snapshots.items()
+        for ref in refs
+        if ref.source_step_id == step_id
+        and ref.execution_id == execution_id
+        and ref.dataset_fingerprint == dataset_fingerprint
+    ]
+    steps: dict[str, set[str]] = {}
+    for ref in accepted:
+        steps.setdefault(ref.source, set()).add(str(ref.source_step_id))
+    merged = EvidenceStore()
+    for ref in latest.all():
+        candidates = [r for r in accepted if r.base_id == ref.id]
+        if len(steps.get(ref.source, set())) <= 1 and (
+            not candidates or all(
+                replace(
+                    r, id=ref.id, base_id=None, source_step_id=None,
+                    execution_id=None, dataset_fingerprint=None,
+                ) == ref
+                for r in candidates
+            )
+        ):
+            merged.register(ref)
+    for ref in accepted:
+        merged.register(ref)
+    return merged
 
 
 def populate_evidence_from_payload(
@@ -338,7 +414,11 @@ def populate_evidence_from_payload(
         if not isinstance(qres, dict):
             continue
         sql_text = str(raw_sql.get("sql") or qres.get("sql") or "").strip()
-        cond = f"sql:{sql_text[:120]}" if sql_text else None
+        # Preserve the complete predicate identity without long prompt payloads.
+        cond = (
+            f"sql:{sql_text}" if len(sql_text) <= 180
+            else "sql_sha256:" + hashlib.sha256(sql_text.encode()).hexdigest()
+        ) if sql_text else None
         row_count = qres.get("row_count")
         if row_count is not None:
             store.add(
@@ -368,6 +448,11 @@ def populate_evidence_from_payload(
                 if isinstance(cell, bool) or not isinstance(cell, (int, float)):
                     continue
                 safe_col = re.sub(r"[^a-zA-Z0-9_]", "_", str(col))
+                if sum(
+                    re.sub(r"[^a-zA-Z0-9_]", "_", str(c)) == safe_col
+                    for c in cols
+                ) > 1:
+                    safe_col += f"_col_{cols.index(col)}"
                 store.add(
                     f"ev_{sql_tool}_r{r_idx}_{safe_col}",
                     f"{sql_tool} row {r_idx + 1} {col}",

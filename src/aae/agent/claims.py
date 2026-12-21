@@ -10,7 +10,12 @@ from typing import Any, Literal
 
 from aae.agent.evidence import EvidenceStore, resolve_evidence_refs
 from aae.agent.models import EvidenceRef, ValidationCheck
-from aae.agent.validator import _extract_candidate_numbers, verify_claims_with_context
+from aae.agent.validator import (
+    _extract_candidate_numbers,
+    check_statistical_conclusion,
+    verify_claims_with_context,
+    verify_numeric_claims,
+)
 
 ClaimType = Literal["fact", "comparison", "hypothesis", "recommendation", "limitation"]
 
@@ -168,20 +173,8 @@ def _ref_matches_group(claim_group: str | None, ref: EvidenceRef) -> bool:
 
 
 def _ref_matches_conditions(claim_cond: str | None, ref: EvidenceRef) -> bool:
-    if not claim_cond:
-        return True
-    if not ref.conditions:
-        return False
-    cc = _norm_token(claim_cond)
-    rc = _norm_token(ref.conditions)
-    if not cc:
-        return True
-    if not rc:
-        return False
-    tokens = [t for t in cc.split() if len(t) >= 2]
-    if not tokens:
-        return True
-    return all(t in rc for t in tokens)
+    # Filter literals/operators are significant, even single-character values.
+    return (claim_cond or "").strip() == (ref.conditions or "").strip()
 
 
 def _ref_matches_unit(claim_unit: str | None, ref: EvidenceRef) -> bool:
@@ -297,8 +290,50 @@ def validate_structured_claims(
                 )
                 continue
 
-            # Reject any raw unverified number typed directly inside the claim text.
-            ctx_issues, _ = verify_claims_with_context(resolved_text, store)
+            stat_issue = check_statistical_conclusion(
+                resolved_text, store, evidence_ref=ref, strict=True
+            )
+            if stat_issue:
+                rejected.append({
+                    **claim.to_dict(), "status": "rejected",
+                    "reason": "invalid_statistical_conclusion",
+                    "detail": stat_issue,
+                })
+                continue
+
+            # Explicit references must agree with this claim's binding.
+            bound = EvidenceStore()
+            bound.register(ref)
+            ref_ids = re.findall(r"\[\[(ev_[a-zA-Z0-9_]+)\]\]", claim.text)
+            bad_ref = False
+            for evidence_id in ref_ids:
+                if evidence_id == ref.id:
+                    continue
+                other = store.get(evidence_id)
+                if (
+                    claim.claim_type == "comparison"
+                    and other is not None
+                    and other.metric == ref.metric
+                    and other.unit == ref.unit
+                ):
+                    bound.register(other)
+                else:
+                    bad_ref = True
+            if bad_ref:
+                rejected.append({
+                    **claim.to_dict(), "status": "rejected",
+                    "reason": "evidence_binding_mismatch",
+                    "detail": "Claim refers to evidence outside its binding.",
+                })
+                continue
+            ctx_issues, _ = verify_claims_with_context(resolved_text, bound)
+            small_issues, small_check = verify_numeric_claims(
+                resolved_text, bound, include_small_integers=True
+            )
+            if small_issues:
+                ctx_issues.append(small_check.message)
+            global_issues, _ = verify_claims_with_context(resolved_text, store)
+            ctx_issues.extend(global_issues)
             if ctx_issues:
                 rejected.append(
                     {
@@ -342,6 +377,13 @@ def validate_structured_claims(
                     "detail": f"Unresolved refs: {', '.join(unresolved)}.",
                 }
             )
+            continue
+        stat_issue = check_statistical_conclusion(resolved_text, store, strict=True)
+        if stat_issue:
+            rejected.append({
+                **claim.to_dict(), "status": "rejected",
+                "reason": "invalid_statistical_conclusion", "detail": stat_issue,
+            })
             continue
         if _extract_candidate_numbers(resolved_text):
             ctx_issues, _ = verify_claims_with_context(resolved_text, store)

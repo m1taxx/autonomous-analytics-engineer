@@ -12,12 +12,17 @@ from aae.agent.claims import (
     render_structured_claims_natural,
     validate_structured_claims,
 )
-from aae.agent.evidence import EvidenceStore, resolve_evidence_refs
+from aae.agent.evidence import (
+    EvidenceStore,
+    populate_evidence_from_payload,
+    resolve_evidence_refs,
+)
 from aae.agent.graph import _build_evidence_reply
 from aae.agent.models import ValidationCheck
 from aae.agent.research_runner import ResearchLoopResult
 from aae.agent.validator import (
     _split_sentences,
+    check_statistical_conclusion,
     validate_synthesized_text,
     verify_claims_with_context,
 )
@@ -94,24 +99,6 @@ _RECOMMENDATION_RE = re.compile(
     re.IGNORECASE,
 )
 
-_STAT_SIGNIFICANT_RE = re.compile(
-    r"("
-    r"\bstatistically\s+significant\b|\bsignificant\s+difference\b|\bsignificantly\s+"
-    r"(?:higher|lower|better|worse|different|outperform\w*)\b|"
-    r"статистически\s+значим\w*|статистично\s+значущ\w*|"
-    r"значим\w*\s+различи\w*|значущ\w*\s+різниц\w*|"
-    r"значимо\s+(?:выше|ниже|лучше|хуже|отличается)|"
-    r"значуще\s+(?:вище|нижче|краще|гірше|відрізняється)"
-    r")",
-    re.IGNORECASE,
-)
-
-_STAT_NEGATION_RE = re.compile(
-    r"\b(not|no|never|without|insignificant|не|нет|ні|незначим\w*|незначущ\w*)\s+"
-    r"(?:\w+\s+){0,2}(?:statistically\s+|статистически\s+|статистично\s+)?$",
-    re.IGNORECASE,
-)
-
 _SYNTHESIS_PROMPT = (
     "You are an insightful senior data analyst answering the user's question in a "
     "natural, conversational style. "
@@ -155,7 +142,9 @@ _SYNTHESIS_PROMPT = (
     "`claim_type` (`fact`, `comparison`, `hypothesis`, `recommendation`, or "
     "`limitation`), `text` (using exact `[[ev_id]]` for factual values), and for "
     "`fact`/`comparison` also `evidence_id`, `metric`, `group`, `conditions`, and "
-    "`unit` matching the provided evidence."
+    "`unit` matching the provided evidence. Copy conditions exactly, including "
+    "any SQL fingerprint; never infer a filter from another step. Use the "
+    "step-scoped Evidence IDs from the evidence list."
 )
 
 _REPAIR_PROMPT = (
@@ -423,7 +412,8 @@ def _classify_reason_and_expected(
         statuses = [
             f"{ref.label}: {ref.display}"
             for ref in store.all()
-            if ref.id.startswith("ev_ab_") and ref.id.endswith("_status")
+            if (ref.base_id or ref.id).startswith("ev_ab_")
+            and (ref.base_id or ref.id).endswith("_status")
         ]
         return "invalid_statistical_conclusion", (
             "; ".join(statuses[:3]) if statuses else None
@@ -443,23 +433,7 @@ def _classify_reason_and_expected(
 
 
 def _check_statistical_conclusion(sentence: str, store: EvidenceStore) -> str | None:
-    """Flag claims of statistical significance contradicted by Evidence."""
-    match = _STAT_SIGNIFICANT_RE.search(sentence)
-    if not match:
-        return None
-    prefix = sentence[max(0, match.start() - 28) : match.start()]
-    if _STAT_NEGATION_RE.search(prefix):
-        return None
-    status_refs = [
-        ref
-        for ref in store.all()
-        if ref.id.startswith("ev_ab_") and ref.id.endswith("_status")
-    ]
-    if not status_refs:
-        return None
-    if any(str(ref.display).lower() == "significant" for ref in status_refs):
-        return None
-    return "Sentence claims statistical significance, but evidence does not confirm it."
+    return check_statistical_conclusion(sentence, store)
 
 
 def _fallback_note(
@@ -574,19 +548,28 @@ def _deterministic_summary(
             valid=True,
         )
         if store is not None and raw_reply.strip():
-            resolved, _ = resolve_evidence_refs(raw_reply, store)
+            resolved, missing = resolve_evidence_refs(raw_reply, store)
+            if missing:
+                # Legacy template is about the latest payload only, not older steps.
+                latest = EvidenceStore()
+                populate_evidence_from_payload(latest, payload, result.executed_tools)
+                resolved, _ = resolve_evidence_refs(raw_reply, latest)
             if resolved.strip():
                 # SQL result values are already registered from deterministic
                 # execution. Keep them even when no LLM tokens were produced.
                 sql_lines: list[str] = []
+                scoped_sources = {r.source for r in store.all() if r.source_step_id}
                 for ref in store.all():
+                    if ref.source in scoped_sources and not ref.source_step_id:
+                        continue
                     if ref.source not in {"sql_query", "text_to_sql"}:
                         continue
                     if ref.metric == "row_count" or ref.group is None:
                         continue
                     group = str(ref.group).replace("\n", " ").replace("\r", " ")
                     metric = str(ref.metric).replace("\n", " ").replace("\r", " ")
-                    sql_lines.append(f"- {group}: {metric} = {ref.display}")
+                    scope = f" ({ref.conditions})" if ref.conditions else ""
+                    sql_lines.append(f"- {group}: {metric} = {ref.display}{scope}")
                 if sql_lines:
                     heading = "Результаты SQL:" if ru else "SQL results:"
                     resolved += "\n\n" + heading + "\n" + "\n".join(sql_lines[:40])
@@ -822,7 +805,12 @@ def synthesize_research_answer(
                 )
             ],
         )
-    compact_evidence = store.to_list()[:32]
+    # Prefer step-scoped facts over duplicate compatibility aliases.
+    scoped_bases = {r.base_id for r in store.all() if r.base_id}
+    compact_evidence = [
+        r.to_dict() for r in store.all()
+        if r.id not in scoped_bases
+    ][:32]
     analytical_context = build_compact_analytical_context(payload, result, store)
     llm_payload: dict[str, Any] = {
         "response_language": _LANGUAGE_NAMES.get(target_lang, "English"),

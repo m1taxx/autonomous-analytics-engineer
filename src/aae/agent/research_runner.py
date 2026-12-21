@@ -957,26 +957,34 @@ def run_research_loop(
                 from aae.agent.evidence import (
                     EvidenceStore,
                     populate_evidence_from_payload,
+                    scope_step_evidence,
                 )
+                from aae.agent.validator import validate_agent_results
 
                 step_store = EvidenceStore()
-                populate_evidence_from_payload(
-                    step_store,
-                    {
-                        "source_name": table.source_name,
-                        "rows": ctx.get("rows", len(table.rows)),
-                        "columns": ctx.get("columns", len(table.columns)),
-                        "duplicate_rows": ctx.get("duplicate_rows", 0),
-                        "quality_findings": ctx.get("quality_findings", []),
-                        "anomalies": ctx.get("anomalies", []),
-                        "correlations": ctx.get("correlations", []),
-                        "ab_report": ctx.get("ab_report"),
-                        "retention_report": ctx.get("retention_report"),
-                        "workspace_results": ctx.get("workspace_results", {}),
-                    },
-                    [planned.tool],
+                step_payload = {
+                    "source_name": table.source_name,
+                    "rows": ctx.get("rows", len(table.rows)),
+                    "columns": ctx.get("columns", len(table.columns)),
+                    "duplicate_rows": ctx.get("duplicate_rows", 0),
+                    "quality_findings": ctx.get("quality_findings", []),
+                    "anomalies": ctx.get("anomalies", []),
+                    "correlations": ctx.get("correlations", []),
+                    "ab_report": ctx.get("ab_report"),
+                    "retention_report": ctx.get("retention_report"),
+                    "workspace_results": ctx.get("workspace_results", {}),
+                }
+                populate_evidence_from_payload(step_store, step_payload, [planned.tool])
+                _, step_valid = validate_agent_results(
+                    step_payload, [planned.tool], step_store
                 )
-                step_ev_ids = [ref.id for ref in step_store.all()]
+                if step_valid:
+                    refs = scope_step_evidence(
+                        step_store, tool=planned.tool, step_id=step_id,
+                        execution_id=execution_id, dataset_fingerprint=dataset_fp,
+                    )
+                    ctx.setdefault("step_evidence", {})[step_id] = refs
+                    step_ev_ids = [ref.id for ref in refs]
             except Exception:
                 step_ev_ids = []
         obs["evidence_ids"] = step_ev_ids
