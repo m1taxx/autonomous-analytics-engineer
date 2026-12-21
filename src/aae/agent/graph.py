@@ -1251,6 +1251,7 @@ def _stream_agent_live(
             "rows": rows,
             "columns": cols,
             "validation_ok": validation_ok,
+            **({"verified": False} if initial.get("plan_error") else {}),
             "used_fallback": used_fallback,
             "fallback_reason": fallback_reason,
             "provider": provider,

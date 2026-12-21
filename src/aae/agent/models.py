@@ -120,7 +120,7 @@ def research_mode_limits(
     return AgentLimits(
         max_iterations=2,
         max_tool_calls=2,
-        max_plan_retries=0,
+        max_plan_retries=1,
         timeout_s=timeout_s,
         max_history=6,
         llm_timeout_s=llm_timeout_s,

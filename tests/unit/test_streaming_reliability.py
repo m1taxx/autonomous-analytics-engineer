@@ -265,7 +265,7 @@ def test_fast_mode_budget_choices_and_full_remaining_llm_timeout(
         assert limits.llm_timeout_s == min(float(choice), 60.0)
         assert limits.max_iterations == 2
         assert limits.max_tool_calls == 2
-        assert limits.max_plan_retries == 0
+        assert limits.max_plan_retries == 1
         # Preserved when passed back as base to stream_live_research
         nested = research_mode_limits("fast", base=limits)
         assert nested.timeout_s == float(choice)

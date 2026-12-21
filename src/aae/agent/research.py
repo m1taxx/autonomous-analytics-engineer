@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from aae.agent.tools import TOOL_SCHEMAS
+from aae.agent.tools import TOOL_SCHEMAS, validate_tool_call
 from aae.llm import LLMProvider
 from aae.llm.models import LLMRequest
 
@@ -47,6 +47,9 @@ _RESEARCH_PROMPT = (
     "'x_label'/'y_label'/'rationale') in the same language as the user's question "
     "(see 'response_language'). Keep tool names, column names, SQL, and JSON keys "
     "in English. "
+    "The action is always one of the four action names, NEVER a tool name. "
+    "Use the tool field for the registered tool and params for its arguments. "
+    "Correct errors_to_fix before proceeding; do not repeat rejected decisions. "
     "Never repeat an identical (tool, params) call already in observations."
 )
 
@@ -88,6 +91,18 @@ def parse_research_step(
         return None, "LLM research decision must be a JSON object."
 
     action = str(parsed.get("action", "")).strip().lower()
+    normalized_action = None
+    if action in TOOL_SCHEMAS:
+        # Repair only an exact, allowlisted shorthand; never guess a tool or params.
+        existing_tool = parsed.get("tool")
+        if "tool" in parsed and (
+            not isinstance(existing_tool, str)
+            or existing_tool.strip().lower() != action
+        ):
+            return None, "Conflicting action and tool names."
+        normalized_action = action
+        parsed["tool"] = action
+        action = "call_tool"
     if action not in _ALLOWED_ACTIONS:
         allowed = ", ".join(sorted(_ALLOWED_ACTIONS))
         return None, f"Unsupported action '{action}'. Allowed: {allowed}."
@@ -101,12 +116,23 @@ def parse_research_step(
         params = parsed.get("params")
         if params is not None and not isinstance(params, dict):
             return None, "'params' must be a JSON object."
+        tool_name = tool.strip().lower()
+        planned, error = validate_tool_call(tool_name, params)
+        if error or planned is None:
+            schema = TOOL_SCHEMAS.get(tool_name, {}).get("parameters")
+            details = (
+                f" Expected params schema: {json.dumps(schema, ensure_ascii=False)}"
+                if schema is not None
+                else ""
+            )
+            return None, f"{error or 'Invalid tool call.'}{details}"
         return {
             "action": "call_tool",
-            "tool": tool.strip().lower(),
+            "tool": tool_name,
             "params": params or {},
             "reason": meta.get("rationale", "")[:240],
             **meta,
+            **({"normalized_action": normalized_action} if normalized_action else {}),
         }, None
 
     if action == "design_chart":
@@ -143,11 +169,33 @@ def call_signature(tool: str, params: dict[str, Any]) -> str:
     return f"{tool.strip().lower()}:{json.dumps(params, sort_keys=True, default=str)}"
 
 
+def _research_response_schema() -> dict[str, Any]:
+    """Constrain the decision envelope; tool validation stays server-side."""
+    properties: dict[str, Any] = {
+        "action": {"type": "string", "enum": sorted(_ALLOWED_ACTIONS)},
+        "tool": {"type": "string", "enum": sorted(TOOL_SCHEMAS)},
+        "params": {"type": "object", "additionalProperties": True},
+        "chart_spec": {"type": "object", "additionalProperties": True},
+        "question": {"type": "string"},
+    }
+    for key in ("goal", "hypothesis", "rationale", "evidence_check", "plan_revision"):
+        properties[key] = {"type": ["string", "null"]}
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": ["action"],
+        "additionalProperties": False,
+    }
+
+
 def _compact_tool_catalog() -> dict[str, str]:
     catalog: dict[str, str] = {}
     for name, meta in TOOL_SCHEMAS.items():
         props = meta["parameters"].get("properties", {})
-        param_names = ", ".join(props.keys())
+        required = set(meta["parameters"].get("required", []))
+        param_names = ", ".join(
+            key if key in required else f"{key}?" for key in props
+        )
         desc = str(meta["description"]).split(".", 1)[0]
         catalog[name] = f"{desc} (params: {param_names})" if param_names else desc
     return catalog
@@ -264,6 +312,12 @@ def decide_next_research_step(
                 num_ctx=4096,
                 keep_alive="10m",
                 cancel_event=cancel_event,
+                response_schema=(
+                    _research_response_schema()
+                    if not is_provider_external_effective(provider)
+                    else None
+                ),
+                temperature=0.0,
             )
         )
     except Exception as exc:

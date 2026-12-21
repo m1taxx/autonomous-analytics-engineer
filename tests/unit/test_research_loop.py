@@ -217,3 +217,76 @@ def test_evidence_ref_preserves_context_fields() -> None:
     assert data["group"] == "electronics"
     assert data["unit"] == "USD"
     assert data["conditions"] == "refunded=0"
+
+
+@pytest.mark.parametrize("tool", ["segment_compare", "group_agg"])
+def test_registered_tool_name_as_action_is_normalized(tool: str) -> None:
+    params = (
+        {"segment_column": "category", "metric_column": "revenue"}
+        if tool == "segment_compare"
+        else {"group_by": "category", "metric": "revenue"}
+    )
+    decision, err = parse_research_step(
+        json.dumps({"action": tool, "params": params})
+    )
+    assert err is None and decision is not None
+    assert decision["action"] == "call_tool"
+    assert decision["tool"] == tool
+    assert decision["params"] == params
+    assert decision["normalized_action"] == tool
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"action":"segment_compare","params":{}}',
+        '{"action":"segment_compare","tool":"profile","params":{}}',
+        '{"action":"call_tool","tool":"unknown_tool","params":{}}',
+        '{"action":"call_tool","tool":"profile","params":{"include_quality":"yes"}}',
+        '{"action":"group_agg","params":{"group_by":"category"}}',
+    ],
+)
+def test_invalid_shorthand_or_tool_params_never_execute(raw: str) -> None:
+    decision, err = parse_research_step(raw)
+    assert decision is None and err is not None
+
+
+def test_research_retries_invalid_params_preserving_prior_observations() -> None:
+    provider = _SequenceLLMProvider(
+        [
+            '{"action":"call_tool","tool":"profile"}',
+            '{"action":"segment_compare","params":{}}',
+            '{"action":"segment_compare","params":'
+            '{"segment_column":"category","metric_column":"revenue"}}',
+            '{"action":"finish"}',
+        ]
+    )
+    result = run_research_loop(
+        _domain_datasets()["ecommerce"],
+        "Compare revenue across categories",
+        provider=provider,
+        limits=AgentLimits(max_iterations=5, max_plan_retries=1),
+    )
+    assert result.executed_tools == ["profile", "segment_compare"]
+    assert result.plan_mode == "llm_research"
+    assert result.retries == 1
+    assert "Expected params schema" in provider.seen_payloads[2]["errors_to_fix"][0]
+    assert provider.seen_payloads[2]["observations"][0]["tool"] == "profile"
+    assert any(s["status"] == "warn" for s in result.timeline_steps)
+    assert any("Normalized" in s["summary"] for s in result.timeline_steps)
+
+
+def test_failed_repair_with_existing_results_marks_research_incomplete() -> None:
+    provider = _SequenceLLMProvider(
+        ['{"action":"call_tool","tool":"profile"}', '{"action":"unknown"}']
+    )
+    result = run_research_loop(
+        _domain_datasets()["ecommerce"],
+        "Compare revenue across categories",
+        provider=provider,
+        limits=AgentLimits(max_iterations=3, max_plan_retries=0),
+    )
+    assert result.plan_mode == "research_incomplete"
+    assert result.executed_tools == ["profile"]
+    assert result.fallback_reason is not None
+    assert not result.used_fallback

@@ -122,7 +122,7 @@ def test_adaptive_research_mode_limits() -> None:
     det = research_mode_limits("deterministic")
     assert fast.max_iterations == 2
     assert fast.max_tool_calls == 2
-    assert fast.max_plan_retries == 0
+    assert fast.max_plan_retries == 1
     assert fast.timeout_s == pytest.approx(90.0)
     assert fast.llm_timeout_s == pytest.approx(60.0)
     assert deep.max_iterations == 5

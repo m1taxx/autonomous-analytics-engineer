@@ -372,7 +372,9 @@ def run_live_research_turn(
     if (
         result.used_fallback
         and not result.clarifying_question
-        and (result.plan_mode not in {"cancelled", "budget_exhausted"})
+        and result.plan_mode not in {
+            "cancelled", "budget_exhausted", "research_incomplete"
+        }
     ):
         resp = run_agent_turn(
             table,
@@ -384,6 +386,9 @@ def run_live_research_turn(
             extra_tables=extra_tables,
             memory=memory,
         )
+        resp["fallback_reason"] = result.fallback_reason
+        resp["verified"] = False
+        resp["used_fallback"] = True
         resp.setdefault("timeline", result.timeline_steps)
         resp.setdefault("artifacts", [])
         resp.setdefault("artifact_warnings", [])
@@ -431,7 +436,9 @@ def run_live_research_turn(
         validation_ok
         and synthesis.verified
         and not result.clarifying_question
-        and result.plan_mode not in {"cancelled", "budget_exhausted"}
+        and result.plan_mode not in {
+            "cancelled", "budget_exhausted", "research_incomplete"
+        }
         and synthesis.mode not in {"cancelled", "budget_exhausted", "timeout"}
     )
     fallback_reason = synthesis.fallback_reason or result.fallback_reason
@@ -832,7 +839,10 @@ def stream_live_research(
         }
         gen_status = (
             "warn"
-            if (is_incomplete or synthesis.used_fallback or not synthesis.verified)
+            if (
+                is_incomplete or synthesis.used_fallback or not synthesis.verified
+                or result.plan_mode == "research_incomplete"
+            )
             else "ok"
         )
         gen_summary = (
@@ -865,7 +875,9 @@ def stream_live_research(
             validation_ok
             and synthesis.verified
             and not result.clarifying_question
-            and result.plan_mode not in {"cancelled", "budget_exhausted"}
+            and result.plan_mode not in {
+                "cancelled", "budget_exhausted", "research_incomplete"
+            }
             and not is_incomplete
         )
         fallback_reason = synthesis.fallback_reason or result.fallback_reason

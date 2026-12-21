@@ -444,14 +444,51 @@ def run_research_loop(
                 timeline_steps=timeline_steps,
             )
 
+        if active_budget.is_exhausted():
+            return ResearchLoopResult(
+                plan_mode="budget_exhausted",
+                iterations=iterations,
+                executed_tools=executed_tools,
+                tool_records=tool_records,
+                observations=observations,
+                ctx=ctx,
+                used_fallback=not executed_tools,
+                fallback_reason=err or "Global budget exhausted during planning.",
+                duplicates_blocked=duplicates_blocked,
+                retries=retries,
+                chart_specs=chart_specs,
+                timeline_steps=timeline_steps,
+            )
+
         if decision is None:
-            prior_errors.append(err or "Invalid research decision.")
-            if retries < cfg.max_plan_retries:
+            error = err or "Invalid research decision."
+            prior_errors.append(error)
+            can_retry = (
+                retries < cfg.max_plan_retries
+                and iterations < cfg.max_iterations
+                and not active_budget.is_exhausted()
+            )
+            _emit_timeline_step(
+                timeline_steps,
+                on_timeline_step,
+                step_id=f"step_{iterations}_{len(timeline_steps) + 1}_planner_error",
+                action="planning",
+                status="warn",
+                duration_ms=plan_duration_ms,
+                summary=(
+                    "Invalid research decision; retrying with validation feedback."
+                    if can_retry
+                    else "Research decision rejected; unable to continue planning."
+                ),
+                warnings=[error],
+            )
+            if can_retry:
                 retries += 1
                 continue
             return ResearchLoopResult(
                 plan_mode=(
-                    "llm_research" if executed_tools else "deterministic_fallback"
+                    "research_incomplete"
+                    if executed_tools else "deterministic_fallback"
                 ),
                 iterations=iterations,
                 executed_tools=executed_tools,
@@ -459,13 +496,28 @@ def run_research_loop(
                 observations=observations,
                 ctx=ctx,
                 used_fallback=not executed_tools,
-                fallback_reason=err,
+                fallback_reason=error,
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
                 chart_specs=chart_specs,
                 timeline_steps=timeline_steps,
             )
 
+        if prior_errors or decision.get("normalized_action"):
+            _emit_timeline_step(
+                timeline_steps,
+                on_timeline_step,
+                step_id=f"step_{iterations}_{len(timeline_steps) + 1}_planner_repair",
+                action="planning",
+                status="ok",
+                duration_ms=plan_duration_ms,
+                summary=(
+                    "Normalized registered tool action; parameters validated."
+                    if decision.get("normalized_action")
+                    else "Planner returned a corrected decision."
+                ),
+                decision=decision,
+            )
         prior_errors = []
         action = decision["action"]
 
@@ -784,7 +836,11 @@ def run_research_loop(
             on_tool_event(obs)
 
     return ResearchLoopResult(
-        plan_mode="llm_research" if executed_tools else "deterministic_fallback",
+        plan_mode=(
+            ("research_incomplete" if prior_errors else "llm_research")
+            if executed_tools
+            else "deterministic_fallback"
+        ),
         iterations=iterations,
         executed_tools=executed_tools,
         tool_records=tool_records,
@@ -792,7 +848,9 @@ def run_research_loop(
         ctx=ctx,
         used_fallback=not executed_tools,
         fallback_reason=(
-            None if executed_tools else "No tools executed during research loop."
+            prior_errors[-1] if prior_errors else (
+                None if executed_tools else "No tools executed during research loop."
+            )
         ),
         duplicates_blocked=duplicates_blocked,
         retries=retries,
