@@ -560,6 +560,20 @@ def _deterministic_summary(
         if store is not None and raw_reply.strip():
             resolved, _ = resolve_evidence_refs(raw_reply, store)
             if resolved.strip():
+                # SQL result values are already registered from deterministic
+                # execution. Keep them even when no LLM tokens were produced.
+                sql_lines: list[str] = []
+                for ref in store.all():
+                    if ref.source not in {"sql_query", "text_to_sql"}:
+                        continue
+                    if ref.metric == "row_count" or ref.group is None:
+                        continue
+                    group = str(ref.group).replace("\n", " ").replace("\r", " ")
+                    metric = str(ref.metric).replace("\n", " ").replace("\r", " ")
+                    sql_lines.append(f"- {group}: {metric} = {ref.display}")
+                if sql_lines:
+                    heading = "Результаты SQL:" if ru else "SQL results:"
+                    resolved += "\n\n" + heading + "\n" + "\n".join(sql_lines[:40])
                 return resolved.strip()
         if raw_reply.strip():
             return raw_reply.strip()

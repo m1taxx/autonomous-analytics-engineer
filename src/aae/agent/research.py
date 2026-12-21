@@ -27,7 +27,7 @@ _RESEARCH_PROMPT = (
     "a rigid script. Re-evaluate your plan when new observations surprise you. "
     "Respond ONLY with a single JSON object using one of these actions:\n"
     '  {"action": "call_tool", "tool": "<allowlisted_tool>", "params": {...}, '
-    '"goal": "<current goal>", "hypothesis": "<testable hypothesis or null>", '
+    '"finish_after": false, "goal": "<current goal>", '
     '"rationale": "<why this step>", "plan_revision": "<if adapting plan>"}\n'
     '  {"action": "design_chart", "chart_spec": {"chart_type": '
     '"line|bar|grouped_bar|stacked_bar|scatter|histogram|box|heatmap|funnel", '
@@ -35,7 +35,7 @@ _RESEARCH_PROMPT = (
     '"title": "...", "x_field": "...", '
     '"y_fields": ["..."], "group_field": null, "rationale": "...", '
     '"target_artifact_id": "<optional existing artifact id to update>"}, '
-    '"rationale": "<why this chart fits the question>"}\n'
+    '"finish_after": true, "rationale": "<why this chart fits the question>"}\n'
     '  {"action": "clarify", "question": "<specific question>"}\n'
     '  {"action": "finish", "evidence_check": "<why evidence is sufficient>", '
     '"rationale": "<brief synthesis plan>"}\n'
@@ -50,6 +50,9 @@ _RESEARCH_PROMPT = (
     "'x_label'/'y_label'/'rationale') in the same language as the user's question "
     "(see 'response_language'). Keep tool names, column names, SQL, and JSON keys "
     "in English. "
+    "Set finish_after to true only if this successful action will provide all "
+    "requested evidence/artifacts; otherwise false. Keep metadata brief. "
+    "Use exact required parameter names and enum values from available_tools. "
     "The action is always one of the four action names, NEVER a tool name. "
     "Use the tool field for the registered tool and params for its arguments. "
     "Correct errors_to_fix before proceeding; do not repeat rejected decisions. "
@@ -111,6 +114,10 @@ def parse_research_step(
         return None, f"Unsupported action '{action}'. Allowed: {allowed}."
 
     meta = _extract_meta_fields(parsed)
+    finish = parsed.get("finish_after")
+    if finish is not None and not isinstance(finish, bool):
+        return None, "finish_after must be a boolean."
+    final_flag = {"finish_after": True} if finish is True else {}
 
     if action == "call_tool":
         tool = parsed.get("tool")
@@ -135,6 +142,7 @@ def parse_research_step(
             "params": params or {},
             "reason": meta.get("rationale", "")[:240],
             **meta,
+            **final_flag,
             **({"normalized_action": normalized_action} if normalized_action else {}),
         }, None
 
@@ -147,6 +155,7 @@ def parse_research_step(
             "chart_spec": spec,
             "reason": meta.get("rationale", "")[:240],
             **meta,
+            **final_flag,
         }, None
 
     if action == "clarify":
@@ -180,6 +189,7 @@ def _research_response_schema() -> dict[str, Any]:
         "params": {"type": "object", "additionalProperties": True},
         "chart_spec": {"type": "object", "additionalProperties": True},
         "question": {"type": "string"},
+        "finish_after": {"type": "boolean"},
     }
     for key in ("goal", "hypothesis", "rationale", "evidence_check", "plan_revision"):
         properties[key] = {"type": ["string", "null"]}
@@ -196,9 +206,13 @@ def _compact_tool_catalog() -> dict[str, str]:
     for name, meta in TOOL_SCHEMAS.items():
         props = meta["parameters"].get("properties", {})
         required = set(meta["parameters"].get("required", []))
-        param_names = ", ".join(
-            key if key in required else f"{key}?" for key in props
-        )
+        names = []
+        for key, prop in props.items():
+            label = key if key in required else f"{key}?"
+            if prop.get("enum"):
+                label += ":" + "|".join(map(str, prop["enum"]))
+            names.append(label)
+        param_names = ", ".join(names)
         desc = str(meta["description"]).split(".", 1)[0]
         catalog[name] = f"{desc} (params: {param_names})" if param_names else desc
     return catalog

@@ -290,3 +290,34 @@ def test_failed_repair_with_existing_results_marks_research_incomplete() -> None
     assert result.executed_tools == ["profile"]
     assert result.fallback_reason is not None
     assert not result.used_fallback
+
+
+def test_finish_after_success_avoids_extra_planner_call() -> None:
+    provider = _SequenceLLMProvider([
+        '{"action":"call_tool","tool":"profile","params":{},"finish_after":true}'
+    ])
+    result = run_research_loop(
+        _domain_datasets()["ecommerce"], "Profile orders", provider=provider,
+    )
+    assert result.plan_mode == "llm_research"
+    assert result.executed_tools == ["profile"]
+    assert len(provider.seen_payloads) == 1
+
+
+def test_finish_after_requires_boolean() -> None:
+    decision, error = parse_research_step(
+        '{"action":"call_tool","tool":"profile","finish_after":"yes"}'
+    )
+    assert decision is None
+    assert error is not None and "boolean" in error
+
+
+def test_research_window_preserves_global_deadline_and_cancellation() -> None:
+    from aae.agent.models import ExecutionBudget
+
+    parent = ExecutionBudget(360)
+    child = parent.research_window(120)
+    assert child.started_at == parent.started_at
+    assert parent.deadline - child.deadline == pytest.approx(120)
+    child.cancel()
+    assert parent.is_cancelled()

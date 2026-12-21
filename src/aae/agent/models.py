@@ -160,6 +160,15 @@ class ExecutionBudget:
     def cancel(self) -> None:
         self.cancel_event.set()
 
+    def research_window(self, llm_timeout_s: float) -> "ExecutionBudget":
+        """Reserve up to 35% of the turn for synthesis, sharing cancellation."""
+        reserve = min(float(llm_timeout_s), self.timeout_s * 0.35)
+        return ExecutionBudget(
+            timeout_s=self.timeout_s - reserve,
+            cancel_event=self.cancel_event,
+            started_at=self.started_at,
+        )
+
     def step_timeout(self, cap_s: float) -> float:
         """Return bounded timeout for the next nested step."""
         rem = self.remaining()

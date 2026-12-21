@@ -28,13 +28,15 @@ TOOLS = {
     "profile", "segment_compare", "group_agg", "text_to_sql", "sql_query",
     "filter", "anomalies", "distribution", "design_chart", "retention", "ab",
     "correlations", "chart", "charts", "planning", "validating", "generating",
-    "finish", "clarify", "time_series", "linear_regression",
+    "finish", "clarify", "time_series", "linear_regression", "call_tool",
 }
 ERROR_CODES = (
     "timeout", "budget_exhausted", "invalid_tool_params", "malformed_json",
     "truncated_json", "provider_error", "unsupported number", "unverified_claim",
     "synthesis_error", "research_incomplete", "limit_exceeded", "language_mismatch",
     "malformed evidence reference", "ambiguous source", "sql", "cancelled",
+    "unsupported action", "expected params schema", "json decode error",
+    "chart spec rejected", "data source", "duplicate call",
 )
 # Generated independently of AAE. The flagged south shipment is deliberately large.
 LOGISTICS = b"""shipment_id,hub_region,delay_hours,flagged
@@ -289,7 +291,11 @@ def summarize(turn, name, mode, expected, target, *, chart=False, sql=False):
             {"ok", "warn", "error", "running"} else "other",
             "duration_ms": s.get("duration_ms")
             if isinstance(s.get("duration_ms"), (int, float)) else None,
-            "errors": category(s.get("summary"))
+            "plan_duration_ms": s.get("plan_duration_ms")
+            if isinstance(s.get("plan_duration_ms"), (int, float)) else None,
+            "exec_duration_ms": s.get("exec_duration_ms")
+            if isinstance(s.get("exec_duration_ms"), (int, float)) else None,
+            "errors": category(s.get("summary")) + category(s.get("warnings"))
             if s.get("status") in {"warn", "error"} else [],
         }
         for s in turn.timeline
@@ -354,6 +360,20 @@ def write_report(out: Path, report):
             f"| {case['case']} | {case['mode']} | {status} | "
             f"{case['elapsed_s']} | {failed or '-'} |"
         )
+    cases = report["cases"]
+    if cases:
+        for label, key in (
+            ("Numerical ground truth", "ground_truth"),
+            ("Verified answer", "verified_answer"),
+            ("LLM research completed", "llm_research"),
+            ("Verified chart", "verified_chart"),
+            ("SQL executed", "sql_executed"),
+        ):
+            applicable = [c for c in cases if key in c["checks"]]
+            if applicable:
+                count = sum(c["checks"][key] for c in applicable)
+                lines.append(f"\n- {label}: {count}/{len(applicable)}")
+        lines.append("")
     if report.get("blocked"):
         lines.extend(["", "Blocked: " + report["blocked"]])
     lines.extend([
@@ -389,6 +409,11 @@ def main():
         if connection.get("ok") is not True:
             report["blocked"] = "Local model connection test failed"
             return exit_code
+        report["budgets_s"] = {
+            key: settings.get(key)
+            for key in ("fast_budget_s", "deep_budget_s", "timeout_s")
+            if isinstance(settings.get(key), (int, float))
+        }
         fast = float(settings.get("fast_budget_s", 90)) + 30
         deep = float(settings.get("deep_budget_s", 120)) + 30
         sales_q = "Compare mean revenue for each category. Give actual numbers."

@@ -285,3 +285,30 @@ def test_sql_matrix_rows_ground_numeric_evidence() -> None:
     item = store.get("ev_text_to_sql_r0_mean")
     assert item is not None
     assert item.value == 80.0 and item.group == "apparel"
+
+
+def test_sql_fallback_preserves_group_metric_values() -> None:
+    from aae.agent.research_runner import ResearchLoopResult
+    from aae.agent.synthesis import _deterministic_summary
+
+    payload = {
+        "rows": 3,
+        "columns": 2,
+        "workspace_results": {
+            "sql_query": {
+                "columns": ["region", "mean_delay"],
+                "rows": [["north", 4.0], ["south", 12.0]],
+                "row_count": 2,
+            }
+        },
+    }
+    store = EvidenceStore()
+    populate_evidence_from_payload(store, payload, ["sql_query"])
+    result = ResearchLoopResult(
+        plan_mode="budget_exhausted", iterations=1, executed_tools=["sql_query"]
+    )
+    text = _deterministic_summary(
+        result, question="Compare regions", payload=payload, store=store
+    )
+    assert "north: mean_delay = 4.0000" in text
+    assert "south: mean_delay = 12.0000" in text

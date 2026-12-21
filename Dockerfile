@@ -22,7 +22,9 @@ COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 
 RUN pip install --no-cache-dir ".[api,orchestrator,viz,mcp,warehouse]" \
     && groupadd --system aae \
-    && useradd --system --gid aae --no-create-home --shell /usr/sbin/nologin aae
+    && useradd --system --gid aae --no-create-home --shell /usr/sbin/nologin aae \
+    && mkdir -p /var/lib/aae-config \
+    && chown aae:aae /var/lib/aae-config
 
 USER aae
 

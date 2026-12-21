@@ -401,7 +401,7 @@ def run_research_loop(
                 ctx=ctx,
                 used_fallback=not executed_tools,
                 fallback_reason=(
-                    f"Global budget ({active_budget.timeout_s:.1f}s) exhausted."
+                    f"Research budget ({active_budget.timeout_s:.1f}s) exhausted."
                 ),
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
@@ -454,7 +454,7 @@ def run_research_loop(
                 observations=observations,
                 ctx=ctx,
                 used_fallback=not executed_tools,
-                fallback_reason=err or "Global budget exhausted during planning.",
+                fallback_reason=err or "Research budget exhausted during planning.",
                 duplicates_blocked=duplicates_blocked,
                 retries=retries,
                 chart_specs=chart_specs,
@@ -630,6 +630,8 @@ def run_research_loop(
             )
             if on_tool_event is not None:
                 on_tool_event(obs_chart)
+            if status == "ok" and decision.get("finish_after") and executed_tools:
+                break
             continue
 
         # action == "call_tool"
@@ -836,6 +838,8 @@ def run_research_loop(
         )
         if on_tool_event is not None:
             on_tool_event(obs)
+        if status == "ok" and decision.get("finish_after"):
+            break
 
     return ResearchLoopResult(
         plan_mode=(
