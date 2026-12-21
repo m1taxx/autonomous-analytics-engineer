@@ -40,3 +40,6 @@ htmlcov/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Local synthetic QA reports
+.aae-qa/
