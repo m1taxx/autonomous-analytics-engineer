@@ -802,7 +802,7 @@ def _apply_sort(
         return rows
 
 
-def _canonical_chart_source(spec: ChartSpec, ctx: dict[str, Any]) -> ChartSpec:
+def canonical_chart_source(spec: ChartSpec, ctx: dict[str, Any]) -> ChartSpec:
     """Repair an exact current execution ID only if its source is unambiguous."""
     current_exec = ctx.get("execution_id")
     if spec.source_step_id or not current_exec or spec.data_ref != current_exec:
@@ -833,7 +833,7 @@ def validate_and_build_plotly_figure(
     resolved_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Validate ChartSpec fields against verified rows and build a Plotly figure."""
-    spec = _canonical_chart_source(spec, ctx)
+    spec = canonical_chart_source(spec, ctx)
     if resolved_rows is not None:
         rows, err = resolved_rows, None
     else:
@@ -1234,7 +1234,7 @@ def build_artifacts_from_turn(
     warnings: list[str] = []
 
     for idx, spec in enumerate(chart_specs, start=1):
-        spec = _canonical_chart_source(spec, ctx)
+        spec = canonical_chart_source(spec, ctx)
         # Strictly resolve rows ONCE from immutable snapshot; never silently
         # substitute the latest tool call when multiple snapshots match.
         rows, row_err = resolve_verified_rows(

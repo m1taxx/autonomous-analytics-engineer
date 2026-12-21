@@ -10,6 +10,7 @@ from typing import Any
 
 from aae.agent.artifacts import (
     ChartSpec,
+    canonical_chart_source,
     compute_dataset_fingerprint,
     validate_and_build_plotly_figure,
 )
@@ -583,11 +584,12 @@ def run_research_loop(
             )
             warnings: list[str] = []
             if spec is not None and spec_err is None:
+                spec = canonical_chart_source(spec, ctx)
                 fig, fig_err = validate_and_build_plotly_figure(spec, ctx)
                 if fig_err is None and fig is not None:
                     chart_specs.append(spec.to_dict())
                     status = "ok"
-                    summary = f"Designed verified {spec.chart_type} chart: {spec.title}"
+                    summary = f"Designed {spec.chart_type} chart: {spec.title}"
                     preview = {"chart_type": spec.chart_type, "title": spec.title}
                 else:
                     status = "warn"
