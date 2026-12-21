@@ -122,6 +122,17 @@ def test_fabricated_metric_unvalidated_snapshot_and_columns_rejected() -> None:
     assert parse_dashboard_spec(bad)[0] is None
 
 
+def test_dashboard_readiness_requires_current_numeric_snapshot() -> None:
+    ctx = context()
+    assert dashboard_context(ctx, external=False)["ready"] is True
+    ctx["result_snapshots"]["step_1"]["rows"] = [{"group": "north", "value": None}]
+    assert dashboard_context(ctx, external=False)["ready"] is False
+    ctx["result_snapshots"].clear()
+    # KPI evidence alone does not make a chart available.
+    available = dashboard_context(ctx, external=False)
+    assert available["metrics"] and not available["ready"]
+
+
 def test_dashboard_planning_context_has_no_sql_cell_data_for_remote_models() -> None:
     ctx = context()
     ref = ctx["step_evidence"]["step_1"][0]
@@ -142,8 +153,9 @@ class _DashboardProvider:
     model = "mock-dashboard"
     is_external = False
 
-    def __init__(self) -> None:
+    def __init__(self, *, early_attempt: bool = False) -> None:
         self.plans = 0
+        self.early_attempt = early_attempt
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         if request.task_type != "agent_research_step":
@@ -152,13 +164,28 @@ class _DashboardProvider:
                 input_tokens=10, output_tokens=10,
             )
         self.plans += 1
+        available = request.payload["dashboard_context"]
+        policy = request.payload["execution_policy"]
+        actions = [
+            branch["properties"]["action"]["enum"][0]
+            for branch in (request.response_schema or {}).get("anyOf", [])
+        ]
+        assert ("design_dashboard" in actions) == available["ready"]
+        assert policy["allow_dashboard"] == available["ready"]
         if self.plans == 1:
+            assert not available["ready"]
+            decision = {"action": "call_tool", "tool": "profile", "params": {}}
+        elif self.plans == 2 and self.early_attempt:
+            assert not available["ready"]
+            # A provider may ignore its structured-output schema. The runtime
+            # must reject the premature design and permit further research.
+            decision = {"action": "design_dashboard", "dashboard_spec": recipe()}
+        elif not available["ready"]:
             decision = {
                 "action": "call_tool", "tool": "group_agg",
                 "params": {"group_by": "region", "metric": "revenue", "agg": "mean"},
             }
         else:
-            available = request.payload["dashboard_context"]
             metric = next(
                 item for item in available["metrics"]
                 if item["metric"] == "mean(revenue)"
@@ -190,14 +217,21 @@ def test_dashboard_action_and_runtime_sync_sse() -> None:
         rows=(("north", 10), ("north", 20), ("south", 30)),
         source_name="sales.csv",
     )
-    provider = _DashboardProvider()
+    provider = _DashboardProvider(early_attempt=True)
     result = run_live_research_turn(
         table, "Create a dashboard", research_mode="deep",
         llm_provider_factory=lambda: provider,
     )
     dashboard = next(a for a in result["artifacts"] if a["kind"] == "dashboard")
     assert dashboard["versions"][-1]["verified"] is True
-    assert any(step["action"] == "design_dashboard" for step in result["timeline"])
+    assert any(
+        step["action"] == "design_dashboard" and step["status"] == "warn"
+        for step in result["timeline"]
+    )
+    assert any(
+        step["action"] == "design_dashboard" and step["status"] == "ok"
+        for step in result["timeline"]
+    )
     streaming_provider = _DashboardProvider()
     chunks = list(stream_live_research(
         table, "Create a dashboard", research_mode="deep",

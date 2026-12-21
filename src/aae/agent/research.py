@@ -104,7 +104,11 @@ _RESEARCH_PROMPT = (
     "Chart tiles use a pinned ChartSpec; table tiles specify data_ref, "
     "source_step_id and exact columns from dashboard_context.sources. "
     "Never supply data values, raw figures, code or unverified sources. "
-    "For a requested dashboard, investigate first then design_dashboard; "
+    "For a requested dashboard, inspect dashboard_context.ready. If false, "
+    "select call_tool to calculate relevant grouped metrics, distributions or SQL "
+    "results from the actual schema, not just profile counts. Do not invent "
+    "a source ID. If true, choose chart fields from source numeric_columns and "
+    "use the exact source_step_id. Investigate first then design_dashboard; "
     "do not finish before a valid dashboard. If refining, specify "
     "target_artifact_id and rebind each tile to fresh current evidence. "
     "Only design dashboards when execution_policy.allow_dashboard permits it. "
@@ -485,7 +489,7 @@ def decide_next_research_step(
     allow_dashboard = (
         execution_policy is None or execution_policy.get("allow_dashboard", False)
     )
-    if allow_dashboard and dashboard_context:
+    if dashboard_context is not None:
         payload["dashboard_context"] = dashboard_context
     if execution_policy is not None:
         payload["execution_policy"] = execution_policy

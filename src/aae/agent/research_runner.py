@@ -536,6 +536,10 @@ def run_research_loop(
         iterations += 1
         iter_started = time.perf_counter()
         step_timeout = max(0.5, active_budget.step_timeout(cfg.llm_timeout_s))
+        available_dashboard = (
+            dashboard_context(ctx, external=effective_ext) if allow_dashboard else None
+        )
+        dashboard_ready = bool(available_dashboard and available_dashboard["ready"])
         decision, err = decide_next_research_step(
             provider,
             message=message,
@@ -546,10 +550,7 @@ def run_research_loop(
             prior_errors=prior_errors or None,
             previous_results=previous_results,
             relationship_hints=relationship_hints,
-            dashboard_context=(
-                dashboard_context(ctx, external=effective_ext)
-                if allow_dashboard else None
-            ),
+            dashboard_context=available_dashboard,
             timeout_s=step_timeout,
             cancel_event=active_budget.cancel_event,
             active_artifacts=active_artifacts,
@@ -564,7 +565,8 @@ def run_research_loop(
                     "allow_charts": allow_charts,
                     "chart_requested": chart_requested,
                     "dashboard_requested": dashboard_requested,
-                    "allow_dashboard": allow_dashboard,
+                    "allow_dashboard": allow_dashboard and dashboard_ready,
+                    "dashboard_ready": dashboard_ready,
                     "dashboard_already_designed": bool(ctx.get("dashboard_specs")),
                     "chart_already_designed": bool(chart_specs),
                     "remaining_research_s": round(active_budget.remaining(), 1),
@@ -788,6 +790,12 @@ def run_research_loop(
             raw = decision["dashboard_spec"]
             if not allow_dashboard:
                 dashboard, error = None, "Dashboard not permitted in this mode."
+            elif not dashboard_ready:
+                dashboard, error = None, (
+                    "No verified numeric chart source yet. Call an analytical tool "
+                    "to produce question-relevant grouped, distribution, or SQL "
+                    "results; profile counts alone are not a chart source."
+                )
             else:
                 dashboard, error = build_dashboard(
                     raw, ctx, active_artifacts=active_artifacts
@@ -906,7 +914,9 @@ def run_research_loop(
                 on_tool_event(obs_chart)
             if status == "ok" and decision.get("finish_after") and executed_tools:
                 if dashboard_requested and not ctx.get("dashboard_specs"):
-                    prior_errors.append("Design the requested dashboard before finishing.")
+                    prior_errors.append(
+                        "Design the requested dashboard before finishing."
+                    )
                     continue
                 if adaptive and not state.evidence_ids:
                     prior_errors.append("Chart has no registered analytical evidence.")

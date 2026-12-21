@@ -238,11 +238,19 @@ def dashboard_context(ctx: dict[str, Any], *, external: bool) -> dict[str, Any]:
             break
         tool = str(snap.get("tool") or "")
         if _snapshot(ctx, step, tool) is not None:
+            columns = list(snap.get("columns") or [])[:40]
+            rows = snap.get("rows") or ()
+            numeric_columns = [
+                col for col in columns
+                if any(_numeric(row.get(col)) for row in rows[:200]
+                       if isinstance(row, dict))
+            ]
             sources.append({
                 "data_ref": tool, "source_step_id": step,
-                "columns": list(snap.get("columns") or [])[:40],
+                "columns": columns, "numeric_columns": numeric_columns,
             })
-    return {"metrics": metrics, "sources": sources}
+    ready = any(source["numeric_columns"] for source in sources)
+    return {"metrics": metrics, "sources": sources, "ready": ready}
 
 
 def _target(
@@ -343,7 +351,9 @@ def build_dashboard(
                     title="Result table",
                     table_data={
                         "columns": columns,
-                        "rows": [[row.get(col) for col in columns] for row in rows[:50]],
+                        "rows": [
+                            [row.get(col) for col in columns] for row in rows[:50]
+                        ],
                         "row_count": len(rows),
                         "truncated": len(rows) > 50 or len(rows) >= 200,
                     },
