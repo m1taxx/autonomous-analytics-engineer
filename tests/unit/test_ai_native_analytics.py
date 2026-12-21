@@ -794,3 +794,126 @@ def test_same_filename_different_content_isolated_by_fingerprint() -> None:
     assert summary[0]["id"] == "art_b"
     assert summary[0]["client_supplied"] is True
     assert "verified" not in summary[0]
+
+
+def test_claim_validation_catches_swapped_groups_and_opposite_conclusions() -> None:
+    from aae.agent.artifacts import validate_chart_text_claims
+    from aae.agent.evidence import EvidenceStore
+
+    rows = [
+        {"hub_region": "north", "avg_delay": 2.2},
+        {"hub_region": "south", "avg_delay": 14.2},
+    ]
+    swapped, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "title": "North hub delay reaches 14.2",
+            "x_field": "hub_region",
+            "y_fields": ["avg_delay"],
+        }
+    )
+    assert swapped is not None
+    ok_sw, issues_sw, _ = validate_chart_text_claims(swapped, rows)
+    assert ok_sw is False
+    assert any("Group-value mismatch" in i and "north" in i for i in issues_sw)
+
+    # Opposite significance conclusion: p=0.25 must reject "statistically significant"
+    store_ns = EvidenceStore()
+    store_ns.add("ev_p_val", "A/B p-value", 0.25, "ab", display="0.25", unit="p_value")
+    store_ns.add("ev_ci_lo", "95% CI low", 0.01, "ab", display="0.01", unit="number")
+    store_ns.add("ev_ci_hi", "95% CI high", 0.05, "ab", display="0.05", unit="number")
+    opp_pos, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "ab",
+            "title": "Statistically significant lift",
+            "x_field": "hub_region",
+            "y_fields": ["avg_delay"],
+            "evidence_refs": ["ev_missing_ref"],
+        }
+    )
+    assert opp_pos is not None
+    ok_pos, issues_pos, _ = validate_chart_text_claims(
+        opp_pos, rows, evidence_store=store_ns
+    )
+    assert ok_pos is False
+    assert any("Contradictory statistical significance" in i for i in issues_pos)
+    assert any("Unknown evidence reference" in i for i in issues_pos)
+
+    # Opposite significance conclusion: p=0.001 must reject "not significant"
+    store_sig = EvidenceStore()
+    store_sig.add(
+        "ev_p_val", "A/B p-value", 0.001, "ab", display="0.001", unit="p_value"
+    )
+    opp_neg, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "ab",
+            "title": "Result is not significant",
+            "x_field": "hub_region",
+            "y_fields": ["avg_delay"],
+        }
+    )
+    assert opp_neg is not None
+    ok_neg, issues_neg, _ = validate_chart_text_claims(
+        opp_neg, rows, evidence_store=store_sig
+    )
+    assert ok_neg is False
+    assert any("Contradictory statistical significance" in i for i in issues_neg)
+
+    # CI claim with bounds that do NOT match EvidenceStore CI bounds must fail
+    bad_ci, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "ab",
+            "title": "95% CI [0.10, 0.20]",
+            "x_field": "hub_region",
+            "y_fields": ["avg_delay"],
+        }
+    )
+    assert bad_ci is not None
+    ok_ci, issues_ci, _ = validate_chart_text_claims(
+        bad_ci, rows, evidence_store=store_ns
+    )
+    assert ok_ci is False
+    assert any("CI bounds" in i for i in issues_ci)
+
+
+def test_dataset_fingerprint_hashes_middle_row_beyond_5000_rows() -> None:
+    from aae.agent.artifacts import compute_dataset_fingerprint
+
+    rows_base = [(i, float(i)) for i in range(6000)]
+    rows_mid = list(rows_base)
+    rows_mid[3000] = (3000, -999999.0)
+
+    tbl_a = AnalyticsTable(
+        columns=("id", "val"), rows=tuple(rows_base), source_name="big.csv"
+    )
+    tbl_b = AnalyticsTable(
+        columns=("id", "val"), rows=tuple(rows_mid), source_name="big.csv"
+    )
+    assert compute_dataset_fingerprint(tbl_a) != compute_dataset_fingerprint(tbl_b)
+
+
+def test_build_research_payload_propagates_dataset_fingerprint() -> None:
+    from aae.agent.artifacts import compute_dataset_fingerprint
+    from aae.agent.live_research import _build_research_payload
+    from aae.agent.research_runner import ResearchLoopResult
+
+    table = _synthetic_supply_chain_table()
+    fp = compute_dataset_fingerprint(table)
+    res = ResearchLoopResult(
+        plan_mode="llm_research",
+        iterations=1,
+        ctx={
+            "source_name": table.source_name,
+            "dataset_fingerprint": fp,
+            "execution_id": "exec_123",
+            "research_scope": "scope_xyz",
+        },
+    )
+    payload = _build_research_payload(table, res)
+    assert payload["dataset_fingerprint"] == fp
+    assert payload["execution_id"] == "exec_123"
+    assert payload["research_scope"] == "scope_xyz"

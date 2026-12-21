@@ -71,6 +71,9 @@ def _build_research_payload(
     ctx = result.ctx
     return {
         "source_name": table.source_name,
+        "dataset_fingerprint": str(ctx.get("dataset_fingerprint") or "") or None,
+        "execution_id": str(ctx.get("execution_id") or "") or None,
+        "research_scope": str(ctx.get("research_scope") or "") or None,
         "rows": ctx.get("rows", len(table.rows)),
         "columns": ctx.get("columns", len(table.columns)),
         "duplicate_rows": ctx.get("duplicate_rows", 0),

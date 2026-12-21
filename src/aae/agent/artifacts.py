@@ -34,15 +34,12 @@ def compute_dataset_fingerprint(
                 default=str,
             ).encode("utf-8")
         )
-        # Hash up to 5000 rows deterministically (head/tail when larger)
-        if len(rows) <= 5000:
-            selected = rows
-        else:
-            selected = [*rows[:2500], *rows[-2500:]]
-        for row in selected:
+        # Hash every single row of the dataset so middle-row edits always alter the fp
+        for row in rows:
             hasher.update(
-                json.dumps(list(row) if isinstance(row, tuple) else row, default=str)
-                .encode("utf-8")
+                json.dumps(
+                    list(row) if isinstance(row, tuple) else row, default=str
+                ).encode()
             )
 
     hasher.update(f"sheet:{sheet or ''}|".encode())
@@ -410,6 +407,47 @@ def build_deterministic_highlights(
     return highlights, structured
 
 
+_NEG_SIG_CLAIM_RE = re.compile(
+    r"\b(not\s+(?:statistically\s+)?significant|insignificant|"
+    r"не\s*(?:является\s+)?(?:статистически\s+)?значим\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _build_group_value_map(
+    rows: list[dict[str, Any]],
+    spec: ChartSpec,
+) -> dict[str, set[float]]:
+    """Map lowercased group/category labels to numeric values in their own row(s)."""
+    group_map: dict[str, set[float]] = {}
+    candidate_cols: list[str] = []
+    if spec.x_field:
+        candidate_cols.append(spec.x_field)
+    if spec.group_field and spec.group_field not in candidate_cols:
+        candidate_cols.append(spec.group_field)
+    for row in rows or []:
+        for k, v in row.items():
+            if isinstance(v, str) and v.strip() and k not in candidate_cols:
+                candidate_cols.append(k)
+    for row in rows or []:
+        row_nums: set[float] = set()
+        for val in row.values():
+            if _is_finite_num(val):
+                f = float(val)
+                row_nums.add(f)
+                if 0.0 <= f <= 1.0:
+                    row_nums.add(f * 100.0)
+        if not row_nums:
+            continue
+        for col in candidate_cols:
+            raw = row.get(col)
+            if isinstance(raw, str):
+                label = raw.strip().lower()
+                if len(label) >= 2:
+                    group_map.setdefault(label, set()).update(row_nums)
+    return group_map
+
+
 def validate_chart_text_claims(
     spec: ChartSpec,
     rows: list[dict[str, Any]],
@@ -417,8 +455,9 @@ def validate_chart_text_claims(
 ) -> tuple[bool, list[str], list[dict[str, Any]]]:
     """Context-aware verification of chart titles, subtitles, annotations & highlights.
 
-    Enforces tight tolerances for p-values and requires structured evidence grounding
-    for statistical significance, CI, and p-value claims (never bare number matching).
+    Checks metric/group value binding (catching swapped groups), exact p-value
+    tolerance, significance direction consistency (catching opposite conclusions),
+    explicit CI bound matching, and evidence_refs resolution.
     """
     texts: list[tuple[str, str]] = [
         ("title", spec.title),
@@ -430,23 +469,49 @@ def validate_chart_text_claims(
         texts.append((f"highlight_{idx}", hl))
 
     allowed, p_allowed = _extract_allowed_numbers(rows, evidence_store)
+    group_map = _build_group_value_map(rows, spec)
     ev_items = _extract_evidence_items(evidence_store)
-    has_sig_evidence = any(
-        "sig" in str(getattr(e, "id", "")).lower()
-        or "p_val" in str(getattr(e, "id", "")).lower()
+    ev_by_id = {
+        str(getattr(e, "id", "")): e
         for e in ev_items
-    )
-    has_ci_evidence = any(
-        "ci" in str(getattr(e, "id", "")).lower()
-        or "confidence" in str(getattr(e, "label", "")).lower()
-        for e in ev_items
-    )
+        if str(getattr(e, "id", ""))
+    }
+    sig_bools: list[bool] = []
+    ci_allowed: set[float] = set()
+    for e in ev_items:
+        eid = str(getattr(e, "id", "")).lower()
+        elabel = str(getattr(e, "label", "")).lower()
+        eval_ = getattr(e, "value", None)
+        if "sig" in eid and isinstance(eval_, bool):
+            sig_bools.append(eval_)
+        if ("ci" in eid or "confidence" in elabel or "ди" in elabel) and _is_finite_num(
+            eval_
+        ):
+            f = float(eval_)
+            ci_allowed.add(f)
+            if 0.0 <= f <= 1.0:
+                ci_allowed.add(f * 100.0)
+
     issues: list[str] = []
     verified_claims: list[dict[str, Any]] = []
+
+    # 0. Verify all explicitly selected evidence_refs exist in EvidenceStore
+    for ref in spec.evidence_refs:
+        if str(ref) not in ev_by_id:
+            issues.append(
+                f"Unknown evidence reference '{ref}' in chart ChartSpec.evidence_refs."
+            )
 
     for field_name, text in texts:
         if not text:
             continue
+        t_low = text.lower()
+        mentioned_groups = [
+            g
+            for g in group_map
+            if re.search(rf"(?<![a-z0-9_]){re.escape(g)}(?![a-z0-9_])", t_low)
+        ]
+
         # 1. Strict p-value check with tight tolerance
         p_spans: list[tuple[int, int]] = []
         for pm in _PVALUE_CLAIM_RE.finditer(text):
@@ -476,21 +541,75 @@ def validate_chart_text_claims(
                     }
                 )
 
-        # 2. Confidence interval grounding check
-        if _CI_CLAIM_RE.search(text) and not has_ci_evidence:
-            issues.append(
-                f"Unverified confidence interval claim in {field_name}: "
-                "no CI evidence available."
-            )
+        # 2. Confidence interval grounding check (requires numeric CI bound match)
+        if _CI_CLAIM_RE.search(text):
+            ci_nums: list[float] = []
+            for cm in _CHART_NUM_RE.finditer(text):
+                if any(start <= cm.start() < end for start, end in p_spans):
+                    continue
+                unit = (cm.group(2) or "").lower()
+                raw_n = cm.group(1).replace(",", ".")
+                try:
+                    n = float(raw_n)
+                except ValueError:
+                    continue
+                # Skip the "95" label in "95% CI"
+                if unit == "%" and abs(n - 95.0) < 1e-6:
+                    continue
+                ci_nums.append(n)
+            if not ci_allowed:
+                issues.append(
+                    f"Unverified confidence interval claim in {field_name}: "
+                    "no numeric CI bounds in EvidenceStore."
+                )
+            elif not ci_nums:
+                issues.append(
+                    f"Unverified confidence interval claim in {field_name}: "
+                    "claim must include verifiable CI bounds."
+                )
+            elif not all(
+                _number_matches_allowed(n, ci_allowed, strict_stat=True)
+                for n in ci_nums
+            ):
+                issues.append(
+                    f"Unverified confidence interval bounds in {field_name}: "
+                    "values do not match EvidenceStore CI bounds."
+                )
 
-        # 3. Statistical significance wording check
-        if _SIG_CLAIM_RE.search(text) and not (has_sig_evidence or p_allowed):
-            issues.append(
-                f"Unverified statistical significance claim in {field_name}: "
-                "no p-value or significance evidence available."
-            )
+        # 3. Statistical significance wording & direction check
+        neg_sig = _NEG_SIG_CLAIM_RE.search(text)
+        pos_sig = _SIG_CLAIM_RE.search(text)
+        if neg_sig or pos_sig:
+            claimed_sig = neg_sig is None
+            if sig_bools:
+                actual_sig = any(sig_bools)
+            elif p_allowed:
+                actual_sig = min(p_allowed) < 0.05
+            else:
+                actual_sig = None
 
-        # 4. General numeric / percent / percentage-point check (skip p-value spans)
+            if actual_sig is None:
+                issues.append(
+                    f"Unverified statistical significance claim in {field_name}: "
+                    "no p-value or significance evidence available."
+                )
+            elif claimed_sig != actual_sig:
+                issues.append(
+                    f"Contradictory statistical significance claim in {field_name}: "
+                    f"claimed significant={claimed_sig}, "
+                    f"evidence supports significant={actual_sig}."
+                )
+            else:
+                verified_claims.append(
+                    {
+                        "field": field_name,
+                        "kind": "significance",
+                        "significant": actual_sig,
+                        "source": "evidence_or_snapshot",
+                    }
+                )
+
+        # 4. General numeric / percent / percentage-point + group binding check
         for match in _CHART_NUM_RE.finditer(text):
             if any(start <= match.start() < end for start, end in p_spans):
                 continue
@@ -507,6 +626,29 @@ def validate_chart_text_claims(
                 and "." not in raw_num
             ):
                 continue
+            # If exactly one group is named in this claim text, bind value to it
+            if len(mentioned_groups) == 1:
+                grp = mentioned_groups[0]
+                grp_pool = group_map[grp]
+                if not _number_matches_allowed(
+                    num, grp_pool, strict_stat=unit in {"pp", "п.п."}
+                ):
+                    issues.append(
+                        f"Group-value mismatch in {field_name}: '{match.group(0)}' "
+                        f"does not match verified values for group '{grp}'."
+                    )
+                    continue
+                verified_claims.append(
+                    {
+                        "field": field_name,
+                        "kind": "group_metric",
+                        "group": grp,
+                        "value": num,
+                        "unit": unit or "number",
+                    }
+                )
+                continue
+
             pool = allowed | p_allowed
             if not _number_matches_allowed(
                 num, pool, strict_stat=unit in {"pp", "п.п."}
