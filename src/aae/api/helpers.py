@@ -152,6 +152,7 @@ def attach_optional_summary(
     on_usage: Callable[[Any], None] | None = None,
     max_tokens_per_request: int | None = None,
     max_cost_usd_per_request: float | None = None,
+    custom_pricing: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Optionally attach an allowlist-sanitized LLM summary (with fallback)."""
     if not summarize:
@@ -167,6 +168,7 @@ def attach_optional_summary(
         on_usage=on_usage,
         max_tokens_per_request=max_tokens_per_request,
         max_cost_usd_per_request=max_cost_usd_per_request,
+        custom_pricing=custom_pricing,
     )
     summarize_fn = getattr(gateway, gateway_method)
     summary_result = summarize_fn(payload, allow_external=allow_external)

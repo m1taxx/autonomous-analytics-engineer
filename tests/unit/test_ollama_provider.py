@@ -56,7 +56,7 @@ def test_ollama_provider_success_parses_response_and_tokens() -> None:
         timeout_s=10.0,
     )
 
-    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(payload)):
+    with patch("aae.llm.ollama.safe_urlopen", return_value=_FakeHTTPResponse(payload)):
         response = provider.generate(request)
 
     assert provider.is_external is False
@@ -71,7 +71,7 @@ def test_ollama_unreachable_triggers_deterministic_fallback() -> None:
     gateway = LLMGateway(provider)
 
     with patch(
-        "urllib.request.urlopen",
+        "aae.llm.ollama.safe_urlopen",
         side_effect=urllib.error.URLError("connection refused"),
     ):
         result = gateway.generate_summary(_sample_report())
@@ -87,7 +87,7 @@ def test_ollama_timeout_triggers_deterministic_fallback() -> None:
     provider = OllamaProvider(model="qwen2.5")
     gateway = LLMGateway(provider)
 
-    with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+    with patch("aae.llm.ollama.safe_urlopen", side_effect=TimeoutError("timed out")):
         result = gateway.generate_summary(_sample_report(), timeout_s=0.5)
 
     assert result.used_fallback is True
@@ -111,7 +111,7 @@ def test_ollama_malformed_or_empty_response_triggers_fallback(
     provider = OllamaProvider(model="qwen2.5")
     gateway = LLMGateway(provider)
 
-    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(raw_body)):
+    with patch("aae.llm.ollama.safe_urlopen", return_value=_FakeHTTPResponse(raw_body)):
         result = gateway.generate_summary(_sample_report())
 
     assert result.used_fallback is True

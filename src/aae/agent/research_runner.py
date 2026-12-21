@@ -194,6 +194,10 @@ def run_research_loop(
     budget: Any = None,
     memory: Any = None,
     on_tool_event: ToolEventCallback | None = None,
+    allow_external: bool = False,
+    usage_sink: Any = None,
+    limit_tracker: Any = None,
+    max_output_tokens: int | None = None,
 ) -> ResearchLoopResult:
     """Execute a bounded LLM-first observe -> decide -> act research loop.
 
@@ -202,6 +206,11 @@ def run_research_loop(
     findings as verified.
     """
     from aae.agent.models import ExecutionBudget
+    from aae.llm.security import (
+        is_provider_call_allowed,
+        is_provider_external_effective,
+        sanitize_external_llm_payload,
+    )
 
     cfg = limits or AgentLimits()
     active_budget = budget or ExecutionBudget(timeout_s=cfg.timeout_s)
@@ -213,6 +222,18 @@ def run_research_loop(
             fallback_reason="LLM provider is disabled.",
         )
 
+    allowed, block_reason = is_provider_call_allowed(
+        provider, allow_external=allow_external
+    )
+    if not allowed:
+        return ResearchLoopResult(
+            plan_mode="deterministic_fallback",
+            iterations=0,
+            used_fallback=True,
+            fallback_reason=block_reason or "External LLM provider blocked.",
+        )
+
+    effective_ext = is_provider_external_effective(provider)
     schema = build_table_schema_metadata(table)
     tables_map = dict(warehouse_tables) if warehouse_tables else {}
     tables_map.setdefault("dataset", table)
@@ -278,6 +299,10 @@ def run_research_loop(
             prior_errors=prior_errors or None,
             timeout_s=step_timeout,
             cancel_event=active_budget.cancel_event,
+            allow_external=allow_external,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            max_output_tokens=max_output_tokens,
         )
         if active_budget.is_cancelled():
             return ResearchLoopResult(
@@ -381,6 +406,10 @@ def run_research_loop(
                 timeout_s=step_sql_timeout,
                 llm_timeout_s=step_llm_timeout,
                 budget=active_budget,
+                allow_external=allow_external,
+                usage_sink=usage_sink,
+                limit_tracker=limit_tracker,
+                max_output_tokens=max_output_tokens,
             )
             ws = ctx.setdefault("workspace_results", {})
             ws["text_to_sql"] = sql_res.to_dict()
@@ -477,7 +506,11 @@ def run_research_loop(
         }
         structured = extract_structured_observation(planned.tool, ctx)
         if structured is not None:
-            obs["data"] = structured
+            obs["data"] = (
+                sanitize_external_llm_payload(structured)
+                if effective_ext
+                else structured
+            )
         observations.append(obs)
         if on_tool_event is not None:
             on_tool_event(obs)

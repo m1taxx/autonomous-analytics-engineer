@@ -481,3 +481,277 @@ def test_fastapi_llm_endpoints_switch_provider_without_leaking_keys() -> None:
     assert usage_res.status_code == 200
     assert usage_res.json()["cost_known"] is False
     assert usage_res.json()["estimated_cost_usd"] is None
+
+
+def test_external_payload_sanitization_strips_raw_rows_and_samples() -> None:
+    from aae.llm.security import sanitize_external_llm_payload
+
+    dirty = {
+        "source_name": "customers.csv",
+        "row_count": 500,
+        "anomalies": [
+            {
+                "column": "email_score",
+                "iqr_outlier_count": 3,
+                "sample_values": ["alice@corp.local", "secret-val"],
+            }
+        ],
+        "workspace_results": {
+            "sql_query": {
+                "sql": "SELECT count(*) FROM dataset",
+                "row_count": 1,
+                "rows": [{"email": "alice@corp.local", "ssn": "123-45-6789"}],
+                "sample_rows": [{"name": "Alice"}],
+            }
+        },
+        "file_path": "/secret/path/customers.csv",
+        "api_key": "sk-top-secret-key-99999",
+        "note": "Authorization: Bearer sk-inline-bearer-token-12345",
+    }
+    clean = sanitize_external_llm_payload(dirty)
+    assert clean["source_name"] == "customers.csv"
+    assert clean["row_count"] == 500
+    assert clean["anomalies"][0]["iqr_outlier_count"] == 3
+    assert "sample_values" not in clean["anomalies"][0]
+    sql_block = clean["workspace_results"]["sql_query"]
+    assert sql_block["row_count"] == 1
+    assert "rows" not in sql_block
+    assert "sample_rows" not in sql_block
+    assert "file_path" not in clean
+    assert "api_key" not in clean
+    assert "sk-inline-bearer-token-12345" not in clean["note"]
+
+
+def test_ollama_ssrf_and_remote_endpoint_consent_bypass_blocked() -> None:
+    from aae.llm.ollama import DEFAULT_OLLAMA_URL, OllamaProvider
+    from aae.llm.security import (
+        is_provider_call_allowed,
+        is_provider_external_effective,
+    )
+
+    blocked_host = sorted(_BLOCKED_HOSTS)[0]
+    with pytest.raises(NormalizedLLMError) as exc_info:
+        OllamaProvider(base_url=f"http://{blocked_host}:11434", model="qwen2.5:7b")
+    assert exc_info.value.code == "ssrf_blocked"
+
+    remote_ollama = OllamaProvider(
+        base_url=DEFAULT_OPENAI_BASE_URL, model="qwen2.5:7b"
+    )
+    assert remote_ollama.is_external is False
+    assert is_provider_external_effective(remote_ollama) is True
+    allowed, reason = is_provider_call_allowed(remote_ollama, allow_external=False)
+    assert allowed is False
+    assert "consent" in (reason or "").lower()
+
+    local_ollama = OllamaProvider(
+        base_url=DEFAULT_OLLAMA_URL, model="qwen2.5:7b"
+    )
+    assert is_provider_external_effective(local_ollama) is False
+    req = LLMRequest(task_type="synthesis", prompt="Hi", payload={}, timeout_s=2.0)
+
+    with patch("aae.llm.ollama.safe_urlopen") as mock_open:
+        mock_resp = io.BytesIO(
+            json.dumps({"response": "Local ok.", "eval_count": 4}).encode("utf-8")
+        )
+        mock_open.return_value.__enter__.return_value = mock_resp
+        resp = local_ollama.generate(req)
+    assert resp.text == "Local ok."
+    assert mock_open.call_count == 1
+
+    with patch("aae.llm.ollama.safe_urlopen") as mock_stream:
+        stream_body = (
+            json.dumps({"response": "Hi ", "done": False})
+            + "\n"
+            + json.dumps({"response": "there", "done": True, "eval_count": 2})
+            + "\n"
+        ).encode("utf-8")
+        mock_stream.return_value.__enter__.return_value = io.BytesIO(stream_body)
+        s_resp = local_ollama.generate_stream(req)
+    assert s_resp.text == "Hi there"
+    assert mock_stream.call_count == 1
+
+
+def test_preflight_budget_and_fail_closed_cost_limits() -> None:
+    from aae.llm.security import BudgetLimitTracker
+
+    ext = create_provider("openai", model="unknown-paid-model", api_key="sk-test-123")
+    cost_tracker = BudgetLimitTracker(max_cost_usd_per_request=0.50)
+    with pytest.raises(NormalizedLLMError) as exc_info:
+        cost_tracker.check_before_call(
+            provider=ext,
+            prompt="Analyze dataset",
+            payload={"rows": 10},
+            max_output_tokens=200,
+        )
+    assert exc_info.value.code == "limit_exceeded"
+    assert "fail-closed" in str(exc_info.value).lower()
+
+    tok_tracker = BudgetLimitTracker(max_tokens_per_request=50)
+    tok_tracker.record(
+        input_tokens=45, output_tokens=0, estimated_cost_usd=None, cost_known=False
+    )
+    with pytest.raises(NormalizedLLMError) as tok_exc:
+        tok_tracker.check_before_call(
+            provider=ext,
+            prompt="A" * 100,
+            payload={},
+        )
+    assert tok_exc.value.code == "limit_exceeded"
+
+    calls = 0
+
+    class _CountingExt:
+        name = "openai"
+        model = "unknown-paid-model"
+        is_external = True
+
+        def generate(self, _req):
+            nonlocal calls
+            calls += 1
+            raise AssertionError("Provider must not be called when limit fails closed")
+
+    gw = LLMGateway(_CountingExt(), max_cost_usd_per_request=0.10)
+    res = gw.generate_summary(
+        {"source_name": "a.csv", "rows": 10, "columns": 1}, allow_external=True
+    )
+    assert calls == 0
+    assert res.used_fallback is True
+    assert "limit" in (res.fallback_reason or "").lower()
+
+
+def test_deep_research_allow_external_propagation_and_usage_tracking() -> None:
+    from aae.agent.research_runner import run_research_loop
+    from aae.llm.models import LLMResponse
+
+    seen_payloads: list[dict] = []
+    usage_records: list = []
+
+    class _MockExtResearch:
+        name = "openai"
+        model = "gpt-4o-mini"
+        is_external = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate(self, req: LLMRequest) -> LLMResponse:
+            self.calls += 1
+            seen_payloads.append(req.payload)
+            if self.calls == 1:
+                text = json.dumps({"action": "call_tool", "tool": "anomalies"})
+            else:
+                text = json.dumps({"action": "finish", "reason": "done"})
+            return LLMResponse(
+                text=text,
+                input_tokens=40,
+                output_tokens=15,
+                usage_known=True,
+                cost_known=False,
+                estimated_cost_usd=None,
+            )
+
+    tbl = AnalyticsTable(
+        columns=("user_id", "amount"),
+        rows=tuple({"user_id": i, "amount": float(i * 10)} for i in range(1, 20)),
+        source_name="orders.csv",
+    )
+    blocked_provider = _MockExtResearch()
+    blocked_res = run_research_loop(
+        tbl,
+        "Find anomalies",
+        provider=blocked_provider,
+        allow_external=False,
+    )
+    assert blocked_res.used_fallback is True
+    assert blocked_provider.calls == 0
+
+    allowed_provider = _MockExtResearch()
+    ok_res = run_research_loop(
+        tbl,
+        "Find anomalies",
+        provider=allowed_provider,
+        allow_external=True,
+        usage_sink=usage_records.append,
+    )
+    assert ok_res.plan_mode == "llm_research"
+    assert allowed_provider.calls == 2
+    assert len(usage_records) == 2
+    assert all(
+        r.cost_known is False and r.estimated_cost_usd is None
+        for r in usage_records
+    )
+    for obs in ok_res.observations:
+        data = obs.get("data") or {}
+        for item in data.get("items") or []:
+            assert "sample_values" not in item
+
+
+def test_fastapi_insights_and_agent_runtime_budgets_with_external_provider() -> None:
+    from aae.llm.models import LLMResponse
+
+    calls: list[LLMRequest] = []
+
+    class _MockCloud:
+        name = "openai"
+        model = "gpt-4o-mini"
+        is_external = True
+
+        def generate(self, req: LLMRequest) -> LLMResponse:
+            calls.append(req)
+            return LLMResponse(
+                text="Summary grounded in aggregate facts.",
+                input_tokens=20,
+                output_tokens=10,
+                usage_known=True,
+                cost_known=False,
+                estimated_cost_usd=None,
+            )
+
+    app = create_app(llm_provider_factory=_MockCloud)
+    client = TestClient(app)
+
+    csv_bytes = b"id,revenue\n1,10\n2,20\n3,30\n"
+    res_blocked = client.post(
+        "/api/v1/profile",
+        data={"summarize": "true"},
+        files={"file": ("sales.csv", csv_bytes, "text/csv")},
+    )
+    assert res_blocked.status_code == 200
+    assert len(calls) == 0
+
+    upd = client.put(
+        "/api/v1/llm/settings",
+        json={
+            "active_provider": "openai",
+            "active_model": "gpt-4o-mini",
+            "allow_external": True,
+            "fast_budget_s": 90,
+            "deep_budget_s": 120,
+            "timeout_s": 45,
+            "max_output_tokens": 300,
+        },
+    )
+    assert upd.status_code == 200
+
+    res_profile = client.post(
+        "/api/v1/profile",
+        data={"summarize": "true"},
+        files={"file": ("sales.csv", csv_bytes, "text/csv")},
+    )
+    assert res_profile.status_code == 200
+    assert len(calls) == 1
+    assert res_profile.json()["summary"]["used_fallback"] is False
+
+    res_auto = client.post(
+        "/api/v1/autonomous",
+        data={"summarize": "true"},
+        files={"file": ("sales.csv", csv_bytes, "text/csv")},
+    )
+    assert res_auto.status_code == 200
+    assert len(calls) == 2
+
+    usage = client.get("/api/v1/llm/usage").json()
+    assert usage["llm_calls"] >= 2
+    assert usage["cost_known"] is False
+    assert usage["estimated_cost_usd"] is None
+    assert usage["total_tokens"] >= 60

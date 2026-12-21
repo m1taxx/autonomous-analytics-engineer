@@ -69,11 +69,22 @@ def plan_with_llm(
     prior_errors: list[str] | None = None,
     timeout_s: float = 30.0,
     allow_external: bool = False,
+    usage_sink: Any = None,
+    limit_tracker: Any = None,
+    max_output_tokens: int | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     """Ask an allowed LLM provider to produce a structured JSON tool plan.
 
     Only dataset column names (no raw rows) are included in the payload.
     """
+    import time
+
+    from aae.llm.security import (
+        build_and_emit_usage,
+        is_provider_external_effective,
+        sanitize_external_llm_payload,
+    )
+
     allowed, block_reason = is_provider_call_allowed(
         provider, allow_external=allow_external
     )
@@ -99,16 +110,53 @@ def plan_with_llm(
     if prior_errors:
         payload["validation_errors_to_fix"] = prior_errors[:5]
 
+    outbound_payload = (
+        sanitize_external_llm_payload(payload)
+        if is_provider_external_effective(provider)
+        else payload
+    )
+    if limit_tracker is not None:
+        try:
+            limit_tracker.check_before_call(
+                provider=provider,
+                prompt=_PLANNER_PROMPT,
+                payload=outbound_payload,
+                max_output_tokens=max_output_tokens,
+            )
+        except Exception as exc:
+            return None, f"LLM planner blocked by limit: {exc}"
+
+    started_at = time.perf_counter()
     try:
         response = provider.generate(
             LLMRequest(
                 task_type="agent_planner",
                 prompt=_PLANNER_PROMPT,
-                payload=payload,
+                payload=outbound_payload,
                 timeout_s=timeout_s,
+                max_tokens=max_output_tokens,
             )
         )
     except Exception as exc:
+        build_and_emit_usage(
+            provider,
+            None,
+            started_at=started_at,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            synthesis_mode="agent_planner",
+            verified=False,
+            fallback_reason=str(exc),
+        )
         return None, f"LLM planner error ({type(exc).__name__}): {exc}"
 
+    build_and_emit_usage(
+        provider,
+        response,
+        started_at=started_at,
+        usage_sink=usage_sink,
+        limit_tracker=limit_tracker,
+        synthesis_mode="agent_planner",
+        verified=True,
+    )
     return parse_llm_tool_plan(response.text)

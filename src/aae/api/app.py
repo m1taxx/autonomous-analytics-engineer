@@ -417,11 +417,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = profile_to_dict(profile)
+        cfg = settings_store.get_settings()
         result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_summary",
             llm_provider_factory=resolved_llm_factory,
+            allow_external=cfg.allow_external,
+            on_usage=settings_store.record_usage,
+            max_tokens_per_request=cfg.max_tokens_per_request,
+            max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+            custom_pricing=cfg.custom_pricing,
         )
         if include_charts:
             viz = _load_viz_module()
@@ -490,11 +496,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = ab_report_to_dict(report)
+        cfg = settings_store.get_settings()
         result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_ab_summary",
             llm_provider_factory=resolved_llm_factory,
+            allow_external=cfg.allow_external,
+            on_usage=settings_store.record_usage,
+            max_tokens_per_request=cfg.max_tokens_per_request,
+            max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+            custom_pricing=cfg.custom_pricing,
         )
         if include_charts:
             viz = _load_viz_module()
@@ -544,11 +556,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = retention_to_dict(report)
+        cfg = settings_store.get_settings()
         result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_retention_summary",
             llm_provider_factory=resolved_llm_factory,
+            allow_external=cfg.allow_external,
+            on_usage=settings_store.record_usage,
+            max_tokens_per_request=cfg.max_tokens_per_request,
+            max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+            custom_pricing=cfg.custom_pricing,
         )
         if include_charts:
             viz = _load_viz_module()
@@ -574,11 +592,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = autonomous_report_to_dict(report)
+        cfg = settings_store.get_settings()
         return attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_autonomous_summary",
             llm_provider_factory=resolved_llm_factory,
+            allow_external=cfg.allow_external,
+            on_usage=settings_store.record_usage,
+            max_tokens_per_request=cfg.max_tokens_per_request,
+            max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+            custom_pricing=cfg.custom_pricing,
         )
 
     def _parse_chat_history(raw_history: str | None) -> list[dict[str, Any]]:
@@ -648,6 +672,38 @@ def create_app(
 
     analysis_cache = AnalysisCache()
 
+    def _runtime_agent_context(
+        research_mode: str,
+    ) -> tuple[Any, Any, Any]:
+        from dataclasses import replace
+
+        from aae.agent.models import normalize_research_mode
+        from aae.llm.security import BudgetLimitTracker
+
+        cfg = settings_store.get_settings()
+        mode_name = normalize_research_mode(research_mode)
+        budget_s = cfg.fast_budget_s if mode_name == "fast" else cfg.deep_budget_s
+        llm_timeout = cfg.timeout_s if cfg.timeout_s > 0 else budget_s
+        base = agent_limits or AgentLimits()
+        runtime_limits = replace(
+            base,
+            timeout_s=float(budget_s),
+            llm_timeout_s=float(llm_timeout),
+        )
+        tracker = (
+            BudgetLimitTracker(
+                max_tokens_per_request=cfg.max_tokens_per_request,
+                max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+                custom_pricing=cfg.custom_pricing,
+            )
+            if (
+                cfg.max_tokens_per_request is not None
+                or cfg.max_cost_usd_per_request is not None
+            )
+            else None
+        )
+        return cfg, runtime_limits, tracker
+
     @application.post("/api/v1/agent")
     async def agent_turn(
         file: UploadFile = File(...),  # noqa: B008
@@ -684,6 +740,7 @@ def create_app(
                 if alias in extra_tables:
                     alias = f"{alias}_{idx + 1}"
                 extra_tables[alias] = extra_tbl
+            cfg, runtime_limits, tracker = _runtime_agent_context(research_mode)
             return run_live_research_turn(
                 table,
                 message,
@@ -691,10 +748,13 @@ def create_app(
                 use_llm=use_llm,
                 research_mode=research_mode,
                 llm_provider_factory=resolved_llm_factory,
-                limits=agent_limits,
+                limits=runtime_limits,
                 extra_tables=extra_tables,
                 memory=memory,
-                allow_external=settings_store.get_settings().allow_external,
+                allow_external=cfg.allow_external,
+                usage_sink=settings_store.record_usage,
+                limit_tracker=tracker,
+                max_output_tokens=cfg.max_output_tokens,
             )
         except WarehouseDependencyError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
@@ -742,6 +802,7 @@ def create_app(
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        cfg, runtime_limits, tracker = _runtime_agent_context(research_mode)
         return StreamingResponse(
             stream_live_research(
                 table,
@@ -750,10 +811,13 @@ def create_app(
                 use_llm=use_llm,
                 research_mode=research_mode,
                 llm_provider_factory=resolved_llm_factory,
-                limits=agent_limits,
+                limits=runtime_limits,
                 extra_tables=extra_tables,
                 memory=memory,
-                allow_external=settings_store.get_settings().allow_external,
+                allow_external=cfg.allow_external,
+                usage_sink=settings_store.record_usage,
+                limit_tracker=tracker,
+                max_output_tokens=cfg.max_output_tokens,
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

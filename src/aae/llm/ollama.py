@@ -16,6 +16,7 @@ from aae.llm.models import (
     ModelInfo,
     ProviderCapabilities,
 )
+from aae.llm.security import safe_urlopen, validate_endpoint_url
 
 DEFAULT_OLLAMA_HOST = "127.0.0.1"
 DEFAULT_OLLAMA_PORT = 11434
@@ -52,9 +53,14 @@ class OllamaProvider:
         model: str = DEFAULT_OLLAMA_MODEL,
         base_url: str = DEFAULT_OLLAMA_URL,
         keep_alive: str = DEFAULT_KEEP_ALIVE,
+        allowed_endpoints: list[str] | None = None,
     ) -> None:
         self.model = model
-        self.base_url = base_url.rstrip("/")
+        self.base_url = validate_endpoint_url(
+            base_url,
+            allow_loopback=True,
+            allowed_endpoints=allowed_endpoints,
+        )
         self.keep_alive = keep_alive
         self.capabilities = ProviderCapabilities(
             streaming=True,
@@ -68,9 +74,10 @@ class OllamaProvider:
 
     def list_models(self, *, timeout_s: float = 3.0) -> list[ModelInfo]:
         """List locally pulled models via Ollama /api/tags."""
-        with urllib.request.urlopen(
-            f"{self.base_url}/api/tags", timeout=timeout_s
-        ) as resp:
+        req = urllib.request.Request(
+            f"{self.base_url}/api/tags", method="GET"
+        )
+        with safe_urlopen(req, timeout=timeout_s) as resp:
             payload = json.loads(resp.read(1_048_576).decode("utf-8"))
         models: list[ModelInfo] = []
         for item in payload.get("models", []):
@@ -150,7 +157,7 @@ class OllamaProvider:
         )
 
         try:
-            with urllib.request.urlopen(
+            with safe_urlopen(
                 http_request, timeout=request.timeout_s
             ) as resp:
                 if _is_cancelled(request.cancel_event):
@@ -221,7 +228,7 @@ class OllamaProvider:
         deadline = time.monotonic() + max(0.1, float(request.timeout_s))
 
         try:
-            with urllib.request.urlopen(
+            with safe_urlopen(
                 http_request, timeout=request.timeout_s
             ) as resp:
                 for raw_line in resp:

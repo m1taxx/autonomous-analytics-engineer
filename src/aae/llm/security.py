@@ -1,9 +1,11 @@
-"""SSRF protection, redirect blocking, secret redaction & consent policy."""
+"""SSRF protection, redirect blocking, secret redaction, sanitization & limits."""
 
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +34,25 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"([?&](?:api_?key|key|token)=)[^&\s]+", re.IGNORECASE),
     re.compile(r"(x-api-key[\"']?\s*[:=]\s*[\"']?)[^\"'\s,}]+", re.IGNORECASE),
     re.compile(r"(x-goog-api-key[\"']?\s*[:=]\s*[\"']?)[^\"'\s,}]+", re.IGNORECASE),
+)
+
+_FORBIDDEN_EXTERNAL_KEYS: frozenset[str] = frozenset(
+    {
+        "rows",
+        "sample_rows",
+        "sample_values",
+        "raw_rows",
+        "raw_emails",
+        "sample_records",
+        "records",
+        "file_path",
+        "local_path",
+        "api_key",
+        "password",
+        "token",
+        "secret",
+        "authorization",
+    }
 )
 
 # Data categories disclosed to users before allowing external cloud calls.
@@ -66,6 +87,25 @@ def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
     return result
 
 
+def sanitize_external_llm_payload(value: Any) -> Any:
+    """Recursively strip raw records, sample values, paths & secrets for cloud calls."""
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in value.items():
+            key_str = str(k)
+            if key_str.lower() in _FORBIDDEN_EXTERNAL_KEYS:
+                continue
+            cleaned[key_str] = sanitize_external_llm_payload(v)
+        return cleaned
+    if isinstance(value, list):
+        return [sanitize_external_llm_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return [sanitize_external_llm_payload(item) for item in value]
+    if isinstance(value, str):
+        return redact_secrets(value)
+    return value
+
+
 def _normalize_origin(url: str) -> str:
     parsed = urllib.parse.urlparse(url.strip())
     scheme = parsed.scheme.lower()
@@ -87,6 +127,17 @@ def _is_link_local_or_metadata(host: str) -> bool:
         return False
 
 
+def is_external_endpoint(url: str | None) -> bool:
+    """Return True if an endpoint URL targets a non-loopback host."""
+    if not url or not str(url).strip():
+        return False
+    parsed = urllib.parse.urlparse(str(url).strip())
+    host = (parsed.hostname or "").lower().strip("[]")
+    if not host:
+        return False
+    return host not in _LOOPBACK_HOSTS
+
+
 def validate_endpoint_url(
     url: str,
     *,
@@ -96,7 +147,9 @@ def validate_endpoint_url(
     """Validate an LLM endpoint URL against SSRF rules and an explicit allowlist."""
     cleaned = (url or "").strip().rstrip("/")
     if not cleaned:
-        raise NormalizedLLMError("Endpoint URL must not be empty.", code="ssrf_blocked")
+        raise NormalizedLLMError(
+            "Endpoint URL must not be empty.", code="ssrf_blocked"
+        )
     parsed = urllib.parse.urlparse(cleaned)
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"}:
@@ -120,7 +173,6 @@ def validate_endpoint_url(
             code="ssrf_blocked",
         )
     if host in _LOOPBACK_HOSTS and not allow_loopback:
-        # Loopback is permitted only when explicitly allowlisted.
         allowed_origins = {
             _normalize_origin(ep) for ep in (allowed_endpoints or ()) if ep.strip()
         }
@@ -169,23 +221,207 @@ def safe_urlopen(request: urllib.request.Request, *, timeout: float) -> Any:
     return opener.open(request, timeout=timeout)
 
 
+def is_provider_external_effective(provider: Any) -> bool:
+    """Return True if a provider is cloud-based OR points at a non-loopback URL."""
+    if provider is None:
+        return False
+    if getattr(provider, "is_external", False):
+        return True
+    base_url = getattr(provider, "base_url", None)
+    return is_external_endpoint(base_url)
+
+
 def is_provider_call_allowed(
     provider: Any,
     *,
     allow_external: bool = False,
 ) -> tuple[bool, str | None]:
-    """Unified external-generation consent gate across all agentic paths."""
+    """Unified external-generation consent gate across all agentic paths.
+
+    Also catches formally local providers (ollama, lm_studio) whose base_url
+    targets a non-loopback external endpoint.
+    """
     if provider is None:
         return False, "LLM provider is disabled."
     if getattr(provider, "name", "") == "disabled":
         return False, "LLM provider is disabled."
-    if getattr(provider, "is_external", False) and not allow_external:
+    if is_provider_external_effective(provider) and not allow_external:
         return (
             False,
             "External LLM provider blocked: explicit user consent "
             "(allow_external=true) is required before sending sanitized context.",
         )
     return True, None
+
+
+def estimate_prompt_tokens(prompt: str, payload: Any) -> int:
+    """Conservative heuristic estimate of input tokens (~4 chars/token)."""
+    try:
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        serialized = str(payload)
+    total_chars = len(prompt or "") + len(serialized)
+    return max(1, (total_chars + 3) // 4)
+
+
+class BudgetLimitTracker:
+    """Pre-flight cumulative token and cost limiter for multi-step research."""
+
+    def __init__(
+        self,
+        *,
+        max_tokens_per_request: int | None = None,
+        max_cost_usd_per_request: float | None = None,
+        custom_pricing: dict[str, dict[str, float]] | None = None,
+    ) -> None:
+        self._lock = threading.Lock()
+        self.max_tokens_per_request = max_tokens_per_request
+        self.max_cost_usd_per_request = max_cost_usd_per_request
+        self.custom_pricing = custom_pricing or {}
+        self.total_tokens = 0
+        self.total_cost_usd = 0.0
+        self.llm_calls = 0
+
+    def check_before_call(
+        self,
+        *,
+        provider: Any,
+        prompt: str,
+        payload: Any,
+        max_output_tokens: int | None = None,
+    ) -> None:
+        """Enforce token and cost limits BEFORE sending a paid/external request.
+
+        If ``max_cost_usd_per_request`` is configured and the model has no known
+        tariff, fails closed with ``NormalizedLLMError(code="limit_exceeded")``.
+        """
+        est_in = estimate_prompt_tokens(prompt, payload)
+        with self._lock:
+            if self.max_tokens_per_request is not None:
+                projected = self.total_tokens + est_in
+                if projected > self.max_tokens_per_request:
+                    raise NormalizedLLMError(
+                        f"Token limit exceeded before call ({projected} > "
+                        f"{self.max_tokens_per_request}).",
+                        code="limit_exceeded",
+                    )
+
+            if (
+                self.max_cost_usd_per_request is not None
+                and is_provider_external_effective(provider)
+            ):
+                p_name = str(getattr(provider, "name", ""))
+                p_model = str(getattr(provider, "model", ""))
+                tariff = self.custom_pricing.get(
+                    f"{p_name}:{p_model}"
+                ) or self.custom_pricing.get(p_model)
+                if (
+                    not isinstance(tariff, dict)
+                    or "input_per_1m" not in tariff
+                    or "output_per_1m" not in tariff
+                ):
+                    raise NormalizedLLMError(
+                        "Cost limit is configured, but pricing for "
+                        f"'{p_name}:{p_model}' is unknown (fail-closed).",
+                        code="limit_exceeded",
+                    )
+                est_out = int(max_output_tokens or 512)
+                est_call_cost = (est_in / 1_000_000.0) * float(
+                    tariff["input_per_1m"]
+                ) + (est_out / 1_000_000.0) * float(tariff["output_per_1m"])
+                projected_cost = self.total_cost_usd + est_call_cost
+                if projected_cost > self.max_cost_usd_per_request:
+                    raise NormalizedLLMError(
+                        f"Cost limit exceeded before call (${projected_cost:.6f} > "
+                        f"${self.max_cost_usd_per_request:.6f}).",
+                        code="limit_exceeded",
+                    )
+
+    def record(
+        self,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        estimated_cost_usd: float | None,
+        cost_known: bool,
+    ) -> None:
+        with self._lock:
+            self.llm_calls += 1
+            self.total_tokens += max(0, input_tokens) + max(0, output_tokens)
+            if cost_known and estimated_cost_usd is not None:
+                self.total_cost_usd += float(estimated_cost_usd)
+
+
+def build_and_emit_usage(
+    provider: Any,
+    response: Any | None,
+    *,
+    started_at: float,
+    usage_sink: Any = None,
+    limit_tracker: BudgetLimitTracker | None = None,
+    synthesis_mode: str = "llm_call",
+    verified: bool | None = None,
+    fallback_reason: str | None = None,
+    llm_calls: int = 1,
+) -> Any:
+    """Build a UsageRecord without inventing 0.0 for unknown external costs."""
+    import time
+
+    from aae.llm.models import UsageRecord
+
+    latency_ms = max(0.0, (time.perf_counter() - started_at) * 1000.0)
+    effective_ext = is_provider_external_effective(provider)
+    if response is None:
+        in_tok = 0
+        out_tok = 0
+        usage_known = False
+        cost_known = not effective_ext
+        est_cost = 0.0 if not effective_ext else None
+        ttft_ms = None
+    else:
+        in_tok = int(getattr(response, "input_tokens", 0) or 0)
+        out_tok = int(getattr(response, "output_tokens", 0) or 0)
+        usage_known = bool(getattr(response, "usage_known", False)) or (
+            in_tok > 0 or out_tok > 0
+        )
+        raw_cost = getattr(response, "estimated_cost_usd", None)
+        cost_known = bool(getattr(response, "cost_known", False)) or (
+            raw_cost is not None and raw_cost > 0
+        )
+        if not effective_ext and raw_cost == 0.0:
+            cost_known = True
+        est_cost = raw_cost if cost_known else (0.0 if not effective_ext else None)
+        ttft_ms = getattr(response, "ttft_ms", None)
+
+    record = UsageRecord(
+        provider=str(getattr(provider, "name", "unknown")),
+        model=str(getattr(provider, "model", "")),
+        latency_ms=latency_ms,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        estimated_cost_usd=est_cost,
+        total_tokens=in_tok + out_tok,
+        ttft_ms=ttft_ms,
+        llm_calls=llm_calls,
+        fallback_reason=redact_secrets(fallback_reason) if fallback_reason else None,
+        synthesis_mode=synthesis_mode,
+        verified=verified,
+        cost_known=cost_known,
+        usage_known=usage_known,
+    )
+    if limit_tracker is not None and response is not None:
+        limit_tracker.record(
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            estimated_cost_usd=est_cost,
+            cost_known=cost_known,
+        )
+    if usage_sink is not None:
+        try:
+            usage_sink(record)
+        except Exception:
+            pass
+    return record
 
 
 def normalize_http_error(

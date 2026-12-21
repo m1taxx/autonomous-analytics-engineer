@@ -19,7 +19,13 @@ from aae.llm.sanitizer import (
     sanitize_report_payload,
     sanitize_retention_payload,
 )
-from aae.llm.security import is_provider_call_allowed, redact_secrets
+from aae.llm.security import (
+    BudgetLimitTracker,
+    is_provider_call_allowed,
+    is_provider_external_effective,
+    redact_secrets,
+    sanitize_external_llm_payload,
+)
 
 logger = logging.getLogger("aae.llm")
 
@@ -79,6 +85,7 @@ class LLMGateway:
         on_usage: Callable[[UsageRecord], None] | None = None,
         max_tokens_per_request: int | None = None,
         max_cost_usd_per_request: float | None = None,
+        custom_pricing: dict[str, dict[str, float]] | None = None,
     ) -> None:
         self._provider: LLMProvider = (
             provider if provider is not None else DisabledProvider()
@@ -86,6 +93,7 @@ class LLMGateway:
         self._on_usage = on_usage
         self._max_tokens_per_request = max_tokens_per_request
         self._max_cost_usd_per_request = max_cost_usd_per_request
+        self._custom_pricing = custom_pricing or {}
 
     def _emit_usage(self, usage: UsageRecord) -> None:
         if self._on_usage is not None:
@@ -152,19 +160,53 @@ class LLMGateway:
         allowed, block_reason = is_provider_call_allowed(
             self._provider, allow_external=allow_external
         )
-        if not allowed and self._provider.is_external:
+        effective_external = is_provider_external_effective(self._provider)
+        if not allowed and effective_external:
             return self._fallback_result(
                 sanitized,
-                reason="External LLM provider blocked because allow_external is False.",
+                reason=block_reason
+                or "External LLM provider blocked because allow_external is False.",
                 started_at=started_at,
                 fallback_builder=fallback_builder,
             )
 
+        outbound_payload = (
+            sanitize_external_llm_payload(sanitized)
+            if effective_external
+            else sanitized
+        )
+        full_prompt = f"{prompt} {_UNTRUSTED_PAYLOAD_NOTE}"
         effective_max_tokens = max_tokens or self._max_tokens_per_request
+
+        if (
+            self._max_tokens_per_request is not None
+            or self._max_cost_usd_per_request is not None
+        ):
+            tracker = BudgetLimitTracker(
+                max_tokens_per_request=self._max_tokens_per_request,
+                max_cost_usd_per_request=self._max_cost_usd_per_request,
+                custom_pricing=self._custom_pricing,
+            )
+            try:
+                tracker.check_before_call(
+                    provider=self._provider,
+                    prompt=full_prompt,
+                    payload=outbound_payload,
+                    max_output_tokens=effective_max_tokens,
+                )
+            except Exception as exc:
+                return self._fallback_result(
+                    sanitized,
+                    reason=f"Pre-flight limit check blocked call: {exc}",
+                    started_at=started_at,
+                    fallback_builder=fallback_builder,
+                    llm_calls=0,
+                )
+
         request = LLMRequest(
             task_type=task_type,
-            prompt=f"{prompt} {_UNTRUSTED_PAYLOAD_NOTE}",
-            payload=sanitized,
+            prompt=full_prompt,
+            payload=outbound_payload,
             timeout_s=timeout_s,
             max_tokens=effective_max_tokens,
         )

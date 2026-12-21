@@ -231,6 +231,7 @@ def create_provider(
         return OllamaProvider(
             base_url=resolved_url or DEFAULT_OLLAMA_URL,
             model=(model or DEFAULT_OLLAMA_MODEL).strip(),
+            allowed_endpoints=allowed_endpoints,
         )
     if pid in {"lm_studio", "openai", "openrouter", "custom_openai"}:
         return OpenAICompatibleProvider(

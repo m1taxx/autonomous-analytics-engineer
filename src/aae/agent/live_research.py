@@ -270,6 +270,9 @@ def run_live_research_turn(
     memory: Any = None,
     cancel_event: threading.Event | None = None,
     allow_external: bool = False,
+    usage_sink: Any = None,
+    limit_tracker: Any = None,
+    max_output_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Run Fast (deterministic tools + max 1 LLM call) or Deep LLM-first mode."""
     mode_enabled = bool(research_mode)
@@ -322,6 +325,10 @@ def run_live_research_turn(
             limits=active_limits,
             budget=budget,
             memory=memory,
+            allow_external=allow_external,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            max_output_tokens=max_output_tokens,
         )
         max_repairs = 1
 
@@ -368,6 +375,9 @@ def run_live_research_turn(
         max_repair_attempts=max_repairs,
         budget=budget,
         allow_external=allow_external,
+        usage_sink=usage_sink,
+        limit_tracker=limit_tracker,
+        max_output_tokens=max_output_tokens,
     )
     checks.extend(synthesis.checks)
     reply_text = synthesis.text
@@ -432,6 +442,9 @@ def stream_live_research(
     cancel_event: threading.Event | None = None,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
     allow_external: bool = False,
+    usage_sink: Any = None,
+    limit_tracker: Any = None,
+    max_output_tokens: int | None = None,
 ) -> Iterator[str]:
     """Stream non-buffered SSE events for Fast (60s) or Deep (120s) mode."""
     mode_enabled = bool(research_mode)
@@ -525,6 +538,10 @@ def stream_live_research(
                     budget=budget,
                     memory=memory,
                     on_tool_event=_on_tool,
+                    allow_external=allow_external,
+                    usage_sink=usage_sink,
+                    limit_tracker=limit_tracker,
+                    max_output_tokens=max_output_tokens,
                 )
             holder["result"] = res
         except Exception as exc:
@@ -629,6 +646,9 @@ def stream_live_research(
                     budget=budget,
                     on_token=_on_token,
                     allow_external=allow_external,
+                    usage_sink=usage_sink,
+                    limit_tracker=limit_tracker,
+                    max_output_tokens=max_output_tokens,
                 )
             finally:
                 synth_q.put(("__synth_done__", None))

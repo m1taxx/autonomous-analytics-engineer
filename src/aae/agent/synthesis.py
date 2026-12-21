@@ -707,9 +707,19 @@ def synthesize_research_answer(
     budget: Any = None,
     on_token: Callable[[str], None] | None = None,
     allow_external: bool = False,
+    usage_sink: Any = None,
+    limit_tracker: Any = None,
+    max_output_tokens: int | None = None,
 ) -> SynthesisResult:
     """Generate a natural, verified answer from research observations."""
-    from aae.llm.security import is_provider_call_allowed
+    import time
+
+    from aae.llm.security import (
+        build_and_emit_usage,
+        is_provider_call_allowed,
+        is_provider_external_effective,
+        sanitize_external_llm_payload,
+    )
 
     ru = _is_ru(question)
     fallback_text = _deterministic_summary(
@@ -735,9 +745,7 @@ def synthesize_research_answer(
         provider, allow_external=allow_external
     )
     if not allowed:
-        is_ext_block = bool(
-            provider is not None and getattr(provider, "is_external", False)
-        )
+        is_ext_block = is_provider_external_effective(provider)
         return SynthesisResult(
             text=fallback_text,
             mode="deterministic_fallback",
@@ -795,17 +803,56 @@ def synthesize_research_answer(
         if on_token is not None:
             on_token(delta)
 
+    outbound_payload = (
+        sanitize_external_llm_payload(llm_payload)
+        if is_provider_external_effective(provider)
+        else llm_payload
+    )
+    effective_max_tokens = max_output_tokens or 512
+    if limit_tracker is not None:
+        try:
+            limit_tracker.check_before_call(
+                provider=provider,
+                prompt=_SYNTHESIS_PROMPT,
+                payload=outbound_payload,
+                max_output_tokens=effective_max_tokens,
+            )
+        except Exception as exc:
+            text, _ = _compose_partial_fallback(
+                verified_part="",
+                summary_text=fallback_text,
+                reason="provider_error",
+                ru=ru,
+            )
+            return SynthesisResult(
+                text=text,
+                mode="deterministic_fallback",
+                verified=bool(result.executed_tools),
+                used_fallback=True,
+                fallback_reason=f"limit_exceeded: {exc}",
+                response_language=target_lang,
+                checks=[
+                    ValidationCheck(
+                        name="budget_limit",
+                        status="warn",
+                        message=str(exc),
+                    )
+                ],
+            )
+
     req = LLMRequest(
         task_type="conversational_synthesis",
         prompt=_SYNTHESIS_PROMPT,
-        payload=llm_payload,
+        payload=outbound_payload,
         timeout_s=step_timeout,
-        num_predict=512,
+        num_predict=effective_max_tokens,
+        max_tokens=effective_max_tokens,
         num_ctx=4096,
         keep_alive="10m",
         cancel_event=cancel_event,
     )
 
+    synth_started_at = time.perf_counter()
     try:
         stream_fn = getattr(provider, "generate_stream", None)
         if on_token is not None and callable(stream_fn):
@@ -814,7 +861,26 @@ def synthesize_research_answer(
         else:
             resp = provider.generate(req)
         draft = resp.text.strip()
+        build_and_emit_usage(
+            provider,
+            resp,
+            started_at=synth_started_at,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            synthesis_mode="conversational_synthesis",
+            verified=True,
+        )
     except Exception as exc:
+        build_and_emit_usage(
+            provider,
+            None,
+            started_at=synth_started_at,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            synthesis_mode="conversational_synthesis",
+            verified=False,
+            fallback_reason=str(exc),
+        )
         raw_partial = "".join(stream_chunks).strip()
         if budget is not None and budget.is_cancelled():
             verified_part, diags, _, _, has_hyp, has_rec = (
@@ -971,21 +1037,57 @@ def synthesize_research_answer(
             "issues_to_fix": issues[:6],
             "evidence": compact_evidence,
         }
+        outbound_repair = (
+            sanitize_external_llm_payload(repair_payload)
+            if is_provider_external_effective(provider)
+            else repair_payload
+        )
+        if limit_tracker is not None:
+            try:
+                limit_tracker.check_before_call(
+                    provider=provider,
+                    prompt=_REPAIR_PROMPT,
+                    payload=outbound_repair,
+                    max_output_tokens=effective_max_tokens,
+                )
+            except Exception:
+                break
+        repair_started_at = time.perf_counter()
         try:
             repair_resp = provider.generate(
                 LLMRequest(
                     task_type="conversational_synthesis_repair",
                     prompt=_REPAIR_PROMPT,
-                    payload=repair_payload,
+                    payload=outbound_repair,
                     timeout_s=repair_timeout,
-                    num_predict=512,
+                    num_predict=effective_max_tokens,
+                    max_tokens=effective_max_tokens,
                     num_ctx=4096,
                     keep_alive="10m",
                     cancel_event=cancel_event,
                 )
             )
             candidate = repair_resp.text.strip()
-        except Exception:
+            build_and_emit_usage(
+                provider,
+                repair_resp,
+                started_at=repair_started_at,
+                usage_sink=usage_sink,
+                limit_tracker=limit_tracker,
+                synthesis_mode="conversational_synthesis_repair",
+                verified=True,
+            )
+        except Exception as exc:
+            build_and_emit_usage(
+                provider,
+                None,
+                started_at=repair_started_at,
+                usage_sink=usage_sink,
+                limit_tracker=limit_tracker,
+                synthesis_mode="conversational_synthesis_repair",
+                verified=False,
+                fallback_reason=str(exc),
+            )
             break
         if not candidate:
             break
