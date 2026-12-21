@@ -67,6 +67,9 @@ def build_table_schema_metadata(
             "name": col,
             "null_ratio": null_ratio,
             "unique_count": unique_count,
+            "sample_unique_ratio": (
+                round(unique_count / len(non_null), 3) if non_null else 0.0
+            ),
         }
 
         if not non_null:
@@ -91,11 +94,29 @@ def build_table_schema_metadata(
             else:
                 col_info["type"] = "categorical"
 
+        role = col_info["type"]
+        if role not in {"temporal", "binary", "empty"} and (
+            len(non_null) >= 2
+            and null_count == 0
+            and unique_count == len(raw_vals)
+        ):
+            col_info["role_hint"] = "candidate_key_or_unique_measure"
+        elif role == "numeric":
+            col_info["role_hint"] = "candidate_measure"
+        elif role == "categorical":
+            col_info["role_hint"] = "candidate_dimension"
+        elif role == "temporal":
+            col_info["role_hint"] = "candidate_time"
+        elif role == "binary":
+            col_info["role_hint"] = "candidate_flag"
+
         columns_meta.append(col_info)
 
     return {
         "source_name": table.source_name,
         "row_count": total_rows,
+        "sample_rows_scanned": len(scan_rows),
+        "sample_based": len(scan_rows) < total_rows,
         "column_count": len(table.columns),
         "columns": columns_meta,
     }
@@ -111,3 +132,81 @@ def build_warehouse_schema_metadata(
         alias: build_table_schema_metadata(tbl)
         for alias, tbl in list(tables.items())[:max_tables]
     }
+
+
+def build_candidate_join_hints(
+    tables: dict[str, AnalyticsTable],
+    metadata: dict[str, dict[str, Any]],
+    *,
+    max_candidates: int = 12,
+) -> list[dict[str, Any]]:
+    """Suggest same-named compatible keys with sampled overlap, never raw values.
+
+    Sample uniqueness and overlap cannot establish key constraints or join
+    cardinality. The LLM must verify these with full-table read-only SQL.
+    """
+    if max_candidates <= 0:
+        return []
+    aliases: list[str] = []
+    seen_tables: set[int] = set()
+    for alias in list(metadata)[:10]:
+        if alias in tables and id(tables[alias]) not in seen_tables:
+            aliases.append(alias)
+            seen_tables.add(id(tables[alias]))
+    if len(aliases) < 2:
+        return []
+    cache: dict[tuple[str, str], set[str]] = {}
+
+    def values(alias: str, col: str) -> set[str]:
+        key = (alias, col)
+        if key not in cache:
+            table = tables[alias]
+            idx = list(table.columns).index(col)
+            cache[key] = {
+                str(v)
+                for row in table.rows[:_SAMPLE_SCAN_LIMIT]
+                if (v := _row_value(row, col, idx)) is not None and v != ""
+            }
+        return cache[key]
+
+    hints: list[dict[str, Any]] = []
+    for index, left in enumerate(aliases):
+        left_cols = metadata[left].get("columns", [])
+        for right in aliases[index + 1:]:
+            # The primary table often has both its filename alias and "dataset".
+            if tables[left] is tables[right]:
+                continue
+            right_columns = {
+                col["name"].casefold(): col
+                for col in metadata[right].get("columns", [])
+            }
+            for left_col in left_cols:
+                right_col = right_columns.get(left_col["name"].casefold())
+                if (
+                    right_col is None
+                    or left_col["type"] != right_col["type"]
+                    or left_col["type"] not in {"numeric", "categorical"}
+                    or not any(
+                        col.get("role_hint") == "candidate_key_or_unique_measure"
+                        for col in (left_col, right_col)
+                    )
+                ):
+                    continue
+                a = values(left, left_col["name"])
+                b = values(right, right_col["name"])
+                overlap = len(a & b)
+                if not overlap:
+                    continue
+                hints.append({
+                    "left_table": left,
+                    "left_column": left_col["name"],
+                    "right_table": right,
+                    "right_column": right_col["name"],
+                    "sample_distinct_overlap": overlap,
+                    "left_sample_distinct": len(a),
+                    "right_sample_distinct": len(b),
+                    "status": "candidate_only",
+                })
+                if len(hints) >= max_candidates:
+                    return hints
+    return hints

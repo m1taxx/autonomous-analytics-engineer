@@ -143,14 +143,19 @@ class ResearchState:
 
         hypothesis = str(meta.get("hypothesis") or "").strip()
         if hypothesis:
-            if not any(h.get("text") == hypothesis for h in self.hypotheses):
-                self.hypotheses.append(
-                    {
-                        "text": hypothesis[:220],
-                        "status": "proposed",
-                        "step_id": step_id,
-                    }
-                )
+            criterion = meta.get("hypothesis_test")
+            if isinstance(criterion, dict) or not any(
+                h.get("text") == hypothesis for h in self.hypotheses
+            ):
+                entry = {
+                    "id": f"hyp_{len(self.hypotheses) + 1}",
+                    "text": hypothesis[:220],
+                    "status": "proposed",
+                    "step_id": step_id,
+                }
+                if isinstance(criterion, dict):
+                    entry["criterion"] = criterion
+                self.hypotheses.append(entry)
         plan_rev = str(meta.get("plan_revision") or "").strip()
         if plan_rev and plan_rev not in self.plan_revisions:
             self.plan_revisions.append(plan_rev[:220])
@@ -185,6 +190,16 @@ class ResearchState:
                 "data": data,
             }
 
+    def record_hypothesis_outcome(
+        self, step_id: str, outcome: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Attach a server-computed outcome to its declared, step-bound criterion."""
+        for entry in reversed(self.hypotheses):
+            if entry["step_id"] == step_id and "criterion" in entry:
+                entry.update(outcome)
+                return entry
+        return None
+
     def set_completion_assessment(self, assessment: dict[str, Any]) -> None:
         completed = [
             str(x).strip()[:160]
@@ -201,8 +216,24 @@ class ResearchState:
             for x in (assessment.get("limitations") or [])
             if str(x).strip()
         ]
+        # Only the latest attempt at the exact same criterion is authoritative.
+        latest: dict[str, dict[str, Any]] = {}
+        for hypothesis in self.hypotheses:
+            if "criterion" in hypothesis:
+                key = json.dumps(
+                    [hypothesis["text"], hypothesis["criterion"]], sort_keys=True
+                )
+                latest[key] = hypothesis
+        unresolved = [
+            h for h in latest.values()
+            if h.get("status") not in {"criterion_met", "criterion_not_met"}
+        ]
         ev_sufficient = assessment.get("evidence_sufficient")
         needs_more = bool(assessment.get("needs_more_checks", False))
+        if unresolved:
+            ev_sufficient = False
+            needs_more = True
+            limitations.insert(0, "One or more hypothesis criteria remain unevaluated.")
         self.completion_assessment = {
             "completed_parts": completed[:8],
             "remaining_parts": remaining[:8],

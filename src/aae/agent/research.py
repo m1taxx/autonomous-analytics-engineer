@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 
+from aae.agent.hypotheses import HYPOTHESIS_TEST_SCHEMA, parse_hypothesis_test
 from aae.agent.tools import TOOL_SCHEMAS, validate_tool_call
 from aae.llm import LLMProvider
 from aae.llm.models import LLMRequest
@@ -31,6 +32,20 @@ _RESEARCH_PROMPT = (
     "consider segment differences, anomalies, correlations, trends, target drivers, "
     "data quality/bias, and alternative explanations as warranted — do NOT follow "
     "a rigid script. Re-evaluate your plan when new observations surprise you. "
+    "For a hypothesis you can test, attach a tentative hypothesis and "
+    "hypothesis_test to the call_tool decision BEFORE computing the result. "
+    "Choose the exact evidence metric (e.g. mean(revenue)), left_group, "
+    "operator (gt/gte/lt/lte/eq/ne) and right_group, or a numeric threshold "
+    "with its raw evidence unit (left_group=null for overall metrics). "
+    "Example: hypothesis_test={\"metric\":\"mean(revenue)\","
+    "\"left_group\":\"A\",\"operator\":\"gt\","
+    "\"right_group\":\"B\"}. "
+    "Use actual observed group names; if unknown inspect the data first. "
+    "The server evaluates only the stated criterion, not statistical proof. "
+    "If evidence is missing, revise the investigation or mark it inconclusive. "
+    "Do not force hypothesis checks for straightforward questions. "
+    "Schema role hints and candidate joins are sample-based, not established "
+    "semantics; verify uniqueness, unmatched keys and join grain before joining. "
     "Respond ONLY with a single JSON object using one of these actions:\n"
     '  {"action": "call_tool", "tool": "<allowlisted_tool>", "params": {...}, '
     '"finish_after": false, "goal": "<current goal>", '
@@ -138,6 +153,14 @@ def parse_research_step(
         return None, f"Unsupported action '{action}'. Allowed: {allowed}."
 
     meta = _extract_meta_fields(parsed)
+    hypothesis_test: dict[str, Any] = {}
+    if "hypothesis_test" in parsed:
+        if action != "call_tool" or not meta.get("hypothesis"):
+            return None, "hypothesis_test requires call_tool and hypothesis."
+        criterion, criterion_error = parse_hypothesis_test(parsed["hypothesis_test"])
+        if criterion is None:
+            return None, criterion_error
+        hypothesis_test = {"hypothesis_test": criterion}
     finish = parsed.get("finish_after")
     if finish is not None and not isinstance(finish, bool):
         return None, "finish_after must be a boolean."
@@ -166,6 +189,7 @@ def parse_research_step(
             "params": params or {},
             "reason": meta.get("rationale", "")[:240],
             **meta,
+            **hypothesis_test,
             **final_flag,
             **({"normalized_action": normalized_action} if normalized_action else {}),
         }, None
@@ -252,6 +276,8 @@ def _research_response_schema(*, allow_charts: bool = True) -> dict[str, Any]:
             "goal", "hypothesis", "rationale", "evidence_check", "plan_revision"
         ):
             properties[key] = {"type": "string"}
+        if action == "call_tool":
+            properties["hypothesis_test"] = HYPOTHESIS_TEST_SCHEMA
         if action in {"call_tool", "design_chart"}:
             properties["finish_after"] = {"type": "boolean"}
         return {
@@ -383,6 +409,7 @@ def decide_next_research_step(
     research_state: dict[str, Any] | None = None,
     prior_errors: list[str] | None = None,
     previous_results: list[dict[str, Any]] | None = None,
+    relationship_hints: list[dict[str, Any]] | None = None,
     timeout_s: float = 30.0,
     cancel_event: Any = None,
     allow_external: bool = False,
@@ -448,6 +475,8 @@ def decide_next_research_step(
         payload["available_tables"] = tables_schema
     else:
         payload["schema"] = schema
+    if relationship_hints:
+        payload["candidate_joins"] = relationship_hints
     if prior_errors:
         payload["errors_to_fix"] = prior_errors[-3:]
 
