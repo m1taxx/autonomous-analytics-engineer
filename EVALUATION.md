@@ -85,13 +85,32 @@ Deterministic vs. AI Research Mode comparison on a synthetic unknown-schema logi
 | Suite | Provider Type | Scope | Status |
 | --- | --- | --- | --- |
 | `tests/unit/test_ai_native_analytics.py` | **Mock** (`_SequenceMockProvider`) | LLM-driven `fast` mode (`max_iterations=2`, `max_tool_calls=2`, `max_plan_retries=0`, no hardcoded `fast_deterministic` routing), `ChartSpec.source_step_id` immutable snapshot pinning & cross-dataset rejection, `validate_chart_text_claims` numeric verification in titles/annotations/highlights, `summarize_active_artifacts` raw-data stripping & dataset isolation, `ResearchTimeline` lifecycle events (`running`, `validating`, `generating`, `plan_duration_ms`/`exec_duration_ms`), SSE streaming, and E2E planted-pattern discovery → SQL verification → pinned chart | Verified in CI/pytest (mock only — **not** a real LLM intelligence score) |
-| Real LLM (`ollama` / `qwen2.5:7b`) | Real provider | Autonomous discovery, hypothesis quality, Text-to-SQL accuracy, and chart selection on unseen schemas in LLM-driven `fast` vs `deep` vs `deterministic` modes | Unavailable in this session (`DEFAULT_OLLAMA_URL/api/tags` timed out) — pending local run |
+| Real LLM (`ollama` / `qwen2.5:7b`) | Real provider (`num_ctx=4096`, CPU-only) | Autonomous discovery, LLM-driven `fast` vs `deep` planning & verified synthesis | Measured below (`success_rate=0.333`, `fast=0/3`, `deep=2/3`) |
 
-Reproducible real-model evaluation command once Ollama is running locally:
+### Measured CPU-only `qwen2.5:7b` LLM-Driven Fast vs. Deep Mode (`feat/ai-native-analytics`, `7948ebd`)
+
+Controlled run (`num_ctx=4096`, `fast` budget `90s` / `deep` budget `120s`, both modes LLM-driven):
+
+| Mode | Case | Start | First tool | TTFT | Total | Tools | Verified | Outcome |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| `fast` | `ecommerce` | cold | `43.275s` | `43.279s` | `43.279s` | `2` | `False` | `fallback` (`Deterministic tool-grounded agent response.`) |
+| `fast` | `product` | warm | `21.345s` | `71.589s` | `90.081s` | `2` | `False` | `deterministic_fallback` (`timeout`, `partial_preserved: true`) |
+| `fast` | `marketing` | warm | `25.695s` | `25.697s` | `25.697s` | `2` | `False` | `fallback` (`Experiment interpretation calculated from tool evidence.`) |
+| `deep` | `ecommerce` | cold | `46.705s` | `78.678s` | `109.687s` | `1` | `True` | `llm_synthesis_repaired` (`validation_issues: []`) |
+| `deep` | `product` | warm | `22.262s` | `—` | `120.035s` | `3` | `False` | `deterministic_fallback` (`timeout`) |
+| `deep` | `marketing` | warm | `42.891s` | `75.247s` | `104.212s` | `1` | `True` | `llm_synthesis_repaired` (`validation_issues: []`) |
+
+- Aggregate metrics (`mode=both`, 6 runs): **`success_rate: 0.333`**, **`timeout_rate: 0.333`**, **`fallback_rate: 0.667`**, **`self_repair_rate: 0.333`**.
+- **Honest comparison vs. PR #42 (`821963c`, `fast_deterministic` + 1 LLM synthesis):**
+  - Moving `fast` to LLM-driven planning on **CPU-only `qwen2.5:7b`** regressed `fast` verified success from **`3/3` (1.0, `22–58s`)** to **`0/3` (0.0)**: each LLM planning call on CPU takes `21–43s`, leaving insufficient budget for synthesis (and triggering fallback on `ecommerce`/`marketing` and timeout on `product`, though `partial_preserved: true` kept 4 verified sentences).
+  - `deep` mode achieved **`2/3` (`0.667`)** verified `llm_synthesis_repaired` answers (`ecommerce` `109.69s`, `marketing` `104.21s`), while `product` timed out at `120.03s` after 3 tools.
+  - On fast cloud/GPU providers, LLM-driven `fast` planning is viable; for CPU-only 7B local models, explicit `deterministic` mode or restoring a fast-synthesis path avoids the `21–43s` planning tax.
+
+Reproducible real-model evaluation command:
 
 ```powershell
-python scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both --num-ctx 4096
-python scripts/evaluate_agent.py --ollama-url http://localhost:11434 --model qwen2.5:7b
+.\.venv\Scripts\python.exe scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both --num-ctx 4096
+.\.venv\Scripts\python.exe scripts/evaluate_agent.py --ollama-url http://localhost:11434 --model qwen2.5:7b
 ```
 
 ### Measured CPU-only `qwen2.5:7b` Fast Mode with `90s` Budget (PR #42, `56f3220`)
