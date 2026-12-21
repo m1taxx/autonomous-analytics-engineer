@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 # The CLI lives outside the installable aae package.
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "auto_qa.py"
@@ -39,6 +40,27 @@ class AutoQATest(unittest.TestCase):
         self.assertIn(b'name="message"\r\n\r\ntest', body)
         self.assertIn(qa.SALES, body)
         self.assertTrue(ctype.startswith("multipart/form-data; boundary="))
+
+    def test_http_stream_captures_final_replacement_and_evidence(self):
+        import io
+
+        response = io.BytesIO(
+            b'event: token\ndata: {"text":"draft","preliminary":true}\n\n'
+            b'event: replace\ndata: {"text":"books 20, tools 80"}\n\n'
+            b'event: evidence\ndata: {"items": []}\n\n'
+            b'event: done\ndata: {"verified":true,"used_fallback":false}\n\n'
+        )
+        with patch.object(qa.OPENER, "open", return_value=response) as opened:
+            turn = qa.run_turn(
+                "http://127.0.0.1:8000", "fast", "Compare",
+                "qa.csv", qa.SALES, "qa-test", [], 10,
+            )
+        req = opened.call_args.args[0]
+        self.assertTrue(req.full_url.endswith("/api/v1/agent/stream"))
+        self.assertIn(b'qa-test', req.data)
+        self.assertEqual(turn.reply, "books 20, tools 80")
+        self.assertIs(turn.done["verified"], True)
+        self.assertIsNotNone(turn.ttft_s)
 
     def test_wrong_group_and_unrelated_metric_fail(self):
         turn = qa.Turn(evidence=[

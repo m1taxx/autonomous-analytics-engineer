@@ -289,7 +289,8 @@ def summarize(turn, name, mode, expected, target, *, chart=False, sql=False):
             {"ok", "warn", "error", "running"} else "other",
             "duration_ms": s.get("duration_ms")
             if isinstance(s.get("duration_ms"), (int, float)) else None,
-            "errors": category(s.get("summary")),
+            "errors": category(s.get("summary"))
+            if s.get("status") in {"warn", "error"} else [],
         }
         for s in turn.timeline
     ]
