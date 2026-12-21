@@ -20,7 +20,13 @@ _RESEARCH_PROMPT = (
     "You are an autonomous AI Data Analyst controlling a multi-step investigation. "
     "LLM is the brain; Python tools and SQL are your verified execution layer. "
     "Inspect ONLY the provided table schema metadata, prior tool observations, "
-    "active artifacts, and conversation history (never invent numeric values). "
+    "active artifacts, previous_results, and conversation history. "
+    "Never invent numeric values. Previous_results are planning hints, not "
+    "current evidence. To reuse a relevant earlier result, call its exact tool "
+    "and params once in this turn; the server can restore and revalidate it. "
+    "Entries marked reexecute are saved SQL queries; execute or adapt them. "
+    "If filters or metrics change, decide on a new computation instead. "
+    "Do not cite previous results directly or use old chart source IDs. "
     "For open-ended discovery questions, adapt freely to the dataset's domain: "
     "consider segment differences, anomalies, correlations, trends, target drivers, "
     "data quality/bias, and alternative explanations as warranted — do NOT follow "
@@ -376,6 +382,7 @@ def decide_next_research_step(
     active_artifacts: list[dict[str, Any]] | None = None,
     research_state: dict[str, Any] | None = None,
     prior_errors: list[str] | None = None,
+    previous_results: list[dict[str, Any]] | None = None,
     timeout_s: float = 30.0,
     cancel_event: Any = None,
     allow_external: bool = False,
@@ -420,6 +427,8 @@ def decide_next_research_step(
         if not allow_charts:
             payload["available_tools"].pop("chart", None)
             payload["available_tools"].pop("charts", None)
+    if previous_results and not is_provider_external_effective(provider):
+        payload["previous_results"] = previous_results
     if research_state:
         payload["research_state"] = research_state
     if active_artifacts:

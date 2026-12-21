@@ -16,6 +16,7 @@ from aae.agent.artifacts import (
     validate_and_build_plotly_figure,
 )
 from aae.agent.handlers import TOOL_HANDLERS
+from aae.agent.memory import MemoryScope
 from aae.agent.models import AgentLimits, ToolExecutionRecord
 from aae.agent.research import call_signature, decide_next_research_step
 from aae.agent.research_state import ResearchState
@@ -33,6 +34,12 @@ TimelineEventCallback = Callable[[dict[str, Any]], None]
 
 _MAX_OBS_ROWS = 20
 _MAX_OBS_ITEMS = 15
+
+# Only explicit, deterministic calculations; no raw-row or context-sensitive tools.
+_REUSABLE_TOOLS = frozenset({
+    "profile", "anomalies", "correlations", "group_agg", "distribution",
+    "correlation_matrix", "segment_compare", "linear_regression", "time_series",
+})
 
 
 def _cap_list(value: Any, limit: int = _MAX_OBS_ITEMS) -> list[Any]:
@@ -379,7 +386,13 @@ def run_research_loop(
     dataset_fp = compute_dataset_fingerprint(
         table, extra_tables=warehouse_tables
     )
-    research_scope = str(getattr(memory, "scope_id", "") or execution_id)
+    memory = (
+        memory.bind_dataset(dataset_fp) if isinstance(memory, MemoryScope) else None
+    )
+    previous_results = (
+        memory.previous_results() if memory is not None and not effective_ext else []
+    )
+    research_scope = memory.scope_id if memory is not None else execution_id
     schema = build_table_schema_metadata(table)
     schema["dataset_fingerprint"] = dataset_fp
     tables_map = dict(warehouse_tables) if warehouse_tables else {}
@@ -487,6 +500,7 @@ def run_research_loop(
             observations=observations,
             history=history_list,
             prior_errors=prior_errors or None,
+            previous_results=previous_results,
             timeout_s=step_timeout,
             cancel_event=active_budget.cancel_event,
             active_artifacts=active_artifacts,
@@ -909,6 +923,8 @@ def run_research_loop(
                 continue
             break
 
+        cached_hit = False
+        cached: dict[str, Any] | None = None
         sql_text_for_step: str | None = None
         step_warnings: list[str] = []
         step_id = f"step_{iterations}_{len(timeline_steps) + 1}_{planned.tool}"
@@ -982,55 +998,28 @@ def run_research_loop(
 
             seen_signatures.add(sig)
             tool_calls_used += 1
-            cached_hit = False
-            cache_key: str | None = None
-            cacheable = planned.tool not in {"chart", "charts", "text_to_sql"}
-            if cacheable and memory is not None and hasattr(memory, "key"):
-                try:
-                    cache_key = memory.key(
-                        planned.tool, planned.params, [bool(history_list)]
-                    )
-                    cached = memory.cache.get(cache_key)
-                except Exception:
-                    cached = None
+            if planned.tool in _REUSABLE_TOOLS and memory is not None:
+                cached = memory.cache.get(
+                    memory.research_key(planned.tool, planned.params)
+                )
                 if (
                     isinstance(cached, dict)
                     and cached.get("validated") is True
                     and isinstance(cached.get("summary"), str)
+                    and isinstance(cached.get("ctx"), dict)
                 ):
                     summary = f"{cached['summary']} (cached)"
-                    saved_ctx = cached.get("ctx")
-                    if isinstance(saved_ctx, dict):
-                        for k, v in saved_ctx.items():
-                            if k == "workspace_results" and isinstance(v, dict):
-                                ctx.setdefault("workspace_results", {}).update(v)
-                            else:
-                                ctx[k] = v
+                    for k, v in cached["ctx"].items():
+                        if k == "workspace_results" and isinstance(v, dict):
+                            ctx.setdefault("workspace_results", {}).update(v)
+                        else:
+                            ctx[k] = v
                     status = "ok"
                     cached_hit = True
             if not cached_hit:
                 try:
                     summary = handler(table, planned.params, ctx)
                     status = "ok"
-                    if (
-                        cacheable
-                        and memory is not None
-                        and cache_key is not None
-                        and not active_budget.is_cancelled()
-                    ):
-                        saved_ctx = _snapshot_tool_ctx(planned.tool, ctx)
-                        if saved_ctx:
-                            try:
-                                memory.cache.put(
-                                    cache_key,
-                                    {
-                                        "validated": True,
-                                        "summary": summary,
-                                        "ctx": saved_ctx,
-                                    },
-                                )
-                            except Exception:
-                                pass
                 except Exception as exc:
                     summary = f"Tool '{planned.tool}' failed: {exc}"
                     status = "error"
@@ -1065,6 +1054,10 @@ def run_research_loop(
             "exec_duration_ms": exec_duration_ms,
             "verified": False,
         }
+        if cached_hit and cached is not None:
+            obs["memory_reused"] = True
+            obs["previous_execution_id"] = cached.get("execution_id")
+            obs["previous_step_id"] = cached.get("step_id")
         if snap_created and snap_created.get("rows"):
             obs["chart_source"] = {
                 "data_ref": planned.tool,
@@ -1113,6 +1106,48 @@ def run_research_loop(
                     )
                     ctx.setdefault("step_evidence", {})[step_id] = refs
                     step_ev_ids = [ref.id for ref in refs]
+                    if (
+                        refs
+                        and planned.tool in {"sql_query", "text_to_sql"}
+                        and memory is not None
+                        and not active_budget.is_cancelled()
+                    ):
+                        query = sql_text_for_step or planned.params.get("sql")
+                        if isinstance(query, str) and len(query) <= 4000:
+                            memory.remember_query(
+                                query,
+                                max_rows=int(planned.params.get("max_rows", 200)),
+                                goal=message,
+                                summary=summary,
+                            )
+                    if (
+                        refs
+                        and planned.tool in _REUSABLE_TOOLS
+                        and memory is not None
+                        and not cached_hit
+                        and not active_budget.is_cancelled()
+                    ):
+                        saved_ctx = _snapshot_tool_ctx(planned.tool, ctx)
+                        if saved_ctx:
+                            memory.remember_result(
+                                planned.tool, planned.params,
+                                ctx=saved_ctx,
+                                summary=summary,
+                                goal=message,
+                                facts=[
+                                    {
+                                        "label": ref.label[:160],
+                                        "display": ref.display[:100],
+                                        "metric": ref.metric,
+                                        "group": ref.group,
+                                        "unit": ref.unit,
+                                        "conditions": ref.conditions,
+                                    }
+                                    for ref in refs[:6]
+                                ],
+                                execution_id=execution_id,
+                                step_id=step_id,
+                            )
             except Exception:
                 step_ev_ids = []
         obs["evidence_ids"] = step_ev_ids
@@ -1146,6 +1181,7 @@ def run_research_loop(
             summary=summary,
             decision=decision,
             sql=sql_text_for_step,
+            reused=cached_hit,
             warnings=step_warnings,
             result_preview=obs.get("data"),
             source_step_id=step_id if snap_created is not None else None,

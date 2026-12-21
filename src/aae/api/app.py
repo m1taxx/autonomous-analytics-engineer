@@ -20,6 +20,7 @@ from aae.agent import (
     run_live_research_turn,
     stream_live_research,
 )
+from aae.agent.artifacts import compute_dataset_fingerprint
 from aae.agent.memory import AnalysisCache, upload_scope
 from aae.analytics import (
     AnalyticsTable,
@@ -737,12 +738,8 @@ def create_app(
                 table = _load_uploaded_table(str(temp_path), sheet)
                 if file.filename:
                     table = replace(table, source_name=Path(file.filename).name)
-                memory = (
-                    upload_scope(
-                        analysis_cache, conversation_id, Path(temp_path), sheet
-                    )
-                    if not extra_files
-                    else None
+                memory = upload_scope(
+                    analysis_cache, conversation_id, Path(temp_path), sheet
                 )
             extra_tables: dict[str, AnalyticsTable] = {
                 sanitize_table_name(file.filename or "dataset"): table
@@ -760,6 +757,10 @@ def create_app(
                 if alias in extra_tables:
                     alias = f"{alias}_{idx + 1}"
                 extra_tables[alias] = extra_tbl
+            if memory is not None and extra_files:
+                memory = memory.bind_dataset(compute_dataset_fingerprint(
+                    table, sheet=sheet, extra_tables=extra_tables
+                ))
             cfg, runtime_limits, tracker = _runtime_agent_context(research_mode)
             return run_live_research_turn(
                 table,
@@ -803,12 +804,8 @@ def create_app(
                 table = _load_uploaded_table(str(temp_path), sheet)
                 if file.filename:
                     table = replace(table, source_name=Path(file.filename).name)
-                memory = (
-                    upload_scope(
-                        analysis_cache, conversation_id, Path(temp_path), sheet
-                    )
-                    if not extra_files
-                    else None
+                memory = upload_scope(
+                    analysis_cache, conversation_id, Path(temp_path), sheet
                 )
             extra_tables: dict[str, AnalyticsTable] = {
                 sanitize_table_name(file.filename or "dataset"): table
@@ -826,6 +823,10 @@ def create_app(
                 if alias in extra_tables:
                     alias = f"{alias}_{idx + 1}"
                 extra_tables[alias] = extra_tbl
+            if memory is not None and extra_files:
+                memory = memory.bind_dataset(compute_dataset_fingerprint(
+                    table, sheet=sheet, extra_tables=extra_tables
+                ))
         except WarehouseDependencyError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:

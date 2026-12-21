@@ -197,6 +197,68 @@ def test_research_loop_reuses_memory_cache() -> None:
     assert "(cached)" in res2.tool_records[0].summary
 
 
+def test_followup_memory_rebinds_evidence_and_isolates_data() -> None:
+    scope = MemoryScope(AnalysisCache(), "conversation-a")
+    table = _orders_table()
+
+    def run(
+        memory: MemoryScope, dataset: AnalyticsTable, *, followup: bool = False,
+        extras: dict[str, AnalyticsTable] | None = None,
+    ) -> tuple[ResearchLoopResult, _ScriptedLocalProvider]:
+        provider = _ScriptedLocalProvider([
+            '{"action":"call_tool","tool":"profile","params":{}}',
+            '{"action":"finish","reason":"done"}',
+        ])
+        result = run_research_loop(
+            dataset, "Check the same data", provider=provider, memory=memory,
+            history=[{"role": "user", "content": "Profile"}] if followup else [],
+            warehouse_tables=extras,
+        )
+        return result, provider
+
+    first, _ = run(scope, table)
+    second, provider = run(scope, table, followup=True)
+    assert second.observations[0]["memory_reused"] is True
+    assert provider.requests[0].payload is not None
+    assert "previous_results" in provider.requests[0].payload
+    assert first.ctx["research_scope"] == second.ctx["research_scope"]
+    assert first.ctx["execution_id"] != second.ctx["execution_id"]
+    old_ids = set(first.observations[0]["evidence_ids"])
+    new_ids = set(second.observations[0]["evidence_ids"])
+    assert old_ids and new_ids and old_ids.isdisjoint(new_ids)
+    assert second.observations[0]["previous_execution_id"] == first.ctx[
+        "execution_id"
+    ]
+    changed = AnalyticsTable(
+        columns=table.columns, rows=table.rows[:-1], source_name=table.source_name
+    )
+    for other_scope, data, extra in [
+        (MemoryScope(scope.cache, "conversation-b"), table, None),
+        (scope, changed, None),
+        (scope, table, {"extra": changed}),
+    ]:
+        other, other_provider = run(
+            other_scope, data, followup=True, extras=extra
+        )
+        assert not other.observations[0].get("memory_reused")
+        assert other_provider.requests[0].payload is not None
+        assert "previous_results" not in other_provider.requests[0].payload
+        assert other.ctx["research_scope"] != first.ctx["research_scope"]
+
+
+def test_memory_query_hints_do_not_retain_rows_or_old_evidence() -> None:
+    scope = MemoryScope(AnalysisCache(), "private").bind_dataset("fingerprint")
+    sql = "SELECT COUNT(*) FROM dataset"
+    scope.remember_query(sql, max_rows=20, goal="count", summary="Executed SQL")
+    hint = scope.previous_results()[0]
+    assert hint["params"] == {"sql": sql, "max_rows": 20}
+    assert hint["reexecute"] is True
+    assert "rows" not in hint and "evidence_ids" not in hint
+    saved = scope.cache.get(scope.research_key("sql_query", hint["params"]))
+    assert saved is not None and "ctx" not in saved
+
+
+
 def test_live_api_runs_research_sql_evidence_and_conversational_synthesis() -> None:
     provider = _ScriptedLocalProvider(
         [
