@@ -127,6 +127,14 @@ def _is_link_local_or_metadata(host: str) -> bool:
         return False
 
 
+_DOCKER_HOST_NAMES: frozenset[str] = frozenset({"host.docker.internal"})
+_TRUSTED_LOCAL_ENV_VARS: dict[str, str] = {
+    "ollama": "AAE_OLLAMA_URL",
+    "lm_studio": "AAE_LM_STUDIO_URL",
+}
+_DEFAULT_MAX_OUTPUT_RESERVE = 512
+
+
 def is_external_endpoint(url: str | None) -> bool:
     """Return True if an endpoint URL targets a non-loopback host."""
     if not url or not str(url).strip():
@@ -136,6 +144,35 @@ def is_external_endpoint(url: str | None) -> bool:
     if not host:
         return False
     return host not in _LOOPBACK_HOSTS
+
+
+def is_trusted_server_local_endpoint(
+    url: str | None,
+    *,
+    provider_name: str | None = None,
+) -> bool:
+    """Return True only when a local provider matches its server env endpoint.
+
+    Allows Docker containers to reach host-local Ollama or LM Studio via
+    ``host.docker.internal`` without enabling cloud consent, while refusing
+    arbitrary non-loopback endpoints supplied via the UI.
+    """
+    import os
+
+    if not url or not str(url).strip():
+        return False
+    pid = (provider_name or "").strip().lower()
+    env_var = _TRUSTED_LOCAL_ENV_VARS.get(pid)
+    if not env_var:
+        return False
+    server_url = os.environ.get(env_var, "").strip()
+    if not server_url:
+        return False
+    parsed = urllib.parse.urlparse(str(url).strip())
+    host = (parsed.hostname or "").lower().strip("[]")
+    if host not in (_LOOPBACK_HOSTS | _DOCKER_HOST_NAMES):
+        return False
+    return _normalize_origin(str(url)) == _normalize_origin(server_url)
 
 
 def validate_endpoint_url(
@@ -222,12 +259,15 @@ def safe_urlopen(request: urllib.request.Request, *, timeout: float) -> Any:
 
 
 def is_provider_external_effective(provider: Any) -> bool:
-    """Return True if a provider is cloud-based OR points at a non-loopback URL."""
+    """Return True if a provider is cloud-based OR uses an untrusted remote URL."""
     if provider is None:
         return False
     if getattr(provider, "is_external", False):
         return True
     base_url = getattr(provider, "base_url", None)
+    provider_name = getattr(provider, "name", None)
+    if is_trusted_server_local_endpoint(base_url, provider_name=provider_name):
+        return False
     return is_external_endpoint(base_url)
 
 
@@ -238,8 +278,10 @@ def is_provider_call_allowed(
 ) -> tuple[bool, str | None]:
     """Unified external-generation consent gate across all agentic paths.
 
-    Also catches formally local providers (ollama, lm_studio) whose base_url
-    targets a non-loopback external endpoint.
+    Allows loopback endpoints and explicitly server-configured local Docker
+    endpoints (``AAE_OLLAMA_URL`` / ``AAE_LM_STUDIO_URL`` on
+    ``host.docker.internal``). Blocks cloud providers and arbitrary non-loopback
+    UI endpoints unless ``allow_external=True``.
     """
     if provider is None:
         return False, "LLM provider is disabled."
@@ -255,17 +297,27 @@ def is_provider_call_allowed(
 
 
 def estimate_prompt_tokens(prompt: str, payload: Any) -> int:
-    """Conservative heuristic estimate of input tokens (~4 chars/token)."""
+    """Approximate conservative input token estimate (~2 UTF-8 bytes/token).
+
+    This is a conservative heuristic used when an exact provider tokenizer is
+    unavailable; it is NOT a guaranteed exact token count.
+    """
     try:
         serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError):
         serialized = str(payload)
-    total_chars = len(prompt or "") + len(serialized)
-    return max(1, (total_chars + 3) // 4)
+    combined = f"{prompt or ''}{serialized}".encode("utf-8", errors="replace")
+    return max(1, (len(combined) + 1) // 2)
 
 
 class BudgetLimitTracker:
-    """Pre-flight cumulative token and cost limiter for multi-step research."""
+    """Approximate pre-flight token & cost limiter with reservation tracking.
+
+    Reserves conservatively estimated input tokens plus ``max_output_tokens``
+    before each call and settles the reservation when ``record()`` runs.
+    Because exact provider tokenization is unavailable before sending, limits
+    are best-effort approximate safeguards rather than exact billing guarantees.
+    """
 
     def __init__(
         self,
@@ -280,6 +332,9 @@ class BudgetLimitTracker:
         self.custom_pricing = custom_pricing or {}
         self.total_tokens = 0
         self.total_cost_usd = 0.0
+        self.reserved_tokens = 0
+        self.reserved_cost_usd = 0.0
+        self._pending: list[tuple[int, float]] = []
         self.llm_calls = 0
 
     def check_before_call(
@@ -289,20 +344,30 @@ class BudgetLimitTracker:
         prompt: str,
         payload: Any,
         max_output_tokens: int | None = None,
-    ) -> None:
-        """Enforce token and cost limits BEFORE sending a paid/external request.
+    ) -> tuple[int, float]:
+        """Reserve estimated input + max output tokens BEFORE calling the model.
 
         If ``max_cost_usd_per_request`` is configured and the model has no known
         tariff, fails closed with ``NormalizedLLMError(code="limit_exceeded")``.
         """
         est_in = estimate_prompt_tokens(prompt, payload)
+        est_out = (
+            max(1, int(max_output_tokens))
+            if max_output_tokens is not None
+            else _DEFAULT_MAX_OUTPUT_RESERVE
+        )
+        est_total_tokens = est_in + est_out
+        est_call_cost = 0.0
+
         with self._lock:
             if self.max_tokens_per_request is not None:
-                projected = self.total_tokens + est_in
+                projected = self.total_tokens + self.reserved_tokens + est_total_tokens
                 if projected > self.max_tokens_per_request:
                     raise NormalizedLLMError(
-                        f"Token limit exceeded before call ({projected} > "
-                        f"{self.max_tokens_per_request}).",
+                        "Approximate token limit exceeded before call "
+                        f"(estimated {est_in} input + {est_out} max output reserved; "
+                        f"projected {projected} > {self.max_tokens_per_request}; "
+                        "conservative heuristic, not an exact tokenizer guarantee).",
                         code="limit_exceeded",
                     )
 
@@ -325,17 +390,25 @@ class BudgetLimitTracker:
                         f"'{p_name}:{p_model}' is unknown (fail-closed).",
                         code="limit_exceeded",
                     )
-                est_out = int(max_output_tokens or 512)
                 est_call_cost = (est_in / 1_000_000.0) * float(
                     tariff["input_per_1m"]
                 ) + (est_out / 1_000_000.0) * float(tariff["output_per_1m"])
-                projected_cost = self.total_cost_usd + est_call_cost
+                projected_cost = (
+                    self.total_cost_usd + self.reserved_cost_usd + est_call_cost
+                )
                 if projected_cost > self.max_cost_usd_per_request:
                     raise NormalizedLLMError(
-                        f"Cost limit exceeded before call (${projected_cost:.6f} > "
-                        f"${self.max_cost_usd_per_request:.6f}).",
+                        "Approximate cost limit exceeded before call "
+                        f"(estimated ${projected_cost:.6f} > "
+                        f"${self.max_cost_usd_per_request:.6f}; "
+                        "conservative heuristic, not an exact billing guarantee).",
                         code="limit_exceeded",
                     )
+
+            self.reserved_tokens += est_total_tokens
+            self.reserved_cost_usd += est_call_cost
+            self._pending.append((est_total_tokens, est_call_cost))
+            return est_total_tokens, est_call_cost
 
     def record(
         self,
@@ -346,6 +419,10 @@ class BudgetLimitTracker:
         cost_known: bool,
     ) -> None:
         with self._lock:
+            if self._pending:
+                res_tok, res_cost = self._pending.pop(0)
+                self.reserved_tokens = max(0, self.reserved_tokens - res_tok)
+                self.reserved_cost_usd = max(0.0, self.reserved_cost_usd - res_cost)
             self.llm_calls += 1
             self.total_tokens += max(0, input_tokens) + max(0, output_tokens)
             if cost_known and estimated_cost_usd is not None:

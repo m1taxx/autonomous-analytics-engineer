@@ -755,3 +755,54 @@ def test_fastapi_insights_and_agent_runtime_budgets_with_external_provider() -> 
     assert usage["cost_known"] is False
     assert usage["estimated_cost_usd"] is None
     assert usage["total_tokens"] >= 60
+
+
+def test_budget_limit_tracker_reserves_input_and_max_output_tokens() -> None:
+    from aae.llm.security import BudgetLimitTracker, estimate_prompt_tokens
+
+    cyr_est = estimate_prompt_tokens("Проанализируй метрики датасета", {})
+    assert cyr_est > len("Проанализируй метрики датасета") // 4
+
+    ext = create_provider("openai", model="gpt-4o-mini", api_key="sk-test-123")
+    tracker = BudgetLimitTracker(
+        max_tokens_per_request=400,
+        max_cost_usd_per_request=1.0,
+        custom_pricing={
+            "openai:gpt-4o-mini": {"input_per_1m": 1.0, "output_per_1m": 2.0}
+        },
+    )
+
+    reserved_tok, reserved_cost = tracker.check_before_call(
+        provider=ext,
+        prompt="Short prompt",
+        payload={"rows": 10},
+        max_output_tokens=200,
+    )
+    assert reserved_tok > 200
+    assert tracker.reserved_tokens == reserved_tok
+    assert tracker.reserved_cost_usd == pytest.approx(reserved_cost)
+
+    # A second call while the first reservation is pending must be blocked.
+    with pytest.raises(NormalizedLLMError) as exc_info:
+        tracker.check_before_call(
+            provider=ext,
+            prompt="Second prompt",
+            payload={"rows": 10},
+            max_output_tokens=200,
+        )
+    msg = str(exc_info.value).lower()
+    assert exc_info.value.code == "limit_exceeded"
+    assert "max output reserved" in msg
+    assert "not an exact tokenizer guarantee" in msg
+
+    # Recording actual usage settles the pending reservation cleanly.
+    tracker.record(
+        input_tokens=15,
+        output_tokens=25,
+        estimated_cost_usd=0.000065,
+        cost_known=True,
+    )
+    assert tracker.reserved_tokens == 0
+    assert tracker.reserved_cost_usd == pytest.approx(0.0)
+    assert tracker.total_tokens == 40
+    assert tracker.llm_calls == 1
