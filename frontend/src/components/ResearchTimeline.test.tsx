@@ -46,4 +46,30 @@ describe("ResearchTimeline", () => {
     expect(screen.getByText(/SELECT hub_region/i)).toBeInTheDocument();
     expect(screen.getByText(/Added grouped SQL after profiling/i)).toBeInTheDocument();
   });
+
+  it("renders budget_exhausted step as warn instead of ok and shows localized metadata", () => {
+    const steps: ResearchTimelineStep[] = [
+      {
+        step_id: "step_gen_1",
+        index: 1,
+        action: "generating",
+        status: "ok",
+        duration_ms: 900,
+        summary: "Synthesis finished (budget_exhausted).",
+        goal: "Сравнить удержание игроков",
+        hypothesis: "Группа B показывает более высокое удержание",
+        rationale: "Проверяем различия между версиями игры",
+        verified: false,
+      },
+    ];
+    render(<ResearchTimeline steps={steps} defaultOpen={true} />);
+
+    expect(screen.getByText("warn")).toBeInTheDocument();
+    expect(screen.queryByText("ok")).not.toBeInTheDocument();
+    expect(screen.getByText(/Сравнить удержание игроков/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /generating/i }));
+    expect(screen.getByText(/Группа B показывает более высокое удержание/i)).toBeInTheDocument();
+    expect(screen.getByText(/Проверяем различия между версиями игры/i)).toBeInTheDocument();
+  });
 });

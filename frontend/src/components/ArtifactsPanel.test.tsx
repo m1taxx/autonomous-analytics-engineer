@@ -41,4 +41,14 @@ describe("ArtifactsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refine" }));
     expect(onRequestEdit).toHaveBeenCalledWith(ARTIFACTS[0]);
   });
+
+  it("toggles fullscreen mode and exits on Escape", () => {
+    render(<ArtifactsPanel artifacts={ARTIFACTS} dark={false} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(screen.getByRole("button", { name: "Exit" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Expand" })).toBeInTheDocument();
+  });
 });

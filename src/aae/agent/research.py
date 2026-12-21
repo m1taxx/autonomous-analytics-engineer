@@ -42,6 +42,11 @@ _RESEARCH_PROMPT = (
     "JOINs, filters, outlier exclusions, or window queries are needed. "
     "If the user references an existing artifact, pass its id in "
     "target_artifact_id and recompute data first if filters/conditions changed. "
+    "Write all human-readable fields ('goal', 'hypothesis', 'rationale', "
+    "'evidence_check', 'plan_revision', 'question', chart 'title'/'subtitle'/"
+    "'x_label'/'y_label'/'rationale') in the same language as the user's question "
+    "(see 'response_language'). Keep tool names, column names, SQL, and JSON keys "
+    "in English. "
     "Never repeat an identical (tool, params) call already in observations."
 )
 
@@ -183,7 +188,11 @@ def decide_next_research_step(
     if cancel_event is not None and cancel_event.is_set():
         return None, "Research step cancelled."
 
+    from aae.agent.synthesis import _LANGUAGE_NAMES, resolve_response_language
+
+    target_lang = resolve_response_language(message, history)
     payload: dict[str, Any] = {
+        "response_language": _LANGUAGE_NAMES.get(target_lang, "English"),
         "question": message[:600],
         "observations": observations[-6:],
         "history": history[-4:],

@@ -431,7 +431,8 @@ def run_live_research_turn(
         validation_ok
         and synthesis.verified
         and not result.clarifying_question
-        and result.plan_mode != "cancelled"
+        and result.plan_mode not in {"cancelled", "budget_exhausted"}
+        and synthesis.mode not in {"cancelled", "budget_exhausted", "timeout"}
     )
     fallback_reason = synthesis.fallback_reason or result.fallback_reason
 
@@ -454,6 +455,7 @@ def run_live_research_turn(
     return {
         "reply": reply_text,
         "source_name": table.source_name,
+        "dataset_fingerprint": payload.get("dataset_fingerprint"),
         "rows": payload["rows"],
         "columns": payload["columns"],
         "plan_mode": result.plan_mode,
@@ -777,42 +779,76 @@ def stream_live_research(
 
         synthesis = synth_holder.get("result")
         if synthesis is None or budget.is_cancelled():
+            was_cancelled = budget.is_cancelled()
             cancel_step = {
                 "step_id": f"step_cancelled_{len(result.timeline_steps) + 1}",
                 "index": len(result.timeline_steps) + 1,
-                "action": "cancelled",
+                "action": "cancelled" if was_cancelled else "error",
                 "tool": None,
-                "status": "warn",
+                "status": "warn" if was_cancelled else "error",
                 "duration_ms": int(round((time.perf_counter() - gen_started) * 1000)),
-                "summary": "Generation cancelled by user.",
+                "summary": (
+                    "Generation cancelled by user."
+                    if was_cancelled
+                    else "Synthesis interrupted before completion."
+                ),
                 "verified": False,
             }
             result.timeline_steps.append(cancel_step)
             yield _sse("timeline_step", cancel_step)
+            chart_specs = _collect_chart_specs(result, None)
+            artifacts, artifact_warnings = build_artifacts_from_turn(
+                ctx=result.ctx,
+                chart_specs=chart_specs,
+                reply_text="",
+                active_artifacts=active_artifacts,
+                change_note=message[:120] or "Partial results",
+                evidence_store=store,
+            )
+            for art in artifacts:
+                yield _sse("artifact", art)
             yield _sse(
                 "done",
                 {
                     "source_name": table.source_name,
-                    "plan_mode": "cancelled",
+                    "dataset_fingerprint": payload.get("dataset_fingerprint"),
+                    "plan_mode": "cancelled" if was_cancelled else result.plan_mode,
                     "research_mode": mode_name,
-                    "cancelled": True,
+                    "cancelled": was_cancelled,
                     "verified": False,
                     "validation_ok": False,
                     "elapsed_s": round(budget.elapsed(), 3),
                     "timeline": result.timeline_steps,
+                    "artifacts": artifacts,
+                    "artifact_warnings": artifact_warnings,
                 },
             )
             return
 
+        is_incomplete = synthesis.mode in {
+            "budget_exhausted",
+            "cancelled",
+            "timeout",
+        }
+        gen_status = (
+            "warn"
+            if (is_incomplete or synthesis.used_fallback or not synthesis.verified)
+            else "ok"
+        )
+        gen_summary = (
+            "Synthesis incomplete (budget_exhausted); verified tool artifacts kept."
+            if synthesis.mode == "budget_exhausted"
+            else f"Synthesis finished ({synthesis.mode})."
+        )
         gen_step = {
             "step_id": f"step_generating_{len(result.timeline_steps) + 1}",
             "index": len(result.timeline_steps) + 1,
             "action": "generating",
             "tool": None,
-            "status": "ok" if synthesis.verified else "warn",
+            "status": gen_status,
             "duration_ms": int(round((time.perf_counter() - gen_started) * 1000)),
-            "summary": f"Synthesis finished ({synthesis.mode}).",
-            "verified": bool(synthesis.verified),
+            "summary": gen_summary,
+            "verified": bool(synthesis.verified and not is_incomplete),
         }
         result.timeline_steps.append(gen_step)
         yield _sse("timeline_step", gen_step)
@@ -826,7 +862,11 @@ def stream_live_research(
             final_text += _deep_research_hint_text(message)
 
         is_verified = bool(
-            validation_ok and synthesis.verified and not result.clarifying_question
+            validation_ok
+            and synthesis.verified
+            and not result.clarifying_question
+            and result.plan_mode not in {"cancelled", "budget_exhausted"}
+            and not is_incomplete
         )
         fallback_reason = synthesis.fallback_reason or result.fallback_reason
         if synthesis.streamed_preliminary:
@@ -872,6 +912,7 @@ def stream_live_research(
             "done",
             {
                 "source_name": table.source_name,
+                "dataset_fingerprint": payload.get("dataset_fingerprint"),
                 "rows": payload["rows"],
                 "columns": payload["columns"],
                 "plan_mode": result.plan_mode,

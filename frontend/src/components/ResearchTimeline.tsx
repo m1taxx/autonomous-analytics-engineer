@@ -6,6 +6,17 @@ interface ResearchTimelineProps {
   defaultOpen?: boolean;
 }
 
+function effectiveStatus(step: ResearchTimelineStep): string {
+  const lowerSummary = (step.summary || "").toLowerCase();
+  if (
+    step.action === "budget_exhausted" ||
+    (step.status === "ok" && lowerSummary.includes("budget_exhausted"))
+  ) {
+    return "warn";
+  }
+  return step.status;
+}
+
 function statusTone(status: string): string {
   if (status === "error") return "text-rose-600 dark:text-rose-300 bg-rose-500/10 border-rose-500/25";
   if (status === "warn") return "text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25";
@@ -52,6 +63,7 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
           {steps.map((step) => {
             const isExpanded = expandedStepId === step.step_id;
             const label = step.tool || step.action;
+            const displayStatus = effectiveStatus(step);
             return (
               <li key={step.step_id} className="py-2">
                 <button
@@ -67,9 +79,9 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
                       </span>
                       <span className="text-xs font-semibold text-[var(--aae-text)]">{label}</span>
                       <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${statusTone(step.status)}`}
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${statusTone(displayStatus)}`}
                       >
-                        {step.status}
+                        {displayStatus}
                       </span>
                       {step.verified === false && (
                         <span className="rounded border border-[var(--aae-border)] px-1.5 py-0.5 text-[10px] text-[var(--aae-text-muted)]">

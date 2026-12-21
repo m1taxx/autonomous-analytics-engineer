@@ -378,7 +378,10 @@ export interface ArtifactVersion {
   rationale?: string;
   statistical_highlights?: string[];
   source_step_id?: string | null;
+  execution_id?: string | null;
   dataset?: string | null;
+  dataset_fingerprint?: string | null;
+  research_scope?: string | null;
   verified?: boolean;
   validation_issues?: string[];
 }
@@ -390,6 +393,7 @@ export interface ArtifactRecord {
   kind: ArtifactKind;
   title: string;
   dataset?: string | null;
+  dataset_fingerprint?: string | null;
   current_version: number;
   versions: ArtifactVersion[];
 }
@@ -419,6 +423,9 @@ export interface ResearchTimelineStep {
 export interface AgentMessageMeta extends ChatStreamMeta {
   response_mode?: "full" | "compact" | "clarification";
   research_mode?: ResearchMode;
+  plan_mode?: string;
+  synthesis_mode?: string;
+  dataset_fingerprint?: string | null;
   full_reply?: string;
   cached_tools?: string[];
   validation_ok?: boolean;

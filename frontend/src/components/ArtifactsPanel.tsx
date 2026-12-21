@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { PlotlyChart } from "./PlotlyChart";
 import type { ArtifactRecord, ArtifactVersion } from "../types/api";
 
@@ -59,6 +59,15 @@ export function ArtifactsPanel({
   const [selectedVersions, setSelectedVersions] = useState<Record<string, number>>({});
   const [fullscreen, setFullscreen] = useState(false);
 
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fullscreen]);
+
   const activeArtifact = useMemo(() => {
     if (artifacts.length === 0) return null;
     if (selectedId) {
@@ -79,12 +88,20 @@ export function ArtifactsPanel({
   }, [activeArtifact, selectedVersions]);
 
   const containerCls = fullscreen
-    ? "fixed inset-4 z-50 flex flex-col overflow-hidden rounded-2xl border border-[var(--aae-border)] bg-[var(--aae-surface)] shadow-2xl"
-    : "flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--aae-border)] bg-[var(--aae-surface)]/95 backdrop-blur";
+    ? "fixed inset-3 sm:inset-6 z-50 flex flex-col overflow-hidden rounded-2xl border border-[var(--aae-border)] bg-[var(--aae-surface)] shadow-2xl"
+    : "flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--aae-border)] bg-[var(--aae-surface)]/95 backdrop-blur";
 
   return (
-    <aside className={containerCls} aria-label="Interactive Artifacts panel">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--aae-border)] px-4 py-3">
+    <>
+      {fullscreen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setFullscreen(false)}
+          className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]"
+        />
+      )}
+      <aside className={containerCls} aria-label="Interactive Artifacts panel">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--aae-border)] px-4 py-3">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-semibold text-[var(--aae-text)]">Artifacts</h2>
           <p className="text-[11px] text-[var(--aae-text-muted)]">
@@ -115,7 +132,7 @@ export function ArtifactsPanel({
       </div>
 
       {artifacts.length > 0 && (
-        <div className="flex gap-1.5 overflow-x-auto border-b border-[var(--aae-border)]/70 px-3 py-2">
+        <div className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-[var(--aae-border)]/70 px-3 py-2">
           {artifacts.map((art) => {
             const isSelected = activeArtifact?.id === art.id;
             return (
@@ -141,7 +158,7 @@ export function ArtifactsPanel({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {!activeArtifact || !activeVersion ? (
           <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-[var(--aae-border)] p-4 text-center text-xs text-[var(--aae-text-muted)]">
             Ask a question in Fast or Deep Research mode to generate verified interactive artifacts.
@@ -253,5 +270,6 @@ export function ArtifactsPanel({
         )}
       </div>
     </aside>
+    </>
   );
 }

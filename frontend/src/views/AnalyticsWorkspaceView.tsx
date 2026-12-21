@@ -47,6 +47,7 @@ interface WorkspaceDatasetItem {
   format: "csv" | "xlsx" | "parquet" | "other";
   sizeBytes: number;
   file?: File;
+  datasetFingerprint?: string;
 }
 
 interface WorkspaceChatSession {
@@ -233,17 +234,20 @@ export function AnalyticsWorkspaceView({
     [datasets, activeDatasetId],
   );
   const sessionArtifacts = useMemo(() => {
-    const activeDsName = activeDataset?.name ?? null;
+    const activeFp = activeDataset?.datasetFingerprint ?? null;
     const byId = new Map<string, ArtifactRecord>();
     for (const msg of activeSession?.messages ?? []) {
       for (const art of msg.artifacts ?? msg.meta?.artifacts ?? []) {
-        const artDs = (art as ArtifactRecord & { dataset?: string | null }).dataset;
-        if (activeDsName && artDs && artDs !== activeDsName) continue;
+        const artFp =
+          art.dataset_fingerprint ??
+          art.versions?.at(-1)?.dataset_fingerprint ??
+          null;
+        if (activeFp && artFp && artFp !== activeFp) continue;
         byId.set(art.id, art);
       }
     }
     return Array.from(byId.values());
-  }, [activeSession?.messages, activeDataset?.name]);
+  }, [activeSession?.messages, activeDataset?.datasetFingerprint]);
 
   useEffect(() => {
     const list = messageListRef.current;
@@ -413,6 +417,18 @@ export function AnalyticsWorkspaceView({
             }),
           onArtifact: (artifact: ArtifactRecord) => {
             setArtifactsOpen(true);
+            const artFp =
+              artifact.dataset_fingerprint ??
+              artifact.versions?.at(-1)?.dataset_fingerprint;
+            if (artFp) {
+              setDatasets((prev) =>
+                prev.map((d) =>
+                  d.id === activeDataset.id && d.datasetFingerprint !== artFp
+                    ? { ...d, datasetFingerprint: artFp }
+                    : d,
+                ),
+              );
+            }
             patchAssistant((m) => {
               const existing = m.artifacts ?? [];
               const idx = existing.findIndex((a) => a.id === artifact.id);
@@ -457,6 +473,18 @@ export function AnalyticsWorkspaceView({
             })),
           onDone: (meta: AgentMessageMeta) => {
             if (meta.artifacts && meta.artifacts.length > 0) setArtifactsOpen(true);
+            const metaFp =
+              meta.dataset_fingerprint ??
+              meta.artifacts?.find((a) => a.dataset_fingerprint)?.dataset_fingerprint;
+            if (metaFp) {
+              setDatasets((prev) =>
+                prev.map((d) =>
+                  d.id === activeDataset.id && d.datasetFingerprint !== metaFp
+                    ? { ...d, datasetFingerprint: metaFp }
+                    : d,
+                ),
+              );
+            }
             patchAssistant((m) => ({
               ...m,
               meta,
@@ -510,7 +538,7 @@ export function AnalyticsWorkspaceView({
 
       {error ? <ErrorBanner message={error} /> : null}
 
-      <div className="aae-workspace-body">
+      <div className={`aae-workspace-body${artifactsOpen ? " has-artifacts" : ""}`}>
         <aside className="aae-workspace-library">
           <section>
             <div className="mb-2.5 flex items-center justify-between">
@@ -747,7 +775,7 @@ export function AnalyticsWorkspaceView({
         </section>
 
         {artifactsOpen && (
-          <div className="w-[380px] shrink-0 border-l border-[var(--aae-border)] p-3 xl:w-[440px]">
+          <div className="aae-workspace-artifacts">
             <ArtifactsPanel
               artifacts={sessionArtifacts}
               dark={dark}

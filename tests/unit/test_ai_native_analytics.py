@@ -1026,3 +1026,194 @@ def test_research_mode_limits_respect_user_llm_timeout_up_to_global_budget() -> 
     over_budget = AgentLimits(timeout_s=60.0, llm_timeout_s=150.0)
     capped = research_mode_limits("fast", base=over_budget)
     assert capped.llm_timeout_s == 60.0
+
+
+def test_artifact_matching_prefers_fingerprint_over_temp_filename() -> None:
+    from aae.agent.artifacts import summarize_active_artifacts
+
+    arts = [
+        {
+            "id": "sql_1",
+            "kind": "sql",
+            "title": "Players retention SQL",
+            "dataset": "upload.csv",
+            "dataset_fingerprint": "fp_stable_abc123",
+            "current_version": 1,
+            "versions": [
+                {
+                    "version": 1,
+                    "dataset": "upload.csv",
+                    "dataset_fingerprint": "fp_stable_abc123",
+                    "sql": "SELECT COUNT(*) FROM dataset",
+                }
+            ],
+        },
+        {
+            "id": "sql_other",
+            "kind": "sql",
+            "title": "Different dataset SQL",
+            "dataset": "players.csv",
+            "dataset_fingerprint": "fp_other_999",
+            "current_version": 1,
+            "versions": [
+                {
+                    "version": 1,
+                    "dataset": "players.csv",
+                    "dataset_fingerprint": "fp_other_999",
+                    "sql": "SELECT 1",
+                }
+            ],
+        },
+    ]
+    kept = summarize_active_artifacts(
+        arts,
+        current_dataset="players.csv",
+        current_fingerprint="fp_stable_abc123",
+    )
+    assert [a["id"] for a in kept] == ["sql_1"]
+
+
+def test_build_artifacts_preserves_all_validated_sql_queries_with_provenance() -> None:
+    from aae.agent.artifacts import build_artifacts_from_turn
+
+    ctx = {
+        "source_name": "players.csv",
+        "dataset_fingerprint": "fp_players_01",
+        "execution_id": "exec_sql_01",
+        "research_scope": "scope_players",
+        "workspace_results": {
+            "sql_history": [
+                {
+                    "ok": True,
+                    "step_id": "step_1_sql",
+                    "engine": "sqlite",
+                    "sql": "SELECT COUNT(*) AS n FROM dataset",
+                    "result": {"columns": ["n"], "rows": [[100]], "row_count": 1},
+                },
+                {
+                    "ok": False,
+                    "step_id": "step_2_sql_bad",
+                    "engine": "sqlite",
+                    "sql": "SELECT bad_col FROM dataset",
+                    "errors": ["no such column"],
+                },
+                {
+                    "ok": True,
+                    "step_id": "step_3_sql",
+                    "engine": "sqlite",
+                    "sql": (
+                        "SELECT version, COUNT(*) AS n FROM dataset GROUP BY version"
+                    ),
+                    "result": {
+                        "columns": ["version", "n"],
+                        "rows": [["A", 50], ["B", 50]],
+                        "row_count": 2,
+                    },
+                },
+            ]
+        },
+    }
+    artifacts, _warnings = build_artifacts_from_turn(
+        ctx=ctx, chart_specs=[], reply_text=""
+    )
+    sql_arts = [a for a in artifacts if a["kind"] == "sql"]
+    table_arts = [a for a in artifacts if a["kind"] == "table"]
+    assert len(sql_arts) == 2
+    assert len(table_arts) == 2
+    for art in [*sql_arts, *table_arts]:
+        assert art["dataset_fingerprint"] == "fp_players_01"
+        assert art["versions"][0]["dataset_fingerprint"] == "fp_players_01"
+        assert art["versions"][0]["execution_id"] == "exec_sql_01"
+        assert art["versions"][0]["research_scope"] == "scope_players"
+        assert art["versions"][0]["source_step_id"] in {"step_1_sql", "step_3_sql"}
+
+
+def test_budget_exhausted_marks_unverified_and_preserves_sql_artifacts() -> None:
+    from aae.agent.evidence import EvidenceStore
+    from aae.agent.models import ExecutionBudget
+    from aae.agent.research_runner import ResearchLoopResult
+    from aae.agent.synthesis import synthesize_research_answer
+
+    class _ExhaustedBudget(ExecutionBudget):
+        def is_exhausted(self) -> bool:
+            return True
+
+    res = ResearchLoopResult(
+        plan_mode="llm_research",
+        iterations=2,
+        executed_tools=["text_to_sql"],
+        ctx={
+            "source_name": "players.csv",
+            "dataset_fingerprint": "fp_123",
+            "workspace_results": {
+                "text_to_sql": {
+                    "ok": True,
+                    "step_id": "step_sql_1",
+                    "engine": "sqlite",
+                    "sql": (
+                        "SELECT version, COUNT(*) AS n FROM dataset GROUP BY version"
+                    ),
+                    "result": {
+                        "columns": ["version", "n"],
+                        "rows": [["A", 10], ["B", 12]],
+                        "row_count": 2,
+                    },
+                }
+            },
+        },
+    )
+
+    class _NoCallProvider:
+        provider_name = "ollama"
+        model = "qwen2.5:7b"
+        is_external = False
+
+        def generate(self, req: LLMRequest) -> LLMResponse:
+            raise AssertionError("Should not call LLM when budget is exhausted")
+
+    synth = synthesize_research_answer(
+        _NoCallProvider(),
+        question="Сравни группы A и B",
+        result=res,
+        store=EvidenceStore(),
+        payload={"rows": 22, "columns": 2},
+        budget=_ExhaustedBudget(timeout_s=1.0),
+    )
+    assert synth.mode == "budget_exhausted"
+    assert synth.verified is False
+    assert synth.used_fallback is True
+    assert any(c.status == "warn" for c in synth.checks)
+
+
+def test_planner_passes_russian_response_language_for_timeline_fields() -> None:
+    from aae.agent.research import decide_next_research_step
+
+    captured: list[LLMRequest] = []
+
+    class _CapturingProvider:
+        provider_name = "ollama"
+        model = "qwen2.5:7b"
+        is_external = False
+
+        def generate(self, req: LLMRequest) -> LLMResponse:
+            captured.append(req)
+            return LLMResponse(
+                text='{"action": "call_tool", "tool": "profile", '
+                '"goal": "Изучить структуру данных", '
+                '"hypothesis": "Есть пропуски в данных", '
+                '"rationale": "Сначала профилируем таблицу"}',
+                input_tokens=40,
+                output_tokens=30,
+            )
+
+    decision, err = decide_next_research_step(
+        _CapturingProvider(),
+        message="Найди аномалии и сравни группы игроков",
+        schema={"source_name": "players.csv", "columns": []},
+        observations=[],
+        history=[],
+    )
+    assert err is None and decision is not None
+    assert captured[0].payload.get("response_language") == "Russian"
+    assert "response_language" in captured[0].prompt
+

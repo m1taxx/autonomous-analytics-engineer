@@ -1126,21 +1126,19 @@ def summarize_active_artifacts(
             continue
         item_ds = item.get("dataset")
         item_fp = item.get("dataset_fingerprint")
-        if current_fingerprint and item_fp and str(item_fp) != str(current_fingerprint):
-            continue
-        if current_dataset and item_ds and str(item_ds) != str(current_dataset):
+        if current_fingerprint and item_fp:
+            if str(item_fp) != str(current_fingerprint):
+                continue
+        elif current_dataset and item_ds and str(item_ds) != str(current_dataset):
             continue
         versions = item.get("versions") or []
         latest = versions[-1] if isinstance(versions, list) and versions else {}
         if isinstance(latest, dict):
             latest_fp = latest.get("dataset_fingerprint")
-            if (
-                current_fingerprint
-                and latest_fp
-                and str(latest_fp) != str(current_fingerprint)
-            ):
-                continue
-            if (
+            if current_fingerprint and latest_fp:
+                if str(latest_fp) != str(current_fingerprint):
+                    continue
+            elif (
                 current_dataset
                 and latest.get("dataset")
                 and str(latest.get("dataset")) != str(current_dataset)
@@ -1196,10 +1194,14 @@ def build_artifacts_from_turn(
         if not isinstance(a, dict) or not a.get("id"):
             continue
         art_fp = a.get("dataset_fingerprint")
-        if current_fp and art_fp and str(art_fp) != current_fp:
-            continue
-        art_ds = a.get("dataset")
-        if current_dataset and art_ds and str(art_ds) != current_dataset:
+        if current_fp and art_fp:
+            if str(art_fp) != current_fp:
+                continue
+        elif (
+            current_dataset
+            and a.get("dataset")
+            and str(a.get("dataset")) != current_dataset
+        ):
             continue
         existing_by_id[str(a["id"])] = a
 
@@ -1372,16 +1374,39 @@ def build_artifacts_from_turn(
 
     ws = ctx.get("workspace_results") or {}
     if isinstance(ws, dict):
-        sql_entry = ws.get("text_to_sql") or ws.get("sql_query")
-        if isinstance(sql_entry, dict) and sql_entry.get("sql"):
-            sql_text = str(sql_entry["sql"])
-            qres = sql_entry.get("result") if "result" in sql_entry else sql_entry
+        sql_candidates: list[dict[str, Any]] = []
+        raw_history = ws.get("sql_history")
+        if isinstance(raw_history, list):
+            sql_candidates.extend(
+                e for e in raw_history if isinstance(e, dict) and e.get("sql")
+            )
+        for key in ("text_to_sql", "sql_query"):
+            fallback_entry = ws.get(key)
+            if isinstance(fallback_entry, dict) and fallback_entry.get("sql"):
+                sql_candidates.append(fallback_entry)
+
+        seen_sql_keys: set[str] = set()
+        sql_artifacts_count = 0
+        for sql_entry in sql_candidates:
+            if not bool(sql_entry.get("ok", True)):
+                continue
+            sql_text = str(sql_entry["sql"]).strip()
+            if not sql_text:
+                continue
             sql_step_id = sql_entry.get("step_id")
+            dedupe_key = str(sql_step_id) if sql_step_id else sql_text
+            if dedupe_key in seen_sql_keys:
+                continue
+            seen_sql_keys.add(dedupe_key)
+            sql_artifacts_count += 1
+            suffix = "" if sql_artifacts_count == 1 else f" #{sql_artifacts_count}"
+            id_suffix = f"_{sql_artifacts_count}" if sql_artifacts_count > 1 else ""
+            qres = sql_entry.get("result") if "result" in sql_entry else sql_entry
             artifacts.append(
                 ArtifactRecord(
-                    id=f"sql_{int(now * 1000)}",
+                    id=f"sql_{int(now * 1000)}{id_suffix}",
                     kind="sql",
-                    title="Verified SQL Query",
+                    title=f"Verified SQL Query{suffix}",
                     dataset=current_dataset,
                     dataset_fingerprint=current_fp,
                     current_version=1,
@@ -1394,8 +1419,11 @@ def build_artifacts_from_turn(
                             source_step_id=(
                                 str(sql_step_id) if sql_step_id else None
                             ),
+                            execution_id=current_exec,
                             dataset=current_dataset,
-                            verified=bool(sql_entry.get("ok", True)),
+                            dataset_fingerprint=current_fp,
+                            research_scope=current_scope,
+                            verified=True,
                             rationale=(
                                 f"Engine: {sql_entry.get('engine', 'sql')} · "
                                 f"rows: {qres.get('row_count', 0)}"
@@ -1409,16 +1437,25 @@ def build_artifacts_from_turn(
             if isinstance(qres, dict) and qres.get("columns") and qres.get("rows"):
                 artifacts.append(
                     ArtifactRecord(
-                        id=f"table_{int(now * 1000)}",
+                        id=f"table_{int(now * 1000)}{id_suffix}",
                         kind="table",
-                        title="Verified Query Results",
+                        title=f"Verified Query Results{suffix}",
                         dataset=current_dataset,
+                        dataset_fingerprint=current_fp,
                         current_version=1,
                         versions=[
                             ArtifactVersion(
                                 version=1,
                                 created_at=now,
                                 change_note="Query output snapshot",
+                                source_step_id=(
+                                    str(sql_step_id) if sql_step_id else None
+                                ),
+                                execution_id=current_exec,
+                                dataset=current_dataset,
+                                dataset_fingerprint=current_fp,
+                                research_scope=current_scope,
+                                verified=True,
                                 table_data={
                                     "columns": list(qres["columns"]),
                                     "rows": list(qres["rows"][:100]),
@@ -1439,6 +1476,7 @@ def build_artifacts_from_turn(
                 kind="report",
                 title="Analytical Summary",
                 dataset=current_dataset,
+                dataset_fingerprint=current_fp,
                 current_version=1,
                 versions=[
                     ArtifactVersion(
@@ -1446,7 +1484,10 @@ def build_artifacts_from_turn(
                         created_at=now,
                         change_note="Turn summary",
                         markdown=reply_text.strip(),
+                        execution_id=current_exec,
                         dataset=current_dataset,
+                        dataset_fingerprint=current_fp,
+                        research_scope=current_scope,
                     )
                 ],
             ).to_dict()

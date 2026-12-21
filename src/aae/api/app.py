@@ -5,6 +5,7 @@ import math
 import os
 import sqlite3
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -734,6 +735,8 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
+                if file.filename:
+                    table = replace(table, source_name=Path(file.filename).name)
                 memory = (
                     upload_scope(
                         analysis_cache, conversation_id, Path(temp_path), sheet
@@ -749,6 +752,10 @@ def create_app(
                     extra, max_upload_bytes=max_upload_bytes
                 ) as extra_path:
                     extra_tbl = _load_uploaded_table(str(extra_path), None)
+                    if extra.filename:
+                        extra_tbl = replace(
+                            extra_tbl, source_name=Path(extra.filename).name
+                        )
                 alias = sanitize_table_name(extra.filename or f"table_{idx + 1}")
                 if alias in extra_tables:
                     alias = f"{alias}_{idx + 1}"
@@ -794,6 +801,8 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
+                if file.filename:
+                    table = replace(table, source_name=Path(file.filename).name)
                 memory = (
                     upload_scope(
                         analysis_cache, conversation_id, Path(temp_path), sheet
@@ -809,6 +818,10 @@ def create_app(
                     extra, max_upload_bytes=max_upload_bytes
                 ) as extra_path:
                     extra_tbl = _load_uploaded_table(str(extra_path), None)
+                    if extra.filename:
+                        extra_tbl = replace(
+                            extra_tbl, source_name=Path(extra.filename).name
+                        )
                 alias = sanitize_table_name(extra.filename or f"table_{idx + 1}")
                 if alias in extra_tables:
                     alias = f"{alias}_{idx + 1}"

@@ -735,7 +735,8 @@ def synthesize_research_answer(
         sanitize_external_llm_payload,
     )
 
-    ru = _is_ru(question)
+    target_lang = resolve_response_language(question, history)
+    ru = target_lang in {"ru", "uk"}
     fallback_text = _deterministic_summary(
         result,
         question=question,
@@ -777,7 +778,7 @@ def synthesize_research_answer(
         return SynthesisResult(
             text=text,
             mode="budget_exhausted",
-            verified=bool(result.executed_tools),
+            verified=False,
             used_fallback=True,
             fallback_reason="budget_exhausted",
             checks=[
@@ -791,9 +792,6 @@ def synthesize_research_answer(
                 )
             ],
         )
-
-    target_lang = resolve_response_language(question, history)
-    ru = target_lang in {"ru", "uk"}
     compact_evidence = store.to_list()[:32]
     analytical_context = build_compact_analytical_context(payload, result, store)
     llm_payload: dict[str, Any] = {
