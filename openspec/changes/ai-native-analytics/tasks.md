@@ -1,24 +1,24 @@
 # Tasks: AI-Native Analytics & Interactive Artifacts
 
-- [ ] 1. OpenSpec & Architectural Audit
+- [x] 1. OpenSpec & Architectural Audit
   - [x] 1.1 Audit `main`, PR #43, agent loop, `MemoryScope`, `EvidenceStore`, `Text-to-SQL`, `LLMGateway`, SSE, and frontend.
-  - [ ] 1.2 Write and validate OpenSpec proposal, design, tasks, and spec delta.
-- [ ] 2. Backend AI Visualization Engine & Interactive Artifacts (`src/aae/agent/artifacts.py`)
-  - [ ] 2.1 Implement `ChartSpec`, `ArtifactVersion`, `ArtifactRecord`, and strict security/data-grounding validation.
-  - [ ] 2.2 Implement verified Plotly figure builder for `line`, `bar`, `grouped_bar`, `stacked_bar`, `scatter`, `histogram`, `box`, `heatmap`, `funnel`.
-  - [ ] 2.3 Implement LLM `chart-spec` JSON extractor and follow-up artifact context serializer (sanitized for external providers).
-- [ ] 3. Backend Autonomous Discovery, Modes & Research Timeline
-  - [ ] 3.1 Add explicit `deterministic` mode alongside `fast` and `deep` in `models.py`.
-  - [ ] 3.2 Extend `research.py` and `research_runner.py` with structured `step_id`, `duration_ms`, `goal`, `hypothesis`, `rationale`, `evidence_check`, `plan_revision`, and `design_chart`.
-  - [ ] 3.3 Extend `synthesis.py` to support single-call Fast Mode `chart-spec` extraction and structured analytical reasoning.
-  - [ ] 3.4 Emit real `timeline_step` and `artifact` SSE events from `live_research.py` and wire `active_artifacts_json` in `api/app.py`.
-- [ ] 4. Frontend Research Timeline & Interactive Artifacts Panel
-  - [ ] 4.1 Extend `frontend/src/types/api.ts` and enhance `PlotlyChart.tsx` for all supported chart types, annotations, and themes.
-  - [ ] 4.2 Create `frontend/src/components/ResearchTimeline.tsx`.
-  - [ ] 4.3 Create `frontend/src/components/ArtifactsPanel.tsx` (charts, tables, SQL, reports, fullscreen, export, version history).
-  - [ ] 4.4 Integrate into `AnalyticsWorkspaceView.tsx` with `Fast` / `Deep` / `Deterministic` selector and preserved graphite/purple/Manrope/glass design.
-- [ ] 5. Tests, Evaluation Suite & Documentation
-  - [ ] 5.1 Add `tests/unit/test_ai_native_analytics.py` covering `ChartSpec` validation, security rejection, Autonomous Discovery, plan revision, SSE timeline/artifact events, artifact follow-up editing, and Deterministic vs AI Research Mode evaluation on synthetic unknown-schema datasets.
-  - [ ] 5.2 Add frontend tests `ResearchTimeline.test.tsx` and `ArtifactsPanel.test.tsx`.
-  - [ ] 5.3 Run `ruff`, `pytest`, frontend `tsc`/`test`/`build`, and `openspec validate`.
-  - [ ] 5.4 Update `README.md`, `CHANGELOG.md`, and `EVALUATION.md`.
+  - [x] 1.2 Write and validate OpenSpec proposal, design, tasks, and spec delta.
+- [x] 2. Backend AI Visualization Engine & Interactive Artifacts (`src/aae/agent/artifacts.py`)
+  - [x] 2.1 Implement `ChartSpec`, `ArtifactVersion`, `ArtifactRecord`, and strict security/data-grounding validation.
+  - [x] 2.2 Implement verified Plotly figure builder for `line`, `bar`, `grouped_bar`, `stacked_bar`, `scatter`, `histogram`, `box`, `heatmap`, `funnel`.
+  - [x] 2.3 Implement LLM `chart-spec` JSON extractor and follow-up artifact context serializer (sanitized for external providers).
+- [x] 3. Backend Autonomous Discovery, Modes & Research Timeline
+  - [x] 3.1 Add explicit `deterministic` mode alongside `fast` and `deep` in `models.py`.
+  - [x] 3.2 Extend `research.py` and `research_runner.py` with structured `step_id`, `duration_ms`, `goal`, `hypothesis`, `rationale`, `evidence_check`, `plan_revision`, and `design_chart`.
+  - [x] 3.3 Extend `synthesis.py` to support single-call Fast Mode `chart-spec` extraction and structured analytical reasoning.
+  - [x] 3.4 Emit real `timeline_step` and `artifact` SSE events from `live_research.py` and wire `active_artifacts_json` in `api/app.py`.
+- [x] 4. Frontend Research Timeline & Interactive Artifacts Panel
+  - [x] 4.1 Extend `frontend/src/types/api.ts` and enhance `PlotlyChart.tsx` for all supported chart types, annotations, and themes.
+  - [x] 4.2 Create `frontend/src/components/ResearchTimeline.tsx`.
+  - [x] 4.3 Create `frontend/src/components/ArtifactsPanel.tsx` (charts, tables, SQL, reports, fullscreen, export, version history).
+  - [x] 4.4 Integrate into `AnalyticsWorkspaceView.tsx` with `Fast` / `Deep` / `Deterministic` selector and preserved graphite/purple/Manrope/glass design.
+- [x] 5. Tests, Evaluation Suite & Documentation
+  - [x] 5.1 Add `tests/unit/test_ai_native_analytics.py` covering `ChartSpec` validation, security rejection, Autonomous Discovery, plan revision, SSE timeline/artifact events, artifact follow-up editing, and Deterministic vs AI Research Mode evaluation on synthetic unknown-schema datasets.
+  - [x] 5.2 Add frontend tests `ResearchTimeline.test.tsx` and `ArtifactsPanel.test.tsx`.
+  - [x] 5.3 Run `ruff`, `pytest`, frontend `tsc`/`test`/`build`, and `openspec validate`.
+  - [x] 5.4 Update `README.md`, `CHANGELOG.md`, and `EVALUATION.md`.

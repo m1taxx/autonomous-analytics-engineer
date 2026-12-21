@@ -324,8 +324,94 @@ export interface AgentDiagnosticItem {
   category?: "factual_claim" | "hypothesis" | "recommendation";
 }
 
+export type ResearchMode = "fast" | "deep" | "deterministic";
+
+export type ChartSpecType =
+  | "line"
+  | "bar"
+  | "grouped_bar"
+  | "stacked_bar"
+  | "scatter"
+  | "histogram"
+  | "box"
+  | "heatmap"
+  | "funnel";
+
+export interface ChartSpec {
+  chart_type: ChartSpecType;
+  data_ref: string;
+  title: string;
+  subtitle?: string;
+  x_field?: string | null;
+  y_fields?: string[];
+  group_field?: string | null;
+  sort_by?: string | null;
+  sort_order?: "asc" | "desc" | "none";
+  number_format?: "number" | "integer" | "percent" | "currency" | "auto";
+  color_scheme?: string;
+  x_label?: string;
+  y_label?: string;
+  legend_visible?: boolean;
+  annotations?: Array<Record<string, unknown>>;
+  statistical_highlights?: string[];
+  rationale?: string;
+  interactive?: boolean;
+  target_artifact_id?: string | null;
+}
+
+export interface ArtifactTableData {
+  columns: string[];
+  rows: Array<Array<string | number | boolean | null>>;
+  row_count: number;
+  truncated?: boolean;
+}
+
+export interface ArtifactVersion {
+  version: number;
+  created_at: number;
+  change_note: string;
+  figure?: PlotlyFigure | null;
+  spec?: ChartSpec | null;
+  table_data?: ArtifactTableData | null;
+  sql?: string | null;
+  markdown?: string | null;
+  rationale?: string;
+  statistical_highlights?: string[];
+}
+
+export type ArtifactKind = "chart" | "table" | "sql" | "report";
+
+export interface ArtifactRecord {
+  id: string;
+  kind: ArtifactKind;
+  title: string;
+  current_version: number;
+  versions: ArtifactVersion[];
+}
+
+export interface ResearchTimelineStep {
+  step_id: string;
+  index: number;
+  action: string;
+  tool?: string | null;
+  params?: Record<string, unknown> | null;
+  status: "ok" | "warn" | "error" | string;
+  duration_ms: number;
+  summary: string;
+  goal?: string;
+  hypothesis?: string;
+  rationale?: string;
+  evidence_check?: string;
+  plan_revision?: string;
+  sql?: string | null;
+  warnings?: string[];
+  result_preview?: unknown;
+  verified?: boolean;
+}
+
 export interface AgentMessageMeta extends ChatStreamMeta {
   response_mode?: "full" | "compact" | "clarification";
+  research_mode?: ResearchMode;
   full_reply?: string;
   cached_tools?: string[];
   validation_ok?: boolean;
@@ -335,11 +421,16 @@ export interface AgentMessageMeta extends ChatStreamMeta {
   has_hypotheses?: boolean;
   has_recommendations?: boolean;
   elapsed_ms?: number;
+  timeline?: ResearchTimelineStep[];
+  artifacts?: ArtifactRecord[];
+  artifact_warnings?: string[];
 }
 
 export interface AgentChatMessage extends Omit<ChatMessage, "meta"> {
   plan?: AgentPlanEvent;
   phases?: AgentPhaseEvent[];
+  timeline?: ResearchTimelineStep[];
+  artifacts?: ArtifactRecord[];
   interrupted?: boolean;
   preliminary?: boolean;
   errorMessage?: string;

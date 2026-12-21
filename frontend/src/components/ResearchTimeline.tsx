@@ -1,0 +1,148 @@
+import { useState } from "react";
+import type { ResearchTimelineStep } from "../types/api";
+
+interface ResearchTimelineProps {
+  steps: ResearchTimelineStep[];
+  defaultOpen?: boolean;
+}
+
+function statusTone(status: string): string {
+  if (status === "error") return "text-rose-600 dark:text-rose-300 bg-rose-500/10 border-rose-500/25";
+  if (status === "warn") return "text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25";
+  return "text-[var(--aae-accent-strong)] bg-[var(--aae-accent-soft)] border-[var(--aae-border)]";
+}
+
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelineProps) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
+
+  if (!steps || steps.length === 0) return null;
+
+  const totalMs = steps.reduce((acc, s) => acc + (Number.isFinite(s.duration_ms) ? s.duration_ms : 0), 0);
+
+  return (
+    <div className="mt-3 rounded-xl border border-[var(--aae-border)] bg-[var(--aae-surface)]/80">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs font-medium text-[var(--aae-text)] transition hover:bg-[var(--aae-accent-soft)]/50"
+      >
+        <span className="flex items-center gap-2">
+          <span className="inline-block h-2 w-2 rounded-full bg-[var(--aae-accent)]" />
+          Research Timeline
+          <span className="rounded-full bg-[var(--aae-accent-soft)] px-2 py-0.5 text-[11px] text-[var(--aae-accent-strong)]">
+            {steps.length} {steps.length === 1 ? "step" : "steps"}
+          </span>
+        </span>
+        <span className="flex items-center gap-2 text-[var(--aae-text-muted)]">
+          <span>{formatDuration(totalMs)}</span>
+          <span aria-hidden="true">{open ? "▴" : "▾"}</span>
+        </span>
+      </button>
+
+      {open && (
+        <ol className="divide-y divide-[var(--aae-border)]/70 border-t border-[var(--aae-border)]/70 px-3.5 py-1.5">
+          {steps.map((step) => {
+            const isExpanded = expandedStepId === step.step_id;
+            const label = step.tool || step.action;
+            return (
+              <li key={step.step_id} className="py-2">
+                <button
+                  type="button"
+                  onClick={() => setExpandedStepId(isExpanded ? null : step.step_id)}
+                  aria-expanded={isExpanded}
+                  className="flex w-full items-start justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-[var(--aae-text-muted)]">
+                        #{step.index}
+                      </span>
+                      <span className="text-xs font-semibold text-[var(--aae-text)]">{label}</span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${statusTone(step.status)}`}
+                      >
+                        {step.status}
+                      </span>
+                      {step.verified === false && (
+                        <span className="rounded border border-[var(--aae-border)] px-1.5 py-0.5 text-[10px] text-[var(--aae-text-muted)]">
+                          unverified step
+                        </span>
+                      )}
+                    </div>
+                    {step.goal && (
+                      <p className="mt-1 truncate text-xs text-[var(--aae-text-muted)]">
+                        {step.goal}
+                      </p>
+                    )}
+                    {!step.goal && step.summary && (
+                      <p className="mt-1 truncate text-xs text-[var(--aae-text-muted)]">
+                        {step.summary}
+                      </p>
+                    )}
+                  </div>
+                  <span className="shrink-0 text-[11px] tabular-nums text-[var(--aae-text-muted)]">
+                    {formatDuration(step.duration_ms)}
+                  </span>
+                </button>
+
+                {isExpanded && (
+                  <div className="mt-2 space-y-1.5 rounded-lg bg-[var(--aae-bg)]/70 p-2.5 text-xs text-[var(--aae-text)]">
+                    {step.summary && (
+                      <p>
+                        <span className="font-semibold text-[var(--aae-text-muted)]">Summary: </span>
+                        {step.summary}
+                      </p>
+                    )}
+                    {step.hypothesis && (
+                      <p>
+                        <span className="font-semibold text-[var(--aae-text-muted)]">Hypothesis: </span>
+                        {step.hypothesis}
+                      </p>
+                    )}
+                    {step.rationale && (
+                      <p>
+                        <span className="font-semibold text-[var(--aae-text-muted)]">Rationale: </span>
+                        {step.rationale}
+                      </p>
+                    )}
+                    {step.evidence_check && (
+                      <p>
+                        <span className="font-semibold text-[var(--aae-text-muted)]">Evidence check: </span>
+                        {step.evidence_check}
+                      </p>
+                    )}
+                    {step.plan_revision && (
+                      <p>
+                        <span className="font-semibold text-[var(--aae-text-muted)]">Plan revision: </span>
+                        {step.plan_revision}
+                      </p>
+                    )}
+                    {step.sql && (
+                      <pre className="overflow-x-auto rounded border border-[var(--aae-border)] bg-[var(--aae-surface)] p-2 font-mono text-[11px]">
+                        {step.sql}
+                      </pre>
+                    )}
+                    {step.warnings && step.warnings.length > 0 && (
+                      <ul className="list-disc space-y-0.5 pl-4 text-amber-700 dark:text-amber-300">
+                        {step.warnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}

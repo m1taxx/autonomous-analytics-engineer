@@ -78,6 +78,15 @@ Controlled comparison under identical conditions (`mode=fast`, `max_iterations=1
   1. `OllamaProvider.generate_stream()` now checks a wall-clock deadline (`time.monotonic() + request.timeout_s`) on each streamed NDJSON line so active token streaming cannot bypass the global budget via per-read socket timeout resets.
   2. `scripts/benchmark_ollama_agent.py` tracks `event: replace` separately from `self_repaired` (`synthesis_repaired`), since `replace` also fires for `suggest_deep_research` hints and deterministic fallbacks.
 
+## AI-Native Analytics Evaluation (`feat/ai-native-analytics`)
+
+Deterministic vs. AI Research Mode comparison on a synthetic unknown-schema logistics dataset (`logistics_synth.csv`: `shipment_id`, `hub_region`, `delay_hours`, `on_time`, `cost_usd`):
+
+| Suite | Provider Type | Scope | Status |
+| --- | --- | --- | --- |
+| `tests/unit/test_ai_native_analytics.py` | **Mock** (`_SequenceMockProvider`) | `ChartSpec` validation & XSS rejection, versioned artifact editing (`v1` → `v2`), explicit `deterministic` mode (`0` LLM calls), `ResearchTimeline` metadata/plan revision/unique `step_id`/`duration_ms`, SSE `timeline_step` & `artifact` streaming | Verified in CI/pytest (mock only — not a real LLM quality score) |
+| Real LLM (`ollama` / cloud) | Real provider | Autonomous discovery, hypothesis quality, Text-to-SQL accuracy, and chart selection on unseen schemas | Pending manual real-model run |
+
 ### Measured CPU-only `qwen2.5:7b` Fast Mode with `90s` Budget (PR #42, `56f3220`)
 
 Controlled run (`mode=fast`, `budget_s=90.0`, `num_ctx=4096`, max 1 LLM call, full remaining global budget available to synthesis):

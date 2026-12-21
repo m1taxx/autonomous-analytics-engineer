@@ -20,7 +20,9 @@ import {
 import { streamAgent } from "../api/client";
 import { newConversationId } from "../utils/conversation";
 import workspacePrism from "../assets/workspacePrism";
+import { ArtifactsPanel } from "../components/ArtifactsPanel";
 import { ProviderSwitcher } from "../components/ProviderSwitcher";
+import { ResearchTimeline } from "../components/ResearchTimeline";
 import { RichAgentMessage } from "../components/RichAgentMessage";
 import { ErrorBanner } from "../components/StatusBanner";
 import type {
@@ -29,8 +31,11 @@ import type {
   AgentMessageMeta,
   AgentPlanEvent,
   AgentValidationCheck,
+  ArtifactRecord,
   ChatChartItem,
   ChatToolCall,
+  ResearchMode,
+  ResearchTimelineStep,
 } from "../types/api";
 
 const SESSIONS_STORAGE_KEY = "aae-analytics-workspace-sessions-v1";
@@ -169,7 +174,8 @@ export function AnalyticsWorkspaceView({
   const [sending, setSending] = useState(false);
   const [activeResponseId, setActiveResponseId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [researchMode, setResearchMode] = useState<"fast" | "deep">("fast");
+  const [researchMode, setResearchMode] = useState<ResearchMode>("fast");
+  const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [warehouseStatus, setWarehouseStatus] = useState<WarehouseStatus | null>(
     null,
   );
@@ -226,6 +232,15 @@ export function AnalyticsWorkspaceView({
     () => datasets.find((d) => d.id === activeDatasetId) ?? datasets[0] ?? null,
     [datasets, activeDatasetId],
   );
+  const sessionArtifacts = useMemo(() => {
+    const byId = new Map<string, ArtifactRecord>();
+    for (const msg of activeSession?.messages ?? []) {
+      for (const art of msg.artifacts ?? msg.meta?.artifacts ?? []) {
+        byId.set(art.id, art);
+      }
+    }
+    return Array.from(byId.values());
+  }, [activeSession?.messages]);
 
   useEffect(() => {
     const list = messageListRef.current;
@@ -365,8 +380,9 @@ export function AnalyticsWorkspaceView({
           history: nextHistory,
           conversationId: scope.id,
           sheet,
-          useLlm,
+          useLlm: researchMode === "deterministic" ? false : useLlm,
           researchMode,
+          activeArtifacts: sessionArtifacts,
         },
         {
           onPhase: (phase) => patchAssistant((m) => ({ ...m, phases: [...(m.phases ?? []), phase] })),
@@ -382,6 +398,23 @@ export function AnalyticsWorkspaceView({
                   : [...existing, tool];
               return { ...m, tools: next };
             }),
+          onTimelineStep: (step: ResearchTimelineStep) =>
+            patchAssistant((m) => ({
+              ...m,
+              timeline: [...(m.timeline ?? []), step],
+            })),
+          onArtifact: (artifact: ArtifactRecord) => {
+            setArtifactsOpen(true);
+            patchAssistant((m) => {
+              const existing = m.artifacts ?? [];
+              const idx = existing.findIndex((a) => a.id === artifact.id);
+              const next =
+                idx >= 0
+                  ? existing.map((a, i) => (i === idx ? artifact : a))
+                  : [...existing, artifact];
+              return { ...m, artifacts: next };
+            });
+          },
           onValidation: (check: AgentValidationCheck) =>
             patchAssistant((m) => ({
               ...m,
@@ -414,8 +447,16 @@ export function AnalyticsWorkspaceView({
               content: text.trim() ? text : m.content,
               preliminary: preliminary ?? !verified,
             })),
-          onDone: (meta: AgentMessageMeta) =>
-            patchAssistant((m) => ({ ...m, meta, preliminary: false })),
+          onDone: (meta: AgentMessageMeta) => {
+            if (meta.artifacts && meta.artifacts.length > 0) setArtifactsOpen(true);
+            patchAssistant((m) => ({
+              ...m,
+              meta,
+              timeline: meta.timeline?.length ? meta.timeline : m.timeline,
+              artifacts: meta.artifacts?.length ? meta.artifacts : m.artifacts,
+              preliminary: false,
+            }));
+          },
         },
         controller.signal,
       );
@@ -441,13 +482,21 @@ export function AnalyticsWorkspaceView({
           </span>
           <ProviderSwitcher enabled={useLlm} onEnabledChange={onUseLlmChange} disabled={sending} />
           <div role="group" aria-label="Research mode" className="aae-workspace-mode">
-            {(["fast", "deep"] as const).map((mode) => (
+            {(["fast", "deep", "deterministic"] as const).map((mode) => (
               <button key={mode} type="button" aria-pressed={researchMode === mode}
-                disabled={!useLlm || sending} onClick={() => setResearchMode(mode)}>
-                {mode === "fast" ? "Fast" : "Deep"}
+                disabled={(mode !== "deterministic" && !useLlm) || sending} onClick={() => setResearchMode(mode)}>
+                {mode === "fast" ? "Fast" : mode === "deep" ? "Deep" : "Deterministic"}
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            aria-pressed={artifactsOpen}
+            onClick={() => setArtifactsOpen((v) => !v)}
+            className="rounded-lg border border-[var(--aae-border)] px-2.5 py-1 text-xs font-medium text-[var(--aae-text)] transition hover:bg-[var(--aae-accent-soft)]"
+          >
+            Artifacts{sessionArtifacts.length > 0 ? ` (${sessionArtifacts.length})` : ""}
+          </button>
         </div>
       </header>
 
@@ -631,12 +680,17 @@ export function AnalyticsWorkspaceView({
                     {msg.content}
                   </div>
                 ) : (
-                  <RichAgentMessage message={msg} dark={dark}
-                    active={sending && msg.id === activeResponseId}
-                    onRetry={!sending && activeDataset?.file && activeSession.datasetId === activeDataset.id &&
-                      msg.id === activeSession.messages.at(-1)?.id && activeSession.messages.at(-2)?.role === "user"
-                      ? () => void handleSend(activeSession.messages.at(-2)!.content) : undefined}
-                  />
+                  <>
+                    <RichAgentMessage message={msg} dark={dark}
+                      active={sending && msg.id === activeResponseId}
+                      onRetry={!sending && activeDataset?.file && activeSession.datasetId === activeDataset.id &&
+                        msg.id === activeSession.messages.at(-1)?.id && activeSession.messages.at(-2)?.role === "user"
+                        ? () => void handleSend(activeSession.messages.at(-2)!.content) : undefined}
+                    />
+                    {(msg.timeline?.length ?? msg.meta?.timeline?.length ?? 0) > 0 && (
+                      <ResearchTimeline steps={msg.timeline ?? msg.meta?.timeline ?? []} />
+                    )}
+                  </>
                 )}
               </div>
             ))}
@@ -658,7 +712,16 @@ export function AnalyticsWorkspaceView({
               placeholder="Ask anything about your data..."
               className="w-full bg-transparent px-2 text-sm text-[var(--aae-text)] placeholder:text-[var(--aae-muted)] focus:outline-none"
             />
-            {useLlm && <span className="aae-workspace-composer-mode"><Zap size={13} /> {researchMode === "fast" ? "Fast" : "Deep"}</span>}
+            <span className="aae-workspace-composer-mode">
+              <Zap size={13} />{" "}
+              {researchMode === "deterministic"
+                ? "Deterministic"
+                : !useLlm
+                  ? "Deterministic"
+                  : researchMode === "fast"
+                    ? "Fast"
+                    : "Deep"}
+            </span>
             <button
               type={sending ? "button" : "submit"}
               onClick={sending ? () => abortRef.current?.abort() : undefined}
@@ -674,6 +737,19 @@ export function AnalyticsWorkspaceView({
             </button>
           </form>
         </section>
+
+        {artifactsOpen && (
+          <div className="w-[380px] shrink-0 border-l border-[var(--aae-border)] p-3 xl:w-[440px]">
+            <ArtifactsPanel
+              artifacts={sessionArtifacts}
+              dark={dark}
+              onClose={() => setArtifactsOpen(false)}
+              onRequestEdit={(art) =>
+                setInput(`Update artifact "${art.title}" (id: ${art.id}): `)
+              }
+            />
+          </div>
+        )}
       </div>
     </div>
   );
