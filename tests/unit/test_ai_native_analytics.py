@@ -404,7 +404,7 @@ def test_validate_chart_text_claims_flags_unverified_numbers() -> None:
         }
     )
     assert spec_ok is not None
-    ok, issues = validate_chart_text_claims(spec_ok, rows)
+    ok, issues, _claims = validate_chart_text_claims(spec_ok, rows)
     assert ok is True
     assert issues == []
 
@@ -419,7 +419,7 @@ def test_validate_chart_text_claims_flags_unverified_numbers() -> None:
         }
     )
     assert spec_bad is not None
-    ok_bad, bad_issues = validate_chart_text_claims(spec_bad, rows)
+    ok_bad, bad_issues, _bad_claims = validate_chart_text_claims(spec_bad, rows)
     assert ok_bad is False
     assert len(bad_issues) >= 2
 
@@ -578,3 +578,219 @@ def test_e2e_mock_planted_pattern_discovery_and_verified_chart() -> None:
     assert latest.get("verified") is True
     assert latest.get("dataset") == "logistics_synth.csv"
     assert latest.get("source_step_id")
+
+
+def test_two_calls_same_tool_different_filters_require_explicit_step_id() -> None:
+    """Never silently substitute the latest snapshot when two snapshots match."""
+    ctx: dict[str, Any] = {
+        "source_name": "orders.csv",
+        "dataset_fingerprint": "fp_orders_v1",
+        "execution_id": "exec_abc",
+        "research_scope": "scope_1",
+        "result_snapshots": {
+            "step_1_1_sql": {
+                "step_id": "step_1_1_sql",
+                "execution_id": "exec_abc",
+                "tool": "text_to_sql",
+                "dataset": "orders.csv",
+                "dataset_fingerprint": "fp_orders_v1",
+                "research_scope": "scope_1",
+                "params": {"question": "North orders"},
+                "filters": {"region": "north"},
+                "sql": "SELECT region, AVG(delay) AS avg_delay WHERE region='north'",
+                "columns": ("region", "avg_delay"),
+                "row_count": 1,
+                "rows": ({"region": "north", "avg_delay": 2.1},),
+            },
+            "step_2_2_sql": {
+                "step_id": "step_2_2_sql",
+                "execution_id": "exec_abc",
+                "tool": "text_to_sql",
+                "dataset": "orders.csv",
+                "dataset_fingerprint": "fp_orders_v1",
+                "research_scope": "scope_1",
+                "params": {"question": "South orders"},
+                "filters": {"region": "south"},
+                "sql": "SELECT region, AVG(delay) AS avg_delay WHERE region='south'",
+                "columns": ("region", "avg_delay"),
+                "row_count": 1,
+                "rows": ({"region": "south", "avg_delay": 14.8},),
+            },
+        },
+    }
+    ambiguous_spec, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "title": "Delay by region",
+            "x_field": "region",
+            "y_fields": ["avg_delay"],
+        }
+    )
+    assert ambiguous_spec is not None
+    arts_amb, warn_amb = build_artifacts_from_turn(
+        ctx=ctx, chart_specs=[ambiguous_spec], reply_text="test"
+    )
+    assert not any(a["kind"] == "chart" for a in arts_amb)
+    assert any("Ambiguous source" in w for w in warn_amb)
+
+    pinned_spec, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "source_step_id": "step_1_1_sql",
+            "title": "North delay is 2.1",
+            "x_field": "region",
+            "y_fields": ["avg_delay"],
+        }
+    )
+    assert pinned_spec is not None
+    arts_pin, warn_pin = build_artifacts_from_turn(
+        ctx=ctx, chart_specs=[pinned_spec], reply_text="test"
+    )
+    assert not warn_pin
+    chart = next(a for a in arts_pin if a["kind"] == "chart")
+    latest = chart["versions"][-1]
+    assert latest["source_step_id"] == "step_1_1_sql"
+    assert latest["filters"] == {"region": "north"}
+    assert latest["figure"]["data"][0]["y"] == [2.1]
+    assert latest["verified"] is True
+
+
+def test_context_aware_claim_validation_strict_pvalue_and_evidence_refs() -> None:
+    from aae.agent.artifacts import (
+        build_deterministic_highlights,
+        validate_chart_text_claims,
+    )
+    from aae.agent.evidence import EvidenceStore
+
+    store = EvidenceStore()
+    store.add(
+        "ev_p_val",
+        "A/B p-value",
+        0.012,
+        "ab",
+        display="0.012",
+        unit="p_value",
+    )
+    rows = [{"group": "A", "rate": 0.12}, {"group": "B", "rate": 0.15}]
+
+    # Wide universal tolerance (0.05) must NOT allow p = 0.04 when truth is 0.012
+    bad_p, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "ab",
+            "title": "Conversion lift (p = 0.04)",
+            "x_field": "group",
+            "y_fields": ["rate"],
+        }
+    )
+    assert bad_p is not None
+    ok_p, issues_p, _ = validate_chart_text_claims(bad_p, rows, evidence_store=store)
+    assert ok_p is False
+    assert any("tight statistical tolerance" in i for i in issues_p)
+
+    # Unverified CI and significance wording must be rejected when absent
+    bad_sig, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "ab",
+            "title": "Statistically significant lift with 95% CI",
+            "x_field": "group",
+            "y_fields": ["rate"],
+        }
+    )
+    assert bad_sig is not None
+    ok_sig, issues_sig, _ = validate_chart_text_claims(bad_sig, rows)
+    assert ok_sig is False
+    assert any("significance" in i.lower() for i in issues_sig)
+    assert any("confidence interval" in i.lower() for i in issues_sig)
+
+    highlights, structured = build_deterministic_highlights(["ev_p_val"], store)
+    assert highlights == ["A/B p-value: 0.012 [ab]"]
+    assert structured[0]["id"] == "ev_p_val"
+
+
+def test_same_filename_different_content_isolated_by_fingerprint() -> None:
+    from aae.agent.artifacts import compute_dataset_fingerprint
+
+    tbl_a = AnalyticsTable(
+        columns=("id", "val"),
+        rows=((1, 10.0), (2, 20.0)),
+        source_name="orders.csv",
+    )
+    tbl_b = AnalyticsTable(
+        columns=("id", "val"),
+        rows=((1, 999.0), (2, 888.0)),
+        source_name="orders.csv",
+    )
+    fp_a = compute_dataset_fingerprint(tbl_a)
+    fp_b = compute_dataset_fingerprint(tbl_b)
+    fp_sheet = compute_dataset_fingerprint(tbl_a, sheet="Q2")
+    assert fp_a != fp_b
+    assert fp_a != fp_sheet
+
+    # Cross-dataset snapshot reuse with identical filename must fail
+    ctx_b: dict[str, Any] = {
+        "source_name": "orders.csv",
+        "dataset_fingerprint": fp_b,
+        "result_snapshots": {
+            "step_a": {
+                "step_id": "step_a",
+                "tool": "text_to_sql",
+                "dataset": "orders.csv",
+                "dataset_fingerprint": fp_a,
+                "rows": ({"id": 1, "val": 10.0},),
+            }
+        },
+    }
+    spec, _ = ChartSpec.from_dict(
+        {
+            "chart_type": "bar",
+            "data_ref": "text_to_sql",
+            "source_step_id": "step_a",
+            "title": "Orders",
+            "x_field": "id",
+            "y_fields": ["val"],
+        }
+    )
+    assert spec is not None
+    fig, err = validate_and_build_plotly_figure(spec, ctx_b)
+    assert fig is None
+    assert err is not None and "fingerprint" in err
+
+    # Client-supplied artifact from fp_a is excluded for fp_b and never verified
+    client_arts = [
+        {
+            "id": "art_a",
+            "kind": "chart",
+            "title": "Old Orders",
+            "dataset": "orders.csv",
+            "dataset_fingerprint": fp_a,
+            "current_version": 1,
+            "versions": [{"version": 1, "verified": True, "dataset": "orders.csv"}],
+        },
+        {
+            "id": "art_b",
+            "kind": "chart",
+            "title": "Current Orders",
+            "dataset": "orders.csv",
+            "dataset_fingerprint": fp_b,
+            "current_version": 1,
+            "versions": [
+                {
+                    "version": 1,
+                    "verified": True,
+                    "dataset": "orders.csv",
+                    "dataset_fingerprint": fp_b,
+                }
+            ],
+        },
+    ]
+    summary = summarize_active_artifacts(
+        client_arts, current_dataset="orders.csv", current_fingerprint=fp_b
+    )
+    assert len(summary) == 1
+    assert summary[0]["id"] == "art_b"
+    assert summary[0]["client_supplied"] is True
+    assert "verified" not in summary[0]

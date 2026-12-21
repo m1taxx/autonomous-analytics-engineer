@@ -22,3 +22,9 @@
   - [x] 5.2 Add frontend tests `ResearchTimeline.test.tsx` and `ArtifactsPanel.test.tsx`.
   - [x] 5.3 Run `ruff`, `pytest`, frontend `tsc`/`test`/`build`, and `openspec validate`.
   - [x] 5.4 Update `README.md`, `CHANGELOG.md`, and `EVALUATION.md`.
+- [x] 6. Immutable Provenance, Context-Aware Claim Validation & Content Fingerprint Isolation
+  - [x] 6.1 Bind immutable snapshots with `execution_id`, `source_step_id`, `dataset_fingerprint`, `research_scope`, `params`, `filters`, and `sql`; expose IDs in LLM observations.
+  - [x] 6.2 Refuse silent substitution to the latest tool call when multiple snapshots match `data_ref`; reuse the single resolved snapshot for both figure construction and claim validation.
+  - [x] 6.3 Enforce strict `p-value` tolerance and evidence grounding for CI/significance claims; add deterministic highlights builder from `evidence_refs`.
+  - [x] 6.4 Compute SHA-256 content fingerprints (table + sheet + extra tables) to isolate memory/snapshots/artifacts even when filenames match; treat client-supplied `active_artifacts` as untrusted.
+  - [x] 6.5 Add regression tests and update `EVALUATION.md` separating verified architecture, mock tests, and measured CPU `qwen2.5:7b` runs.
