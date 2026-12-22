@@ -8,7 +8,11 @@ from typing import Any
 
 from aae.agent.dashboard import dashboard_response_schema, parse_dashboard_spec
 from aae.agent.hypotheses import HYPOTHESIS_TEST_SCHEMA, parse_hypothesis_test
-from aae.agent.reports import parse_report_spec, report_response_schema, requested_report
+from aae.agent.reports import (
+    parse_report_spec,
+    report_response_schema,
+    requested_report,
+)
 from aae.agent.semantics import SEMANTIC_UPDATE_SCHEMA
 from aae.agent.tools import COLUMN_PARAMETERS, TOOL_SCHEMAS, validate_tool_call
 from aae.llm import LLMProvider
