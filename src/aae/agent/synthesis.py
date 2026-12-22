@@ -122,6 +122,9 @@ _SYNTHESIS_PROMPT = (
     "exact [[ev_id]] placeholder (e.g. [[ev_rows]]) — double square brackets only.\n"
     "2. Testable hypotheses grounded in the available columns/schema and framed "
     "explicitly as tentative assumptions using the localized hypothesis label. "
+    "The research_state.confirmed_knowledge contains user-confirmed definitions, "
+    "not verified results. Distinguish these from model-proposed interpretations; "
+    "verify computations, grain and join cardinality independently. "
     "The research_state.semantic_catalog contains proposed business meanings, "
     "metric definitions and joins, not verified facts or numeric evidence. "
     "Explain unresolved definition, grain or denominator ambiguity; never "
@@ -845,7 +848,11 @@ def synthesize_research_answer(
         "allow_optional_chart": allow_optional_chart and not result.chart_specs,
     }
     if result.research_state:
-        llm_payload["research_state"] = result.research_state
+        llm_payload["research_state"] = {
+            key: value for key, value in result.research_state.items()
+            if (key != "confirmed_knowledge"
+                or not is_provider_external_effective(provider))
+        }
     if result.completion_assessment:
         llm_payload["completion_assessment"] = result.completion_assessment
     if active_artifacts:

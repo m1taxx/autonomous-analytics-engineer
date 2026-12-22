@@ -13,6 +13,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from aae.agent.knowledge import BusinessKnowledgeStore
+
 _LOG = logging.getLogger(__name__)
 _DURABLE_TTL_S = 7 * 24 * 60 * 60
 _MAX_DURABLE_ENTRIES = 256
@@ -24,6 +26,7 @@ class AnalysisCache:
         self._owners: dict[str, str] = {}
         self._lock = Lock()
         self._database_path = database_path
+        self.knowledge = BusinessKnowledgeStore(database_path)
         if database_path is not None:
             try:
                 database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -151,6 +154,11 @@ class AnalysisCache:
 
     def clear_conversation(self, owner: str) -> bool:
         """Delete only the requested conversation's cached and durable memory."""
+        try:
+            if re.fullmatch(r"[0-9a-f]{32}", owner):
+                self.knowledge.clear_owner(owner)
+        except (ValueError, sqlite3.Error):
+            return False
         with self._lock:
             keys = [key for key, value in self._owners.items() if value == owner]
             for key in keys:

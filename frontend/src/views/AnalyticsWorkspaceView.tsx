@@ -21,6 +21,7 @@ import { streamAgent } from "../api/client";
 import { datasetScopeKey, newConversationId } from "../utils/conversation";
 import workspacePrism from "../assets/workspacePrism";
 import { ArtifactsPanel } from "../components/ArtifactsPanel";
+import { BusinessKnowledgePanel } from "../components/BusinessKnowledgePanel";
 import { ProviderSwitcher } from "../components/ProviderSwitcher";
 import { ResearchTimeline } from "../components/ResearchTimeline";
 import { RichAgentMessage } from "../components/RichAgentMessage";
@@ -259,6 +260,14 @@ export function AnalyticsWorkspaceView({
     () => datasets.find((d) => d.id === activeDatasetId) ?? datasets[0] ?? null,
     [datasets, activeDatasetId],
   );
+  const knowledgeMessage = [...(activeSession?.messages ?? [])].reverse().find(
+    (m) => m.meta?.knowledge_scope && m.meta.dataset_fingerprint === activeDataset?.datasetFingerprint,
+  );
+  const knowledgeScope = knowledgeMessage?.meta?.knowledge_scope;
+  const knowledgePreview = [...(activeSession?.messages ?? [])].reverse()
+    .filter((m) => knowledgeScope && m.meta?.knowledge_scope === knowledgeScope)
+    .flatMap((m) => [...(m.timeline ?? m.meta?.timeline ?? [])].reverse())
+    .find((step) => step.action === "semantic_context")?.result_preview;
   const sessionArtifacts = useMemo(() => {
     const activeFp = activeDataset?.datasetFingerprint ?? null;
     const byId = new Map<string, ArtifactRecord>();
@@ -801,6 +810,10 @@ export function AnalyticsWorkspaceView({
                 )}
               </div>
             ))}
+            {activeSession?.conversationId && knowledgeScope && (
+              <BusinessKnowledgePanel key={knowledgeScope} conversationId={activeSession.conversationId}
+                scope={knowledgeScope} preview={knowledgePreview} disabled={sending} />
+            )}
           </div>
 
           <form

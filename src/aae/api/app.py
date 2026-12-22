@@ -22,6 +22,7 @@ from aae.agent import (
     stream_live_research,
 )
 from aae.agent.artifacts import compute_dataset_fingerprint
+from aae.agent.knowledge import valid_knowledge_scope
 from aae.agent.memory import AnalysisCache, upload_scope
 from aae.analytics import (
     AnalyticsTable,
@@ -675,6 +676,61 @@ def create_app(
 
     memory_path = os.environ.get("AAE_RESEARCH_MEMORY_PATH", "").strip()
     analysis_cache = AnalysisCache(Path(memory_path) if memory_path else None)
+
+    def _knowledge_scope(conversation_id: str, scope: str) -> None:
+        if not valid_knowledge_scope(conversation_id, scope):
+            raise HTTPException(status_code=400, detail="Invalid knowledge scope.")
+
+    @application.get("/api/v1/agent/knowledge/{conversation_id}/{scope}")
+    def list_business_knowledge(conversation_id: str, scope: str) -> dict[str, Any]:
+        _knowledge_scope(conversation_id, scope)
+        try:
+            return {
+                "entries": analysis_cache.knowledge.list(conversation_id, scope),
+                "durable": analysis_cache.knowledge.durable,
+            }
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail="Knowledge unavailable."
+            ) from exc
+
+    @application.post("/api/v1/agent/knowledge/{conversation_id}/{scope}")
+    def confirm_business_knowledge(
+        conversation_id: str, scope: str, body: dict[str, Any],
+    ) -> dict[str, Any]:
+        _knowledge_scope(conversation_id, scope)
+        if set(body) != {"kind", "definition", "confirmed"} or (
+            body["confirmed"] is not True or not isinstance(body["kind"], str)
+        ):
+            raise HTTPException(
+                status_code=400, detail="Explicit confirmation required."
+            )
+        try:
+            return analysis_cache.knowledge.save(
+                conversation_id, scope, body["kind"], body["definition"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail="Knowledge unavailable."
+            ) from exc
+
+    @application.delete("/api/v1/agent/knowledge/{conversation_id}/{scope}/{entry_id}")
+    def delete_business_knowledge(
+        conversation_id: str, scope: str, entry_id: str,
+    ) -> dict[str, bool]:
+        _knowledge_scope(conversation_id, scope)
+        try:
+            return {"deleted": analysis_cache.knowledge.delete(
+                conversation_id, scope, entry_id
+            )}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail="Knowledge unavailable."
+            ) from exc
 
     @application.delete("/api/v1/agent/memory/{conversation_id}")
     def clear_research_memory(conversation_id: str) -> dict[str, bool]:

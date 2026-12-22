@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -18,6 +19,7 @@ from aae.agent.artifacts import (
 from aae.agent.dashboard import build_dashboard, dashboard_context, requested_dashboard
 from aae.agent.handlers import TOOL_HANDLERS
 from aae.agent.hypotheses import evaluate_hypothesis_criterion
+from aae.agent.knowledge import schema_bound_knowledge, valid_knowledge_scope
 from aae.agent.memory import MemoryScope
 from aae.agent.models import AgentLimits, ToolExecutionRecord
 from aae.agent.reports import build_report, requested_report
@@ -429,6 +431,34 @@ def run_research_loop(
         execution_id=execution_id,
         research_scope=research_scope,
     )
+
+    if (
+        memory is not None and memory.conversation_id and not effective_ext
+        and valid_knowledge_scope(memory.conversation_id, memory.scope_id)
+    ):
+        ctx["knowledge_scope"] = memory.scope_id
+        try:
+            entries = memory.cache.knowledge.list(
+                memory.conversation_id, memory.scope_id
+            )
+            state.confirmed_knowledge = schema_bound_knowledge(entries, tables_schema)
+        except (ValueError, sqlite3.Error):
+            state.confirmed_knowledge = {
+                "warnings": ["Business knowledge unavailable."]
+            }
+        if any(state.confirmed_knowledge.values()):
+            _emit_timeline_step(
+                timeline_steps, on_timeline_step,
+                step_id="knowledge_context", action="business_knowledge",
+                status="warn" if state.confirmed_knowledge.get("warnings") else "ok",
+                duration_ms=0,
+                summary="Loaded user-confirmed definitions; not calculation evidence.",
+                result_preview={
+                    kind: len(state.confirmed_knowledge.get(kind, []))
+                    for kind in ("fields", "metrics", "joins")
+                },
+                warnings=state.confirmed_knowledge.get("warnings", []),
+            )
 
     iterations = 0
     retries = 0
