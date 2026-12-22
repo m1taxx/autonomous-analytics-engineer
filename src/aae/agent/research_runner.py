@@ -395,6 +395,10 @@ def run_research_loop(
     previous_results = (
         memory.previous_results() if memory is not None and not effective_ext else []
     )
+    previous_hypotheses = (
+        memory.previous_hypotheses()
+        if memory is not None and not effective_ext else []
+    )
     research_scope = memory.scope_id if memory is not None else execution_id
     schema = build_table_schema_metadata(table)
     schema["dataset_fingerprint"] = dataset_fp
@@ -455,6 +459,8 @@ def run_research_loop(
             return False
         assessment = str(outcome["status"])
         checked = assessment != "inconclusive"
+        if checked and memory is not None and not active_budget.is_cancelled():
+            memory.remember_hypothesis(hypothesis)
         summary = {
             "criterion_met": "Observed comparison meets the stated criterion.",
             "criterion_not_met": "Observed comparison does not meet the criterion.",
@@ -549,6 +555,7 @@ def run_research_loop(
             history=history_list,
             prior_errors=prior_errors or None,
             previous_results=previous_results,
+            previous_hypotheses=previous_hypotheses,
             relationship_hints=relationship_hints,
             dashboard_context=available_dashboard,
             timeout_s=step_timeout,
