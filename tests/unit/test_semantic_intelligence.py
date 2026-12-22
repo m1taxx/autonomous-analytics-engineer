@@ -1,4 +1,5 @@
 """Semantic proposals are useful planning context, never analytical evidence."""
+
 from __future__ import annotations
 
 import json
@@ -9,7 +10,6 @@ from aae.agent.research_runner import run_research_loop
 from aae.agent.semantics import update_semantic_catalog
 from aae.analytics import AnalyticsTable
 from aae.llm.models import LLMRequest, LLMResponse
-
 
 SCHEMA = {
     "dataset": {
