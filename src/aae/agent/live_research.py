@@ -31,6 +31,7 @@ from aae.agent.models import (
     normalize_research_mode,
     research_mode_limits,
 )
+from aae.agent.reports import requested_report
 from aae.agent.research_runner import (
     ResearchLoopResult,
     _snapshot_tool_ctx,
@@ -162,8 +163,28 @@ def _record_missing_chart(
 ) -> str:
     """Check the requested artifact after server-side chart validation."""
     dashboard_requested = requested_dashboard(question)
+    if requested_report(question) and not result.clarifying_question and not any(
+        a.get("kind") == "report" and a.get("versions")
+        and a["versions"][-1].get("report") for a in artifacts
+    ):
+        assessment = dict(result.completion_assessment or {})
+        assessment.update(evidence_sufficient=False, needs_more_checks=True)
+        assessment["remaining_parts"] = [*(assessment.get("remaining_parts") or []),
+                                         "Requested evidence-bound report"]
+        result.completion_assessment = assessment
+        if result.plan_mode == "llm_research":
+            result.plan_mode = "research_incomplete"
+        return ("\n\nЗапрошенный аналитический отчёт не был построен."
+                if _CYRILLIC_RE.search(question) else
+                "\n\nThe requested evidence-bound report was not produced.")
     if not (requested_chart(question) or dashboard_requested) or (
         result.clarifying_question
+    ):
+        return ""
+    if not dashboard_requested and any(
+        a.get("kind") == "report" and a.get("versions")
+        and (a["versions"][-1].get("report") or {}).get("visuals")
+        for a in artifacts
     ):
         return ""
     accepted_kinds = {"dashboard"} if dashboard_requested else {"chart", "dashboard"}
@@ -558,6 +579,7 @@ def run_live_research_turn(
     _append_claim_timeline_steps(result, synthesis)
 
     chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
+    result.ctx["report_validation_ok"] = validation_ok
     artifacts, artifact_warnings = build_artifacts_from_turn(
         ctx=result.ctx,
         chart_specs=chart_specs,
@@ -571,7 +593,8 @@ def run_live_research_turn(
         is_verified = False
         reply_text += missing_chart
         fallback_reason = fallback_reason or (
-            "requested_dashboard_not_verified" if requested_dashboard(message)
+            "requested_report_not_produced" if requested_report(message)
+            else "requested_dashboard_not_verified" if requested_dashboard(message)
             else "requested_chart_not_verified"
         )
     charts_out = list(result.ctx.get("charts") or [])
@@ -1027,6 +1050,7 @@ def stream_live_research(
         )
         fallback_reason = synthesis.fallback_reason or result.fallback_reason
         chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
+        result.ctx["report_validation_ok"] = validation_ok
         artifacts, artifact_warnings = build_artifacts_from_turn(
             ctx=result.ctx,
             chart_specs=chart_specs,
@@ -1040,7 +1064,8 @@ def stream_live_research(
             is_verified = False
             final_text += missing_chart
             fallback_reason = fallback_reason or (
-                "requested_dashboard_not_verified" if requested_dashboard(message)
+                "requested_report_not_produced" if requested_report(message)
+                else "requested_dashboard_not_verified" if requested_dashboard(message)
                 else "requested_chart_not_verified"
             )
         if synthesis.streamed_preliminary:

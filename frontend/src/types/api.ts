@@ -393,12 +393,45 @@ export interface DashboardData {
   tiles: DashboardTile[];
 }
 
+export interface ReportEvidence {
+  id: string;
+  label: string;
+  display: string;
+  source: string;
+  source_step_id: string;
+  conditions?: string | null;
+  metric?: string | null;
+  group?: string | null;
+  unit?: string | null;
+}
+
+export interface AnalyticalReport {
+  title: string;
+  dataset?: string | null;
+  dataset_fingerprint?: string | null;
+  execution_id: string;
+  sections: {
+    kind: "executive" | "findings" | "hypotheses" | "recommendations" | "limitations";
+    heading: string;
+    evidence: ReportEvidence[];
+    commentary: string;
+  }[];
+  checked_hypotheses: {
+    text: string;
+    status: "criterion_met" | "criterion_not_met";
+    criterion?: Record<string, unknown>;
+    evidence_ids: string[];
+  }[];
+  visuals?: DashboardData | null;
+}
+
 export interface ArtifactVersion {
   version: number;
   created_at: number;
   change_note: string;
   figure?: PlotlyFigure | null;
   dashboard?: DashboardData;
+  report?: AnalyticalReport;
   client_supplied?: boolean;
   spec?: ChartSpec | null;
   table_data?: ArtifactTableData | null;

@@ -1622,4 +1622,13 @@ def build_artifacts_from_turn(
         else:
             warnings.append(f"Dashboard skipped: {error}")
 
+    if ctx.get("report_spec") and ctx.get("report_validation_ok") is True:
+        from aae.agent.reports import build_report
+
+        report, error = build_report(ctx["report_spec"], ctx, active_artifacts)
+        if report is not None:
+            artifacts.append(report)
+        else:
+            warnings.append(f"Report skipped: {error}")
+
     return artifacts, warnings

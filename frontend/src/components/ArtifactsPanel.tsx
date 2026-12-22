@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { AnalyticalReportView } from "./AnalyticalReportView";
 import { DashboardView } from "./DashboardView";
 import { PlotlyChart } from "./PlotlyChart";
 import type { ArtifactRecord, ArtifactVersion } from "../types/api";
@@ -212,15 +213,20 @@ export function ArtifactsPanel({
                     Refine
                   </button>
                 )}
-                <button
+                {!activeVersion.report && <button
                   type="button"
                   onClick={() => exportVersion(activeArtifact, activeVersion)}
                   className="rounded-lg border border-[var(--aae-border)] px-2 py-1 text-[11px] font-medium text-[var(--aae-text)] hover:bg-[var(--aae-accent-soft)]"
                 >
                   Export
-                </button>
+                </button>}
               </div>
             </div>
+
+            {activeVersion.report && (
+              <AnalyticalReportView report={activeVersion.report} dark={dark}
+                expanded={fullscreen} historical={activeVersion.client_supplied === true} />
+            )}
 
             {activeVersion.dashboard && (
               <DashboardView

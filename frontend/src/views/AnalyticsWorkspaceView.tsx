@@ -852,7 +852,7 @@ export function AnalyticsWorkspaceView({
               dark={dark}
               onClose={() => setArtifactsOpen(false)}
               onRequestEdit={(art) =>
-                setInput(`Update ${art.kind === "dashboard" ? "dashboard" : "artifact"} "${art.title}" (id: ${art.id}): `)
+                setInput(`Update ${art.kind === "dashboard" ? "dashboard" : art.kind === "report" ? "report" : "artifact"} "${art.title}" (id: ${art.id}): `)
               }
             />
           </div>
