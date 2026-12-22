@@ -748,7 +748,7 @@ def run_research_loop(
                         timeline_steps, on_timeline_step,
                         step_id=f"step_{iterations}_{len(timeline_steps)+1}_report",
                         action="design_report", status="ok", duration_ms=0,
-                        summary="Report layout bound to current evidence; validation pending.",
+                        summary="Report layout bound; validation pending.",
                     )
                 else:
                     state.set_completion_assessment({
@@ -966,7 +966,7 @@ def run_research_loop(
                 on_tool_event(obs_chart)
             if status == "ok" and decision.get("finish_after") and executed_tools:
                 if report_requested:
-                    prior_errors.append("Return finish with report_spec before finishing.")
+                    prior_errors.append("Return finish with report_spec.")
                     continue
                 if dashboard_requested and not ctx.get("dashboard_specs"):
                     prior_errors.append(
@@ -1380,7 +1380,7 @@ def run_research_loop(
             on_tool_event(obs)
         if status == "ok" and decision.get("finish_after") and criterion_checked:
             if report_requested:
-                prior_errors.append("Return finish with report_spec before finishing.")
+                prior_errors.append("Return finish with report_spec.")
                 continue
             if dashboard_requested and not ctx.get("dashboard_specs"):
                 prior_errors.append("Design the requested dashboard before finishing.")
