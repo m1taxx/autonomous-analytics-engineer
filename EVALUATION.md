@@ -234,3 +234,37 @@ Report specs are LLM-selected on finish and resolve current execution evidence, 
 ## Analytical Memory & Business Knowledge
 
 User-confirmed field meanings, metric rules and relationship definitions are retained in a separate bounded local SQLite glossary. The existing optional durable memory path controls persistence; without it, definitions live only for the process. Definitions are scoped by conversation and exact research scope, revalidated against current schema and injected only into local research state. They are not current evidence, verified join constraints, or automatic instructions. Conversation deletion removes the glossary. Regression coverage includes restarts, invalid schemas, isolation, explicit confirmation, external-provider exclusion and proposal extraction. Real-model adaptation quality remains unmeasured.
+
+
+## End-to-end quality and model comparison
+
+The live synthetic QA suite v2 measures actual model-driven task completion, not
+only HTTP success or a validation badge. The existing basic suite remains the
+default; `--quick` runs only sales, while `--extended` adds a checked descriptive
+hypothesis, dashboard with chart and table, structured analytical report and
+same-report refinement with filtered SQL. The expected means are independently
+computed from synthetic CSV fixtures. Review both the per-check breakdown and
+the total case pass rate: the conservative group/number text matcher may reject
+valid prose with a different ordering, rather than credit ambiguous claims.
+Report commentary itself is deliberately not treated as verified evidence.
+
+Run on a local provider after starting AAE, retaining separate output folders:
+
+```powershell
+python scripts/auto_qa.py --extended --out .aae-qa/model-a
+# Change the local model through AI Settings, then:
+python scripts/auto_qa.py --extended --out .aae-qa/model-b
+python scripts/compare_qa.py .aae-qa/model-a/latest.json .aae-qa/model-b/latest.json
+```
+
+The comparison refuses incomplete or incompatible suites, case oracles and
+configured time budgets; median TTFT counts only observed first tokens and
+missing observations are reported. For meaningful comparisons keep hardware,
+model settings, load state and commit constant; these are not controlled by the
+offline comparator. Live runs remain local-only and publish only synthetic
+diagnostic summaries. The PowerShell watcher is opt-in; without `-Watch` it
+finishes after one run and `-Publish` resolves the open PR for the current branch.
+
+The scripted HTTP contract tests exercise real API orchestration and report
+provenance with no actual LLM. They do not establish real-model quality.
+No new real-provider latency or success-rate measurements are claimed here.
