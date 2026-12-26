@@ -8,6 +8,7 @@ arbitrary domains (e-commerce, product, marketing, sales, etc.).
 from __future__ import annotations
 
 import math
+from collections import Counter
 from typing import Any
 
 from aae.analytics import AnalyticsTable
@@ -125,7 +126,7 @@ def build_table_schema_metadata(
 def build_warehouse_schema_metadata(
     tables: dict[str, AnalyticsTable],
     *,
-    max_tables: int = 10,
+    max_tables: int = 12,
 ) -> dict[str, dict[str, Any]]:
     """Build schema metadata for all registered tables in a multi-table workspace."""
     return {
@@ -149,7 +150,7 @@ def build_candidate_join_hints(
         return []
     aliases: list[str] = []
     seen_tables: set[int] = set()
-    for alias in list(metadata)[:10]:
+    for alias in list(metadata)[:12]:
         if alias in tables and id(tables[alias]) not in seen_tables:
             aliases.append(alias)
             seen_tables.add(id(tables[alias]))
@@ -186,9 +187,12 @@ def build_candidate_join_hints(
                     right_col is None
                     or left_col["type"] != right_col["type"]
                     or left_col["type"] not in {"numeric", "categorical"}
-                    or not any(
-                        col.get("role_hint") == "candidate_key_or_unique_measure"
-                        for col in (left_col, right_col)
+                    or not (
+                        left_col["name"].casefold().endswith(("_id", "_key"))
+                        or any(
+                            col.get("role_hint") == "candidate_key_or_unique_measure"
+                            for col in (left_col, right_col)
+                        )
                     )
                 ):
                     continue
@@ -210,3 +214,69 @@ def build_candidate_join_hints(
                 if len(hints) >= max_candidates:
                     return hints
     return hints
+
+
+def profile_join_candidates(
+    tables: dict[str, AnalyticsTable],
+    hints: list[dict[str, Any]],
+    *,
+    scan_budget: int = 500_000,
+    budget: Any = None,
+) -> list[dict[str, Any]]:
+    """Measure candidate equality joins without materializing rows or sending keys.
+
+    Counts use exact string representations, excluding null and empty keys.
+    SQL casts, collation, filters and business definitions may change results.
+    Never extrapolate an incomplete scan into a cardinality assertion.
+    """
+    output = []
+
+    def expired() -> bool:
+        return budget is not None and (budget.is_cancelled() or budget.is_exhausted())
+
+    for hint in hints:
+        item = dict(hint)
+        output.append(item)
+        left, right = (tables[hint[f"{side}_table"]] for side in ("left", "right"))
+        size = len(left.rows) + len(right.rows)
+        if size > scan_budget or expired():
+            item["scan"] = "sample_only"
+            continue
+        scan_budget -= size
+        counts: list[Counter[str]] = []
+        for side, table in (("left", left), ("right", right)):
+            column = hint[f"{side}_column"]
+            idx = table.columns.index(column)
+            counter: Counter[str] = Counter()
+            for pos, row in enumerate(table.rows):
+                if pos % 2048 == 0 and expired():
+                    break
+                value = _row_value(row, column, idx)
+                if value is not None and value != "":
+                    counter[str(value)] += 1
+            else:
+                counts.append(counter)
+                continue
+            break
+        if len(counts) != 2 or expired():
+            item["scan"] = "sample_only"
+            continue
+        a, b = counts
+        left_many = any(n > 1 for n in a.values())
+        right_many = any(n > 1 for n in b.values())
+        matches = sum(n * b[k] for k, n in a.items())
+        matched_left = sum(n for k, n in a.items() if k in b)
+        matched_right = sum(n for k, n in b.items() if k in a)
+        item.update(
+            scan="full_nonempty_text_keys",
+            cardinality=("many" if left_many else "one") + "_to_"
+            + ("many" if right_many else "one"),
+            inner_join_rows=matches,
+            left_unmatched_rows=len(left.rows) - matched_left,
+            right_unmatched_rows=len(right.rows) - matched_right,
+            left_missing_keys=len(left.rows) - sum(a.values()),
+            right_missing_keys=len(right.rows) - sum(b.values()),
+            repeats_left_rows=matches > matched_left,
+            repeats_right_rows=matches > matched_right,
+        )
+    return output

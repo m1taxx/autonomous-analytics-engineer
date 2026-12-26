@@ -21,6 +21,8 @@ _TEXT_TO_SQL_PROMPT = (
     "You are an expert DuckDB SQL analyst. "
     "Generate a single safe, read-only SELECT or WITH query answering the user's "
     "question using ONLY the table aliases and column names from the provided schema. "
+    "Join hints compare nonempty text keys and do not prove business meaning. "
+    "Avoid multiplying measures. Pre-aggregate where needed and check missing keys. "
     "Never use filesystem, network, DDL, DML, COPY, ATTACH, INSTALL, or LOAD. "
     'Return ONLY the SQL query (or JSON {"sql": "..."}), with no explanation.'
 )
@@ -73,6 +75,7 @@ def run_text_to_sql(
     *,
     question: str,
     tables: dict[str, AnalyticsTable],
+    relationship_hints: list[dict[str, Any]] | None = None,
     history: list[dict[str, str]] | None = None,
     max_retries: int = 2,
     max_rows: int = 200,
@@ -132,6 +135,8 @@ def run_text_to_sql(
             "tables": schema,
             "history": (history or [])[-3:],
         }
+        if relationship_hints:
+            payload["candidate_joins"] = relationship_hints
         if errors:
             payload["previous_sql"] = last_sql
             payload["error_to_fix"] = errors[-1]

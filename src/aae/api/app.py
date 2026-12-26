@@ -176,6 +176,17 @@ def _resolve_default_frontend_dist() -> Path | None:
     return repo_dist if (repo_dist / "index.html").is_file() else None
 
 
+def _extra_table_alias(filename: str, tables: dict[str, AnalyticsTable]) -> str:
+    """Reserve dataset for the primary table even when uploads share a stem."""
+    stem = sanitize_table_name(filename)
+    alias = stem
+    suffix = 2
+    while alias == "dataset" or alias in tables:
+        alias = f"{stem}_{suffix}"
+        suffix += 1
+    return alias
+
+
 def create_app(
     *,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
@@ -819,9 +830,9 @@ def create_app(
                         extra_tbl = replace(
                             extra_tbl, source_name=Path(extra.filename).name
                         )
-                alias = sanitize_table_name(extra.filename or f"table_{idx + 1}")
-                if alias in extra_tables:
-                    alias = f"{alias}_{idx + 1}"
+                alias = _extra_table_alias(
+                    extra.filename or f"table_{idx + 1}", extra_tables
+                )
                 extra_tables[alias] = extra_tbl
             if memory is not None and extra_files:
                 memory = memory.bind_dataset(compute_dataset_fingerprint(
@@ -885,9 +896,9 @@ def create_app(
                         extra_tbl = replace(
                             extra_tbl, source_name=Path(extra.filename).name
                         )
-                alias = sanitize_table_name(extra.filename or f"table_{idx + 1}")
-                if alias in extra_tables:
-                    alias = f"{alias}_{idx + 1}"
+                alias = _extra_table_alias(
+                    extra.filename or f"table_{idx + 1}", extra_tables
+                )
                 extra_tables[alias] = extra_tbl
             if memory is not None and extra_files:
                 memory = memory.bind_dataset(compute_dataset_fingerprint(

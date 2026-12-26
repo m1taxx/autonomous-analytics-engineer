@@ -29,6 +29,7 @@ from aae.agent.schema import (
     build_candidate_join_hints,
     build_table_schema_metadata,
     build_warehouse_schema_metadata,
+    profile_join_candidates,
 )
 from aae.agent.semantics import update_semantic_catalog
 from aae.agent.text_to_sql import run_text_to_sql
@@ -407,9 +408,13 @@ def run_research_loop(
     schema = build_table_schema_metadata(table)
     schema["dataset_fingerprint"] = dataset_fp
     tables_map = dict(warehouse_tables) if warehouse_tables else {}
-    tables_map.setdefault("dataset", table)
+    tables_map["dataset"] = table
     tables_schema = build_warehouse_schema_metadata(tables_map)
-    relationship_hints = build_candidate_join_hints(tables_map, tables_schema)
+    join_started = time.perf_counter()
+    relationship_hints = profile_join_candidates(
+        tables_map, build_candidate_join_hints(tables_map, tables_schema),
+        budget=active_budget,
+    )
     ctx: dict[str, Any] = {
         "source_name": table.source_name,
         "dataset_fingerprint": dataset_fp,
@@ -423,6 +428,28 @@ def run_research_loop(
     tool_records: list[ToolExecutionRecord] = []
     chart_specs: list[dict[str, Any]] = []
     timeline_steps: list[dict[str, Any]] = []
+    if relationship_hints:
+        warnings = []
+        for hint in relationship_hints:
+            pair = (
+                f"{hint['left_table']}.{hint['left_column']} / "
+                f"{hint['right_table']}.{hint['right_column']}"
+            )
+            if hint["scan"] == "sample_only":
+                warnings.append(f"{pair}: sampled only, verify before joining.")
+                continue
+            if hint["repeats_left_rows"] or hint["repeats_right_rows"]:
+                warnings.append(f"{pair}: check aggregation grain before summing.")
+            if hint["left_unmatched_rows"] or hint["right_unmatched_rows"]:
+                warnings.append(f"{pair}: inner join drops unmatched rows.")
+        _emit_timeline_step(
+            timeline_steps, on_timeline_step,
+            step_id="join_context", action="join_context",
+            status="warn" if warnings else "ok",
+            duration_ms=round((time.perf_counter() - join_started) * 1000),
+            summary=f"Inspected {len(relationship_hints)} candidate join keys.",
+            result_preview=relationship_hints, warnings=warnings,
+        )
     seen_signatures: set[str] = set()
     prior_errors: list[str] = []
     state = ResearchState(
@@ -1175,6 +1202,7 @@ def run_research_loop(
                 provider,
                 question=str(planned.params["question"]),
                 tables=ctx["warehouse_tables"],
+                relationship_hints=relationship_hints,
                 history=history_list,
                 max_retries=int(planned.params.get("max_retries", 2)),
                 max_rows=int(planned.params.get("max_rows", 200)),
