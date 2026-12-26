@@ -27,6 +27,7 @@ from aae.agent.schema import (
     build_table_schema_metadata,
     build_warehouse_schema_metadata,
 )
+from aae.agent.semantics import update_semantic_catalog
 from aae.agent.text_to_sql import run_text_to_sql
 from aae.agent.tools import validate_column_references, validate_tool_call
 from aae.analytics import AnalyticsTable
@@ -685,6 +686,22 @@ def run_research_loop(
             )
         prior_errors = []
         action = decision["action"]
+        if "semantic_updates" in decision:
+            catalog, semantic_warnings = update_semantic_catalog(
+                state.semantic_catalog, decision["semantic_updates"], tables_schema
+            )
+            state.semantic_catalog = {**catalog, "warnings": semantic_warnings}
+            _emit_timeline_step(
+                timeline_steps,
+                on_timeline_step,
+                step_id=f"step_{iterations}_{len(timeline_steps) + 1}_semantics",
+                action="semantic_context",
+                status="warn" if semantic_warnings else "ok",
+                duration_ms=0,
+                summary="Proposed business glossary; not verified evidence.",
+                warnings=semantic_warnings,
+                result_preview=catalog,
+            )
 
         if action == "clarify":
             dur_ms = int(round((time.perf_counter() - iter_started) * 1000))

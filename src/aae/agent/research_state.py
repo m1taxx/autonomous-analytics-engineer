@@ -54,6 +54,7 @@ class ResearchState:
     available_results: dict[str, dict[str, Any]] = field(default_factory=dict)
     evidence_ids: list[str] = field(default_factory=list)
     hypotheses: list[dict[str, Any]] = field(default_factory=list)
+    semantic_catalog: dict[str, Any] = field(default_factory=dict)
     open_questions: list[str] = field(default_factory=list)
     available_artifacts: list[dict[str, Any]] = field(default_factory=list)
     plan_revisions: list[str] = field(default_factory=list)
@@ -269,6 +270,8 @@ class ResearchState:
             out["active_filters"] = self.active_filters
         if self.hypotheses:
             out["hypotheses"] = self.hypotheses[-6:]
+        if any(self.semantic_catalog.values()):
+            out["semantic_catalog"] = self.semantic_catalog
         if self.open_questions:
             out["open_questions"] = self.open_questions[:6]
         if self.available_artifacts:

@@ -222,3 +222,7 @@ The planner now composes bounded, provenance-bound analytical dashboards. Offlin
 ## Persistent Research Memory
 
 Added opt-in SQLite cache for checked aggregates and hypothesis hints, with seven-day expiry, bounded storage and scoped deletion. Browser content hashing and historical artifact restoration support continuation after reattaching identical files. Focused restart/isolation/expiry/failure smoke checks and TypeScript/file identity tests passed in a staged environment. Full CI and real-provider restart QA are pending. Raw uploads and durable SQL result rows are not stored by this feature.
+
+## Semantic Intelligence Layer
+
+The LLM may propose schema-bound business field meanings, metric definitions and candidate joins in ordinary research decisions. Proposals remain unverified planning context, with warnings for non-additive rates, identifier arithmetic, denominator/grain ambiguity and join fan-out. They do not create evidence, execute SQL, or assert business truth. The current turn exposes proposals in the timeline and subsequent planner/synthesizer context; cross-turn reuse of the glossary as authoritative metadata is intentionally not supported. Regression tests cover schema binding, bounded context and scripted-provider propagation; real-model quality remains unmeasured.

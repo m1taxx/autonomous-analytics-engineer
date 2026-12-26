@@ -8,6 +8,7 @@ from typing import Any
 
 from aae.agent.dashboard import dashboard_response_schema, parse_dashboard_spec
 from aae.agent.hypotheses import HYPOTHESIS_TEST_SCHEMA, parse_hypothesis_test
+from aae.agent.semantics import SEMANTIC_UPDATE_SCHEMA
 from aae.agent.tools import COLUMN_PARAMETERS, TOOL_SCHEMAS, validate_tool_call
 from aae.llm import LLMProvider
 from aae.llm.models import LLMRequest
@@ -49,6 +50,13 @@ _RESEARCH_PROMPT = (
     "Do not force hypothesis checks for straightforward questions. "
     "Schema role hints and candidate joins are sample-based, not established "
     "semantics; verify uniqueness, unmatched keys and join grain before joining. "
+    "Optionally attach semantic_updates to call_tool or finish: propose fields "
+    "(table, column, role, meaning), metrics (name, table, column, aggregation, "
+    "grain, optional denominator for ratio_of_sums), and joins (left_table, "
+    "left_column, right_table, right_column, cardinality). Use exact schema "
+    "references. Interpret existing semantic_catalog as tentative, never evidence. "
+    "Check grain, denominators, and key uniqueness; clarify ambiguous business "
+    "definitions rather than silently assuming them. Keep proposals relevant. "
     "Respond ONLY with a single JSON object using one of these actions:\n"
     '  {"action": "call_tool", "tool": "<allowlisted_tool>", "params": {...}, '
     '"finish_after": false, "goal": "<current goal>", '
@@ -123,12 +131,14 @@ _RESEARCH_PROMPT = (
 )
 
 
-def _extract_meta_fields(parsed: dict[str, Any]) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _extract_meta_fields(parsed: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     for key in ("goal", "hypothesis", "rationale", "evidence_check", "plan_revision"):
         val = parsed.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()[:260]
+    if "semantic_updates" in parsed:
+        out["semantic_updates"] = parsed["semantic_updates"]
     return out
 
 
@@ -313,6 +323,8 @@ def _research_response_schema(
             "goal", "hypothesis", "rationale", "evidence_check", "plan_revision"
         ):
             properties[key] = {"type": "string"}
+        if action in {"call_tool", "finish"}:
+            properties["semantic_updates"] = SEMANTIC_UPDATE_SCHEMA
         if action == "call_tool":
             properties["hypothesis_test"] = HYPOTHESIS_TEST_SCHEMA
         if action in {"call_tool", "design_chart", "design_dashboard"}:
