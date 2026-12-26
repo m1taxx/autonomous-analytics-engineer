@@ -497,6 +497,7 @@ export interface ResearchTimelineStep {
 }
 
 export interface AgentMessageMeta extends ChatStreamMeta {
+  knowledge_scope?: string | null;
   response_mode?: "full" | "compact" | "clarification";
   research_mode?: ResearchMode;
   plan_mode?: string;

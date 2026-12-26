@@ -1,0 +1,3 @@
+# Design
+
+A separate bounded SQLite glossary stores only explicit user-confirmed definitions. It uses the existing optional research memory database or process-local SQLite if no database is configured. It does not use the validated-result cache or create EvidenceRefs. Scope is the server's research scope hash, which includes upload content, sheet, extra tables and conversation. Confirmed entries are rechecked against current schema and sent only to local planning and synthesis as a separate context. UI supports confirmation of proposed fields, metrics and relationships and removal. Conversation deletion clears both stores. Business definitions are not verified metric results or constraints. No auto-promotion of LLM output and no hidden eviction.

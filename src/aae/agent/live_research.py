@@ -608,6 +608,7 @@ def run_live_research_turn(
         "reply": reply_text,
         "source_name": table.source_name,
         "dataset_fingerprint": payload.get("dataset_fingerprint"),
+        "knowledge_scope": result.ctx.get("knowledge_scope"),
         "rows": payload["rows"],
         "columns": payload["columns"],
         "plan_mode": result.plan_mode,
@@ -636,7 +637,11 @@ def run_live_research_turn(
         "artifacts": artifacts,
         "artifact_warnings": artifact_warnings,
         "timeline": result.timeline_steps,
-        "research_state": result.research_state,
+        "research_state": (
+            {k: v for k, v in result.research_state.items()
+             if k != "confirmed_knowledge"}
+            if result.research_state is not None else None
+        ),
         "completion_assessment": result.completion_assessment,
         "workspace_results": payload["workspace_results"],
         "used_fallback": result.used_fallback or synthesis.used_fallback,
@@ -1103,6 +1108,7 @@ def stream_live_research(
             {
                 "source_name": table.source_name,
                 "dataset_fingerprint": payload.get("dataset_fingerprint"),
+                "knowledge_scope": result.ctx.get("knowledge_scope"),
                 "rows": payload["rows"],
                 "columns": payload["columns"],
                 "plan_mode": result.plan_mode,
@@ -1128,7 +1134,11 @@ def stream_live_research(
                 "provider": getattr(provider, "provider_name", "ollama"),
                 "model": getattr(provider, "model", "local"),
                 "timeline": result.timeline_steps,
-                "research_state": result.research_state,
+                "research_state": (
+                    {k: v for k, v in result.research_state.items()
+                     if k != "confirmed_knowledge"}
+                    if result.research_state is not None else None
+                ),
                 "completion_assessment": result.completion_assessment,
                 "artifacts": artifacts,
                 "artifact_warnings": artifact_warnings,

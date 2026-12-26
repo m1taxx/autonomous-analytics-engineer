@@ -230,3 +230,7 @@ The LLM may propose schema-bound business field meanings, metric definitions and
 ## Autonomous Analytical Reports
 
 Report specs are LLM-selected on finish and resolve current execution evidence, optional dashboard visualizations and checked descriptive criteria. The report as a whole is not marked verified: headings and commentary remain AI-authored interpretation. Report versions use same-dataset identity only. HTML exports embed static chart images when possible, otherwise source data, and PDF is provided by local browser printing. Regression tests cover evidence binding, stale IDs and revision isolation, planner completion and HTML escaping. Real-provider report quality and browser PDF fidelity remain unmeasured.
+
+## Analytical Memory & Business Knowledge
+
+User-confirmed field meanings, metric rules and relationship definitions are retained in a separate bounded local SQLite glossary. The existing optional durable memory path controls persistence; without it, definitions live only for the process. Definitions are scoped by conversation and exact research scope, revalidated against current schema and injected only into local research state. They are not current evidence, verified join constraints, or automatic instructions. Conversation deletion removes the glossary. Regression coverage includes restarts, invalid schemas, isolation, explicit confirmation, external-provider exclusion and proposal extraction. Real-model adaptation quality remains unmeasured.
