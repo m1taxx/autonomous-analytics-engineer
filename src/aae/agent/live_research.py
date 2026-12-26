@@ -35,7 +35,7 @@ from aae.agent.tools import validate_tool_call
 from aae.agent.validator import validate_agent_results
 from aae.analytics import AnalyticsTable
 from aae.chat import normalize_history
-from aae.llm import DisabledProvider, LLMProvider
+from aae.llm import LLMProvider
 
 HEARTBEAT_INTERVAL_S = 5.0
 _CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
@@ -49,13 +49,15 @@ def _resolve_local_provider(
     *,
     use_llm: bool,
     llm_provider_factory: Callable[[], LLMProvider] | None,
+    allow_external: bool = False,
 ) -> LLMProvider | None:
+    from aae.llm.security import is_provider_call_allowed
+
     if not use_llm or llm_provider_factory is None:
         return None
     provider = llm_provider_factory()
-    if isinstance(provider, DisabledProvider):
-        return None
-    if getattr(provider, "is_external", False):
+    allowed, _reason = is_provider_call_allowed(provider, allow_external=allow_external)
+    if not allowed:
         return None
     return provider
 
@@ -267,6 +269,10 @@ def run_live_research_turn(
     extra_tables: dict[str, AnalyticsTable] | None = None,
     memory: Any = None,
     cancel_event: threading.Event | None = None,
+    allow_external: bool = False,
+    usage_sink: Any = None,
+    limit_tracker: Any = None,
+    max_output_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Run Fast (deterministic tools + max 1 LLM call) or Deep LLM-first mode."""
     mode_enabled = bool(research_mode)
@@ -282,6 +288,7 @@ def run_live_research_turn(
         _resolve_local_provider(
             use_llm=use_llm,
             llm_provider_factory=llm_provider_factory,
+            allow_external=allow_external,
         )
         if mode_enabled
         else None
@@ -318,11 +325,17 @@ def run_live_research_turn(
             limits=active_limits,
             budget=budget,
             memory=memory,
+            allow_external=allow_external,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            max_output_tokens=max_output_tokens,
         )
         max_repairs = 1
 
-    if result.used_fallback and not result.clarifying_question and (
-        result.plan_mode not in {"cancelled", "budget_exhausted"}
+    if (
+        result.used_fallback
+        and not result.clarifying_question
+        and (result.plan_mode not in {"cancelled", "budget_exhausted"})
     ):
         return run_agent_turn(
             table,
@@ -361,6 +374,10 @@ def run_live_research_turn(
         timeout_s=active_limits.llm_timeout_s,
         max_repair_attempts=max_repairs,
         budget=budget,
+        allow_external=allow_external,
+        usage_sink=usage_sink,
+        limit_tracker=limit_tracker,
+        max_output_tokens=max_output_tokens,
     )
     checks.extend(synthesis.checks)
     reply_text = synthesis.text
@@ -394,9 +411,7 @@ def run_live_research_turn(
         "retries": result.retries,
         "duplicates_blocked": result.duplicates_blocked,
         "tool_calls_used": len(result.tool_records),
-        "tools": [
-            {**r.to_dict(), "verified": False} for r in result.tool_records
-        ],
+        "tools": [{**r.to_dict(), "verified": False} for r in result.tool_records],
         "validation": [c.to_dict() for c in checks],
         "validation_ok": validation_ok,
         "verified": is_verified,
@@ -426,6 +441,10 @@ def stream_live_research(
     memory: Any = None,
     cancel_event: threading.Event | None = None,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+    allow_external: bool = False,
+    usage_sink: Any = None,
+    limit_tracker: Any = None,
+    max_output_tokens: int | None = None,
 ) -> Iterator[str]:
     """Stream non-buffered SSE events for Fast (60s) or Deep (120s) mode."""
     mode_enabled = bool(research_mode)
@@ -441,6 +460,7 @@ def stream_live_research(
         _resolve_local_provider(
             use_llm=use_llm,
             llm_provider_factory=llm_provider_factory,
+            allow_external=allow_external,
         )
         if mode_enabled
         else None
@@ -518,6 +538,10 @@ def stream_live_research(
                     budget=budget,
                     memory=memory,
                     on_tool_event=_on_tool,
+                    allow_external=allow_external,
+                    usage_sink=usage_sink,
+                    limit_tracker=limit_tracker,
+                    max_output_tokens=max_output_tokens,
                 )
             holder["result"] = res
         except Exception as exc:
@@ -563,8 +587,10 @@ def stream_live_research(
             )
             return
 
-        if result.used_fallback and not result.clarifying_question and (
-            result.plan_mode != "budget_exhausted"
+        if (
+            result.used_fallback
+            and not result.clarifying_question
+            and (result.plan_mode != "budget_exhausted")
         ):
             yield from stream_agent_live(
                 table,
@@ -619,6 +645,10 @@ def stream_live_research(
                     max_repair_attempts=max_repairs,
                     budget=budget,
                     on_token=_on_token,
+                    allow_external=allow_external,
+                    usage_sink=usage_sink,
+                    limit_tracker=limit_tracker,
+                    max_output_tokens=max_output_tokens,
                 )
             finally:
                 synth_q.put(("__synth_done__", None))
@@ -663,9 +693,7 @@ def stream_live_research(
             final_text += _deep_research_hint_text(message)
 
         is_verified = bool(
-            validation_ok
-            and synthesis.verified
-            and not result.clarifying_question
+            validation_ok and synthesis.verified and not result.clarifying_question
         )
         fallback_reason = synthesis.fallback_reason or result.fallback_reason
         if synthesis.streamed_preliminary:

@@ -9,7 +9,7 @@ from typing import Any
 
 from aae.agent.schema import build_warehouse_schema_metadata
 from aae.analytics import AnalyticsTable
-from aae.llm import DisabledProvider, LLMProvider
+from aae.llm import LLMProvider
 from aae.llm.models import LLMRequest
 from aae.sql.models import SQLValidationError
 from aae.sql.validator import validate_read_only_sql
@@ -22,7 +22,7 @@ _TEXT_TO_SQL_PROMPT = (
     "Generate a single safe, read-only SELECT or WITH query answering the user's "
     "question using ONLY the table aliases and column names from the provided schema. "
     "Never use filesystem, network, DDL, DML, COPY, ATTACH, INSTALL, or LOAD. "
-    "Return ONLY the SQL query (or JSON {\"sql\": \"...\"}), with no explanation."
+    'Return ONLY the SQL query (or JSON {"sql": "..."}), with no explanation.'
 )
 
 
@@ -79,19 +79,28 @@ def run_text_to_sql(
     timeout_s: float = 10.0,
     llm_timeout_s: float = 30.0,
     budget: Any = None,
+    allow_external: bool = False,
+    usage_sink: Any = None,
+    limit_tracker: Any = None,
+    max_output_tokens: int | None = None,
 ) -> TextToSQLResult:
     """Generate, validate, execute, and self-correct a read-only analytical query."""
-    if isinstance(provider, DisabledProvider):
+    import time
+
+    from aae.llm.security import (
+        build_and_emit_usage,
+        is_provider_call_allowed,
+        is_provider_external_effective,
+        sanitize_external_llm_payload,
+    )
+
+    allowed, block_reason = is_provider_call_allowed(
+        provider, allow_external=allow_external
+    )
+    if not allowed:
         return TextToSQLResult(
             ok=False,
-            errors=["LLM provider is disabled."],
-        )
-    if getattr(provider, "is_external", False):
-        return TextToSQLResult(
-            ok=False,
-            errors=[
-                "External LLM providers are blocked by default for SQL generation."
-            ],
+            errors=[block_reason or "LLM provider is blocked."],
         )
     if not tables:
         return TextToSQLResult(ok=False, errors=["No tables registered."])
@@ -103,6 +112,7 @@ def run_text_to_sql(
     attempts = 0
     max_attempts = max(1, int(max_retries) + 1)
     cancel_event = getattr(budget, "cancel_event", None) if budget is not None else None
+    effective_ext = is_provider_external_effective(provider)
 
     while attempts < max_attempts:
         if budget is not None and budget.is_cancelled():
@@ -114,9 +124,7 @@ def run_text_to_sql(
 
         attempts += 1
         step_llm_timeout = (
-            budget.step_timeout(llm_timeout_s)
-            if budget is not None
-            else llm_timeout_s
+            budget.step_timeout(llm_timeout_s) if budget is not None else llm_timeout_s
         )
         payload: dict[str, Any] = {
             "question": question[:600],
@@ -128,24 +136,61 @@ def run_text_to_sql(
             payload["previous_sql"] = last_sql
             payload["error_to_fix"] = errors[-1]
 
+        outbound_payload = (
+            sanitize_external_llm_payload(payload) if effective_ext else payload
+        )
+        if limit_tracker is not None:
+            try:
+                limit_tracker.check_before_call(
+                    provider=provider,
+                    prompt=_TEXT_TO_SQL_PROMPT,
+                    payload=outbound_payload,
+                    max_output_tokens=max_output_tokens or 256,
+                )
+            except Exception as exc:
+                errors.append(f"SQL generation blocked by limit: {exc}")
+                break
+
+        started_at = time.perf_counter()
         try:
             response = provider.generate(
                 LLMRequest(
                     task_type="text_to_sql",
                     prompt=_TEXT_TO_SQL_PROMPT,
-                    payload=payload,
+                    payload=outbound_payload,
                     timeout_s=max(0.5, step_llm_timeout),
-                    num_predict=256,
+                    num_predict=max_output_tokens or 256,
+                    max_tokens=max_output_tokens or 256,
                     num_ctx=4096,
                     keep_alive="10m",
                     cancel_event=cancel_event,
                 )
             )
         except Exception as exc:
+            build_and_emit_usage(
+                provider,
+                None,
+                started_at=started_at,
+                usage_sink=usage_sink,
+                limit_tracker=limit_tracker,
+                synthesis_mode="text_to_sql",
+                verified=False,
+                fallback_reason=str(exc),
+            )
             errors.append(f"LLM error ({type(exc).__name__}): {exc}")
             if budget is not None and budget.is_cancelled():
                 break
             continue
+
+        build_and_emit_usage(
+            provider,
+            response,
+            started_at=started_at,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            synthesis_mode="text_to_sql",
+            verified=True,
+        )
 
         if budget is not None and budget.is_cancelled():
             errors.append("SQL execution cancelled.")

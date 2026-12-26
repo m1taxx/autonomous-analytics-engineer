@@ -442,9 +442,11 @@ def sanitize_agent_evidence_payload(report: Mapping[str, Any]) -> dict[str, Any]
         if re.fullmatch(r"ev_ret_(?:cohort_\d+_name|win_\d+_best_names)", ref_id):
             # Names might contain personal identifiers. Resolve only after inference.
             display = "cohort name (redacted; use the reference)"
-        result["evidence"].append({
-            "id": ref_id,
-            "label": _safe_text(label),
-            "display": _safe_text(display),
-        })
+        result["evidence"].append(
+            {
+                "id": ref_id,
+                "label": _safe_text(label),
+                "display": _safe_text(display),
+            }
+        )
     return result

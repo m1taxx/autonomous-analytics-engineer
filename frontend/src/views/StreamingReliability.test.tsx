@@ -7,6 +7,13 @@ const mockStreamAgent = vi.fn();
 
 vi.mock("../api/client", () => ({
   streamAgent: (...args: unknown[]) => mockStreamAgent(...args),
+  fetchLLMProviders: vi.fn().mockResolvedValue({
+    active_provider: "ollama",
+    active_model: "qwen2.5:7b",
+    allow_external: false,
+    providers: [],
+  }),
+  updateLLMSettings: vi.fn(),
 }));
 
 vi.mock("../components/PlotlyChart", () => ({

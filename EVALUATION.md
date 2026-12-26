@@ -106,6 +106,11 @@ Controlled run (`mode=fast`, `budget_s=90.0`, `num_ctx=4096`, max 1 LLM call):
 - `replaced: true` reflects the expected swap of preliminary streamed tokens with final verified text containing resolved Evidence values (no repair call ran).
 - These numbers cover the 3 synthetic Fast Mode benchmark cases only; open-ended conversational prompts on `cookie_cats.csv` and Deep Research mode remain part of manual verification before tagging `v2.0.0`.
 
+### Multi-Provider AI Gateway Verification (PR #43)
+
+- **Mocked HTTP contract tests (CI-safe, zero paid API calls):** `tests/unit/test_multi_provider_gateway.py` (8 tests) verifies `ProviderRegistry`/`create_provider` across all 7 providers (`ollama`, `lm_studio`, `openai`, `anthropic`, `gemini`, `openrouter`, `custom_openai`), header-based auth (`x-api-key`, `x-goog-api-key`), streaming SSE + comment skipping + cancellation, no forwarding of Ollama-specific parameters (`num_ctx`, `keep_alive`, `num_predict`), HTTP error normalization (`auth_error`, `rate_limit`, `timeout`, `unreachable`), SSRF/redirect blocking, secret redaction, unified external consent gate (`allow_external=False` default), Evidence Validator enforcement for external providers, honest `cost_known=False` (`N/A`) reporting, and FastAPI `/api/v1/llm/*` routes.
+- **No fabricated cloud benchmarks:** Real cloud-provider latency, TTFT, and token-cost numbers are **not** claimed in this document; they should be measured separately with the user's own API keys and explicit consent.
+
 ## Methodology & Limitations
 
 - **Independent ground truth:** Expected numeric values (`rows`, `D1`/`D7` retention rates, `A/B` control/treatment rates, `diff=0.0`, `Pearson r=1.0`, `2` IQR outliers) are computed directly from raw synthetic rows rather than from AAE outputs.

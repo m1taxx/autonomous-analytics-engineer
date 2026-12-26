@@ -67,10 +67,59 @@ def test_docker_compose_security_and_limits() -> None:
 
 def test_docker_compose_ollama_is_optional_and_server_configured() -> None:
     data = yaml.safe_load(_read_text("docker-compose.yml"))
-    env = data["services"]["api"]["environment"]
+    api = data["services"]["api"]
+    env = api["environment"]
     assert env["AAE_OLLAMA_URL"] == "${AAE_OLLAMA_URL:-}"
     assert env["AAE_OLLAMA_MODEL"] == "${AAE_OLLAMA_MODEL:-qwen2.5:7b}"
+    assert env["AAE_LM_STUDIO_URL"] == "${AAE_LM_STUDIO_URL:-http://localhost:1234/v1}"
+    assert env["AAE_ALLOW_EXTERNAL_LLM"] == "${AAE_ALLOW_EXTERNAL_LLM:-false}"
+    assert "host.docker.internal:host-gateway" in api["extra_hosts"]
     assert "ollama" not in data["services"]
+
+
+def test_docker_host_local_endpoints_trusted_only_from_server_env(
+    monkeypatch,
+) -> None:
+    from aae.llm.adapters import OpenAICompatibleProvider
+    from aae.llm.ollama import OllamaProvider
+    from aae.llm.security import (
+        is_provider_call_allowed,
+        is_provider_external_effective,
+    )
+
+    docker_ollama = "http://host.docker.internal:11434"
+    docker_lm = "http://host.docker.internal:1234/v1"
+
+    # Without server env vars, arbitrary UI-supplied host.docker.internal is blocked.
+    monkeypatch.delenv("AAE_OLLAMA_URL", raising=False)
+    monkeypatch.delenv("AAE_LM_STUDIO_URL", raising=False)
+    untrusted_ollama = OllamaProvider(base_url=docker_ollama, model="qwen2.5:7b")
+    assert is_provider_external_effective(untrusted_ollama) is True
+    assert is_provider_call_allowed(untrusted_ollama, allow_external=False)[0] is False
+
+    untrusted_lm = OpenAICompatibleProvider(
+        provider_id="lm_studio",
+        model="local-model",
+        base_url=docker_lm,
+        is_external=False,
+    )
+    assert is_provider_external_effective(untrusted_lm) is True
+    assert is_provider_call_allowed(untrusted_lm, allow_external=False)[0] is False
+
+    # With explicit server env vars, exact origin works without cloud consent.
+    monkeypatch.setenv("AAE_OLLAMA_URL", docker_ollama)
+    monkeypatch.setenv("AAE_LM_STUDIO_URL", docker_lm)
+    assert is_provider_external_effective(untrusted_ollama) is False
+    assert is_provider_call_allowed(untrusted_ollama, allow_external=False)[0] is True
+    assert is_provider_external_effective(untrusted_lm) is False
+    assert is_provider_call_allowed(untrusted_lm, allow_external=False)[0] is True
+
+    # Different port on host.docker.internal is still rejected without consent.
+    other_port = OllamaProvider(
+        base_url="http://host.docker.internal:11999", model="qwen2.5:7b"
+    )
+    assert is_provider_external_effective(other_port) is True
+    assert is_provider_call_allowed(other_port, allow_external=False)[0] is False
 
 
 def test_ci_includes_docker_amd64_and_arm64_jobs() -> None:

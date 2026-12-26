@@ -381,3 +381,53 @@ export async function streamAgent(
     reader.releaseLock();
   }
 }
+
+export async function fetchLLMProviders(): Promise<import("../types/api").LLMProvidersResponse> {
+  const res = await fetch("/api/v1/llm/providers");
+  return handleJsonResponse(res);
+}
+
+export async function fetchLLMSettings(): Promise<import("../types/api").LLMSettingsResponse> {
+  const res = await fetch("/api/v1/llm/settings");
+  return handleJsonResponse(res);
+}
+
+export async function updateLLMSettings(
+  payload: import("../types/api").LLMSettingsUpdatePayload,
+): Promise<import("../types/api").LLMSettingsResponse> {
+  const res = await fetch("/api/v1/llm/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJsonResponse(res);
+}
+
+export async function testLLMConnection(payload: {
+  provider_id?: string;
+  model?: string;
+  endpoint?: string;
+  api_key?: string;
+}): Promise<import("../types/api").LLMConnectionTestResponse> {
+  const res = await fetch("/api/v1/llm/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJsonResponse(res);
+}
+
+export async function fetchLLMModels(providerId?: string): Promise<{
+  provider: string;
+  models: import("../types/api").LLMModelItem[];
+  error: string | null;
+}> {
+  const query = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : "";
+  const res = await fetch(`/api/v1/llm/models${query}`);
+  return handleJsonResponse(res);
+}
+
+export async function fetchLLMUsage(): Promise<import("../types/api").LLMUsageSummary> {
+  const res = await fetch("/api/v1/llm/usage");
+  return handleJsonResponse(res);
+}

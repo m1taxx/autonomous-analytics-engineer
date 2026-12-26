@@ -32,7 +32,6 @@ from aae.api.helpers import (
     DEFAULT_MAX_SQL_ROWS,
     DEFAULT_MAX_UPLOAD_BYTES,
     attach_optional_summary,
-    build_server_llm_provider_factory,
     local_llm_status,
     normalize_allowed_dbs,
     parse_allowed_dbs,
@@ -47,7 +46,14 @@ from aae.cli_helpers import (
     split_csv_arg,
 )
 from aae.data import profile_csv, profile_excel
-from aae.llm import LLMProvider
+from aae.llm import (
+    LLMProvider,
+    NormalizedLLMError,
+    SettingsStore,
+    create_provider,
+    create_provider_from_store,
+    list_provider_specs,
+)
 from aae.reporting import (
     ab_report_to_dict,
     autonomous_report_to_dict,
@@ -100,6 +106,33 @@ class WorkspaceToolRequest(BaseModel):
     columns: list[str] = Field(..., min_length=1)
     rows: list[dict[str, Any]] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
+
+
+class LLMSettingsUpdateRequest(BaseModel):
+    """Request body for updating server-side LLM Gateway settings."""
+
+    active_provider: str | None = None
+    active_model: str | None = None
+    provider_id: str | None = None
+    endpoint: str | None = None
+    api_key: str | None = None
+    clear_api_key: bool = False
+    allow_external: bool | None = None
+    fast_budget_s: float | None = Field(default=None, gt=0.0, le=300.0)
+    deep_budget_s: float | None = Field(default=None, gt=0.0, le=600.0)
+    timeout_s: float | None = Field(default=None, gt=0.0, le=600.0)
+    max_output_tokens: int | None = Field(default=None, ge=0, le=32768)
+    max_tokens_per_request: int | None = Field(default=None, ge=0, le=200000)
+    max_cost_usd_per_request: float | None = Field(default=None, ge=0.0, le=100.0)
+
+
+class LLMConnectionTestRequest(BaseModel):
+    """Request body for probing connectivity to a configured or candidate provider."""
+
+    provider_id: str | None = None
+    model: str | None = None
+    endpoint: str | None = None
+    api_key: str | None = None
 
 
 def _profile_uploaded_file(path_str: str, suffix: str, sheet: str | None) -> Any:
@@ -159,10 +192,11 @@ def create_app(
         if allowed_dbs is not None
         else parse_allowed_dbs(os.environ.get("AAE_ALLOWED_DBS"))
     )
-    resolved_llm_factory = (
+    settings_store = SettingsStore()
+    resolved_llm_factory: Callable[[], LLMProvider] = (
         llm_provider_factory
         if llm_provider_factory is not None
-        else build_server_llm_provider_factory()
+        else lambda: create_provider_from_store(settings_store)
     )
 
     def runtime_limit(name: str, default: float, maximum: float) -> float:
@@ -189,6 +223,131 @@ def create_app(
     @application.get("/api/v1/llm/status")
     def llm_status() -> dict[str, Any]:
         return local_llm_status(resolved_llm_factory)
+
+    @application.get("/api/v1/llm/providers")
+    def llm_providers() -> dict[str, Any]:
+        cfg = settings_store.get_settings()
+        return {
+            "active_provider": cfg.active_provider,
+            "active_model": cfg.active_model,
+            "allow_external": cfg.allow_external,
+            "providers": [
+                spec.to_dict(
+                    endpoint=cfg.endpoints.get(spec.id, spec.default_url),
+                    model=cfg.models.get(spec.id, ""),
+                    api_key_configured=settings_store.is_api_key_configured(spec.id),
+                    allowed_endpoints=(
+                        cfg.allowed_endpoints
+                        if spec.capabilities.supports_custom_endpoint
+                        else ([spec.default_url] if spec.default_url else [])
+                    ),
+                )
+                for spec in list_provider_specs()
+            ],
+        }
+
+    @application.get("/api/v1/llm/settings")
+    def get_llm_settings() -> dict[str, Any]:
+        cfg = settings_store.get_settings()
+        data = cfg.to_public_dict()
+        data["api_key_configured"] = {
+            spec.id: settings_store.is_api_key_configured(spec.id)
+            for spec in list_provider_specs()
+        }
+        return data
+
+    @application.put("/api/v1/llm/settings")
+    def update_llm_settings(body: LLMSettingsUpdateRequest) -> dict[str, Any]:
+        patch = body.model_dump(exclude_none=True)
+        try:
+            updated = settings_store.update(patch)
+        except NormalizedLLMError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        data = updated.to_public_dict()
+        data["api_key_configured"] = {
+            spec.id: settings_store.is_api_key_configured(spec.id)
+            for spec in list_provider_specs()
+        }
+        return data
+
+    @application.post("/api/v1/llm/test")
+    def test_llm_connection(body: LLMConnectionTestRequest) -> dict[str, Any]:
+        cfg = settings_store.get_settings()
+        pid = (body.provider_id or cfg.active_provider).strip().lower()
+        model = (
+            body.model
+            if body.model is not None
+            else (
+                cfg.active_model
+                if pid == cfg.active_provider
+                else cfg.models.get(pid, "")
+            )
+        )
+        endpoint = body.endpoint or cfg.endpoints.get(pid, "")
+        api_key = body.api_key or settings_store.get_api_key(pid)
+        try:
+            provider = create_provider(
+                pid,
+                model=model,
+                base_url=endpoint,
+                api_key=api_key,
+                max_output_tokens=cfg.max_output_tokens,
+                allowed_endpoints=cfg.allowed_endpoints,
+            )
+        except NormalizedLLMError as exc:
+            return {
+                "ok": False,
+                "provider": pid,
+                "model": model,
+                "status": exc.code,
+                "latency_ms": 0.0,
+                "models": [],
+                "error_code": exc.code,
+                "message": str(exc),
+            }
+        tester = getattr(provider, "test_connection", None)
+        if tester is None:
+            return {
+                "ok": False,
+                "provider": pid,
+                "model": model,
+                "status": "disabled",
+                "latency_ms": 0.0,
+                "models": [],
+                "error_code": "disabled",
+                "message": "Provider is disabled.",
+            }
+        return tester(timeout_s=5.0).to_dict()
+
+    @application.get("/api/v1/llm/models")
+    def list_llm_models(provider_id: str | None = None) -> dict[str, Any]:
+        cfg = settings_store.get_settings()
+        pid = (provider_id or cfg.active_provider).strip().lower()
+        try:
+            provider = create_provider(
+                pid,
+                model=cfg.models.get(pid, ""),
+                base_url=cfg.endpoints.get(pid, ""),
+                api_key=settings_store.get_api_key(pid),
+                allowed_endpoints=cfg.allowed_endpoints,
+            )
+            lister = getattr(provider, "list_models", None)
+            if lister is None:
+                return {"provider": pid, "models": [], "error": None}
+            models = lister(timeout_s=5.0)
+            return {
+                "provider": pid,
+                "models": [m.to_dict() for m in models],
+                "error": None,
+            }
+        except NormalizedLLMError as exc:
+            return {"provider": pid, "models": [], "error": str(exc)}
+        except (OSError, ValueError) as exc:
+            return {"provider": pid, "models": [], "error": str(exc)}
+
+    @application.get("/api/v1/llm/usage")
+    def get_llm_usage() -> dict[str, Any]:
+        return settings_store.usage_summary()
 
     @application.get("/api/v1/sql/databases")
     def api_sql_databases() -> dict[str, list[dict[str, str]]]:
@@ -219,7 +378,7 @@ def create_app(
         except sqlite3.Error as exc:
             raise HTTPException(
                 status_code=400,
-                detail="SQLite query failed. Check the query and schema."
+                detail="SQLite query failed. Check the query and schema.",
             ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -258,11 +417,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = profile_to_dict(profile)
+        cfg = settings_store.get_settings()
         result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_summary",
             llm_provider_factory=resolved_llm_factory,
+            allow_external=cfg.allow_external,
+            on_usage=settings_store.record_usage,
+            max_tokens_per_request=cfg.max_tokens_per_request,
+            max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+            custom_pricing=cfg.custom_pricing,
         )
         if include_charts:
             viz = _load_viz_module()
@@ -331,11 +496,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = ab_report_to_dict(report)
+        cfg = settings_store.get_settings()
         result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_ab_summary",
             llm_provider_factory=resolved_llm_factory,
+            allow_external=cfg.allow_external,
+            on_usage=settings_store.record_usage,
+            max_tokens_per_request=cfg.max_tokens_per_request,
+            max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+            custom_pricing=cfg.custom_pricing,
         )
         if include_charts:
             viz = _load_viz_module()
@@ -385,11 +556,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = retention_to_dict(report)
+        cfg = settings_store.get_settings()
         result = attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_retention_summary",
             llm_provider_factory=resolved_llm_factory,
+            allow_external=cfg.allow_external,
+            on_usage=settings_store.record_usage,
+            max_tokens_per_request=cfg.max_tokens_per_request,
+            max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+            custom_pricing=cfg.custom_pricing,
         )
         if include_charts:
             viz = _load_viz_module()
@@ -415,11 +592,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         payload = autonomous_report_to_dict(report)
+        cfg = settings_store.get_settings()
         return attach_optional_summary(
             payload,
             summarize=summarize,
             gateway_method="generate_autonomous_summary",
             llm_provider_factory=resolved_llm_factory,
+            allow_external=cfg.allow_external,
+            on_usage=settings_store.record_usage,
+            max_tokens_per_request=cfg.max_tokens_per_request,
+            max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+            custom_pricing=cfg.custom_pricing,
         )
 
     def _parse_chat_history(raw_history: str | None) -> list[dict[str, Any]]:
@@ -489,6 +672,38 @@ def create_app(
 
     analysis_cache = AnalysisCache()
 
+    def _runtime_agent_context(
+        research_mode: str,
+    ) -> tuple[Any, Any, Any]:
+        from dataclasses import replace
+
+        from aae.agent.models import normalize_research_mode
+        from aae.llm.security import BudgetLimitTracker
+
+        cfg = settings_store.get_settings()
+        mode_name = normalize_research_mode(research_mode)
+        budget_s = cfg.fast_budget_s if mode_name == "fast" else cfg.deep_budget_s
+        llm_timeout = cfg.timeout_s if cfg.timeout_s > 0 else budget_s
+        base = agent_limits or AgentLimits()
+        runtime_limits = replace(
+            base,
+            timeout_s=float(budget_s),
+            llm_timeout_s=float(llm_timeout),
+        )
+        tracker = (
+            BudgetLimitTracker(
+                max_tokens_per_request=cfg.max_tokens_per_request,
+                max_cost_usd_per_request=cfg.max_cost_usd_per_request,
+                custom_pricing=cfg.custom_pricing,
+            )
+            if (
+                cfg.max_tokens_per_request is not None
+                or cfg.max_cost_usd_per_request is not None
+            )
+            else None
+        )
+        return cfg, runtime_limits, tracker
+
     @application.post("/api/v1/agent")
     async def agent_turn(
         file: UploadFile = File(...),  # noqa: B008
@@ -506,9 +721,13 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
-                memory = upload_scope(
-                    analysis_cache, conversation_id, Path(temp_path), sheet
-                ) if not extra_files else None
+                memory = (
+                    upload_scope(
+                        analysis_cache, conversation_id, Path(temp_path), sheet
+                    )
+                    if not extra_files
+                    else None
+                )
             extra_tables: dict[str, AnalyticsTable] = {
                 sanitize_table_name(file.filename or "dataset"): table
             }
@@ -521,6 +740,7 @@ def create_app(
                 if alias in extra_tables:
                     alias = f"{alias}_{idx + 1}"
                 extra_tables[alias] = extra_tbl
+            cfg, runtime_limits, tracker = _runtime_agent_context(research_mode)
             return run_live_research_turn(
                 table,
                 message,
@@ -528,9 +748,13 @@ def create_app(
                 use_llm=use_llm,
                 research_mode=research_mode,
                 llm_provider_factory=resolved_llm_factory,
-                limits=agent_limits,
+                limits=runtime_limits,
                 extra_tables=extra_tables,
                 memory=memory,
+                allow_external=cfg.allow_external,
+                usage_sink=settings_store.record_usage,
+                limit_tracker=tracker,
+                max_output_tokens=cfg.max_output_tokens,
             )
         except WarehouseDependencyError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
@@ -554,9 +778,13 @@ def create_app(
                 file, max_upload_bytes=max_upload_bytes
             ) as temp_path:
                 table = _load_uploaded_table(str(temp_path), sheet)
-                memory = upload_scope(
-                    analysis_cache, conversation_id, Path(temp_path), sheet
-                ) if not extra_files else None
+                memory = (
+                    upload_scope(
+                        analysis_cache, conversation_id, Path(temp_path), sheet
+                    )
+                    if not extra_files
+                    else None
+                )
             extra_tables: dict[str, AnalyticsTable] = {
                 sanitize_table_name(file.filename or "dataset"): table
             }
@@ -574,6 +802,7 @@ def create_app(
         except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        cfg, runtime_limits, tracker = _runtime_agent_context(research_mode)
         return StreamingResponse(
             stream_live_research(
                 table,
@@ -582,9 +811,13 @@ def create_app(
                 use_llm=use_llm,
                 research_mode=research_mode,
                 llm_provider_factory=resolved_llm_factory,
-                limits=agent_limits,
+                limits=runtime_limits,
                 extra_tables=extra_tables,
                 memory=memory,
+                allow_external=cfg.allow_external,
+                usage_sink=settings_store.record_usage,
+                limit_tracker=tracker,
+                max_output_tokens=cfg.max_output_tokens,
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

@@ -2,8 +2,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Database,
+  ArrowRight,
+  FileText,
+  MessageSquare,
+  Paperclip,
+  ShieldCheck,
+  Users,
+  Sparkles,
+  Upload,
+  Zap,
   FileSpreadsheet,
-  MessageSquarePlus,
   Plus,
   Square,
   Table2,
@@ -11,7 +19,8 @@ import {
 } from "lucide-react";
 import { streamAgent } from "../api/client";
 import { newConversationId } from "../utils/conversation";
-import { AgentRuntimeStatus } from "../components/AgentRuntimeStatus";
+import workspacePrism from "../assets/workspacePrism";
+import { ProviderSwitcher } from "../components/ProviderSwitcher";
 import { RichAgentMessage } from "../components/RichAgentMessage";
 import { ErrorBanner } from "../components/StatusBanner";
 import type {
@@ -146,7 +155,7 @@ export function AnalyticsWorkspaceView({
     return [
       {
         id: makeId("chat"),
-        title: "Retention analysis",
+        title: "New analysis",
         datasetId: null,
         messages: [],
         updatedAt: new Date().toISOString(),
@@ -165,6 +174,8 @@ export function AnalyticsWorkspaceView({
     null,
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const messageListRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const scopes = useRef(new Map<string, { file: File; sheet: string; id: string }>());
 
@@ -216,6 +227,11 @@ export function AnalyticsWorkspaceView({
     [datasets, activeDatasetId],
   );
 
+  useEffect(() => {
+    const list = messageListRef.current;
+    if (list && sending) list.scrollTop = list.scrollHeight;
+  }, [activeSession?.messages, sending]);
+
   function handleUploadFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     const added: WorkspaceDatasetItem[] = Array.from(fileList).map((f) => ({
@@ -227,6 +243,7 @@ export function AnalyticsWorkspaceView({
     }));
     setDatasets((prev) => [...added, ...prev]);
     setActiveDatasetId(added[0].id);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   function handleNewChat() {
@@ -247,7 +264,7 @@ export function AnalyticsWorkspaceView({
       if (remaining.length === 0) {
         const fallback: WorkspaceChatSession = {
           id: makeId("chat"),
-          title: "Retention analysis",
+          title: "New analysis",
           datasetId: activeDataset?.id ?? null,
           messages: [],
           updatedAt: new Date().toISOString(),
@@ -415,68 +432,29 @@ export function AnalyticsWorkspaceView({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--aae-border)] px-5 py-3">
-        <div className="flex items-center gap-3">
-          <span className="text-lg font-semibold italic tracking-tight text-[var(--aae-text)]">
-            AAE
+    <div className="aae-workspace">
+      <header className="aae-workspace-toolbar">
+        <h1>Analytics Workspace</h1>
+        <div className="aae-workspace-controls">
+          <span className="aae-workspace-engine">
+            <Database size={16} /> {warehouseStatus?.default_engine === "duckdb" ? "DuckDB" : "SQLite"}
           </span>
-          <span className="text-sm text-[var(--aae-muted)]">
-            Analytics Workspace
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--aae-border)] px-2.5 py-1 text-xs text-[var(--aae-muted)]">
-            <Database className="h-3.5 w-3.5" />
-            {warehouseStatus?.default_engine === "duckdb" ? "DuckDB" : "SQLite"}
-          </span>
-          <button
-            type="button"
-            onClick={() => onUseLlmChange(!useLlm)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25"
-          >
-            {useLlm ? "Ollama" : "Deterministic"}
-          </button>
-          {useLlm ? (
-            <div
-              role="group"
-              aria-label="Research mode"
-              className="inline-flex items-center rounded-full border border-[var(--aae-border)] bg-black/20 p-0.5 text-xs"
-            >
-              <button
-                type="button"
-                aria-pressed={researchMode === "fast"}
-                onClick={() => setResearchMode("fast")}
-                className={`rounded-full px-2.5 py-0.5 font-medium transition ${
-                  researchMode === "fast"
-                    ? "bg-emerald-500/20 text-emerald-200"
-                    : "text-[var(--aae-muted)] hover:text-[var(--aae-text)]"
-                }`}
-              >
-                Fast
+          <ProviderSwitcher enabled={useLlm} onEnabledChange={onUseLlmChange} disabled={sending} />
+          <div role="group" aria-label="Research mode" className="aae-workspace-mode">
+            {(["fast", "deep"] as const).map((mode) => (
+              <button key={mode} type="button" aria-pressed={researchMode === mode}
+                disabled={!useLlm || sending} onClick={() => setResearchMode(mode)}>
+                {mode === "fast" ? "Fast" : "Deep"}
               </button>
-              <button
-                type="button"
-                aria-pressed={researchMode === "deep"}
-                onClick={() => setResearchMode("deep")}
-                className={`rounded-full px-2.5 py-0.5 font-medium transition ${
-                  researchMode === "deep"
-                    ? "bg-violet-500/20 text-violet-200"
-                    : "text-[var(--aae-muted)] hover:text-[var(--aae-text)]"
-                }`}
-              >
-                Deep
-              </button>
-            </div>
-          ) : null}
-          <AgentRuntimeStatus enabled={useLlm} />
+            ))}
+          </div>
         </div>
-      </div>
+      </header>
 
       {error ? <ErrorBanner message={error} /> : null}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_1fr]">
-        <aside className="glass-card flex flex-col gap-5 rounded-2xl border border-[var(--aae-border)] p-4">
+      <div className="aae-workspace-body">
+        <aside className="aae-workspace-library">
           <section>
             <div className="mb-2.5 flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--aae-muted)]">
@@ -504,9 +482,9 @@ export function AnalyticsWorkspaceView({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full rounded-xl border border-dashed border-[var(--aae-border)] px-3 py-4 text-center text-xs text-[var(--aae-muted)] transition hover:border-violet-400/50 hover:text-[var(--aae-text)]"
+                className="aae-workspace-add"
               >
-                Upload CSV, Excel, or Parquet
+                <FileText size={23} /> <span>Add dataset</span> <Upload size={17} />
               </button>
             ) : (
               <ul className="space-y-1.5">
@@ -555,7 +533,7 @@ export function AnalyticsWorkspaceView({
             )}
           </section>
 
-          <section className="border-t border-[var(--aae-border)] pt-4">
+          <section className="aae-workspace-chats">
             <div className="mb-2.5 flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--aae-muted)]">
                 Chats
@@ -564,9 +542,9 @@ export function AnalyticsWorkspaceView({
                 type="button"
                 aria-label="New chat"
                 onClick={handleNewChat}
-                className="rounded-lg p-1 text-[var(--aae-muted)] transition hover:bg-white/10 hover:text-[var(--aae-text)]"
+                className="aae-workspace-new-chat"
               >
-                <MessageSquarePlus className="h-4 w-4" />
+                <Plus className="h-4 w-4" /> <span>New chat</span>
               </button>
             </div>
             <ul className="space-y-1">
@@ -585,13 +563,13 @@ export function AnalyticsWorkspaceView({
                           setActiveDatasetId(s.datasetId);
                         }
                       }}
-                      className={`min-w-0 flex-1 truncate rounded-xl px-2.5 py-2 text-left text-sm transition ${
+                      className={`aae-workspace-chat-row min-w-0 flex-1 truncate transition ${
                         active
                           ? "bg-white/10 font-medium text-[var(--aae-text)]"
                           : "text-[var(--aae-muted)] hover:bg-white/5 hover:text-[var(--aae-text)]"
                       }`}
                     >
-                      {s.title}
+                      <MessageSquare size={16} className="shrink-0" /><span className="truncate">{s.title}</span>
                     </button>
                     <button
                       type="button"
@@ -608,27 +586,41 @@ export function AnalyticsWorkspaceView({
           </section>
         </aside>
 
-        <section className="glass-card flex min-w-0 min-h-[540px] flex-col rounded-2xl border border-[var(--aae-border)] p-5">
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <h2 className="text-xl font-semibold text-[var(--aae-text)]">
-              {activeSession?.title ?? "Analytics Workspace"}
-            </h2>
-            {activeDataset ? (
-              <span className="rounded-full border border-[var(--aae-border)] px-2.5 py-0.5 text-xs text-[var(--aae-muted)]">
-                {activeDataset.name}
-              </span>
-            ) : null}
-          </div>
-
-          <div className="flex-1 space-y-4 overflow-y-auto pr-1">
+        <section className="aae-workspace-conversation">
+          {activeSession?.messages.length ? (
+            <div className="aae-workspace-thread-header">
+              <h2>{activeSession.title}</h2>
+              {activeDataset && <span>{activeDataset.name}</span>}
+            </div>
+          ) : null}
+          <div ref={messageListRef} className="aae-workspace-messages">
             {activeSession && activeSession.messages.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--aae-border)] p-8 text-center">
-                <p className="text-sm font-medium text-[var(--aae-text)]">
-                  Ask anything about your data
-                </p>
-                <p className="mt-1 text-xs text-[var(--aae-muted)]">
-                  Compare retention, check A/B groups, run SQL, or inspect anomalies
-                </p>
+              <div className="aae-workspace-welcome">
+                <img src={workspacePrism} alt="" aria-hidden="true" className="aae-workspace-prism" />
+                <h2>What would you like to explore?</h2>
+                <p>{activeDataset ? `Explore insights in ${activeDataset.name}.` : "Upload a dataset to begin your analysis."}</p>
+                {!activeDataset && <div className={`aae-workspace-upload ${dragging ? "is-dragging" : ""}`}
+                  onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => { e.preventDefault(); setDragging(false); handleUploadFiles(e.dataTransfer.files); }}>
+                  <Upload size={28} aria-hidden="true" />
+                  <strong>Upload dataset</strong>
+                  <span>CSV, Excel or Parquet</span>
+                  <button type="button" onClick={() => fileInputRef.current?.click()}>Browse files</button>
+                </div>}
+                <div className="aae-workspace-suggestions">
+                  {[
+                    { icon: ShieldCheck, label: "Explore data quality", question: "Identify potential data quality issues and anomalies." },
+                    { icon: Users, label: "Compare experiment groups", question: "Compare experiment groups and evaluate the evidence for differences." },
+                    { icon: Sparkles, label: "Discover patterns", question: "What interesting patterns and hypotheses can you identify in this dataset?" },
+                  ].map(({ icon: Icon, label, question }) => (
+                    <button key={label} type="button" onClick={() => activeDataset?.file ? void handleSend(question) : fileInputRef.current?.click()}>
+                      <Icon size={19} aria-hidden="true" /><span>{label}</span>
+                      {!activeDataset && <small>Requires data</small>}
+                      <ArrowRight size={17} className="aae-suggestion-arrow" aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : null}
 
@@ -651,25 +643,28 @@ export function AnalyticsWorkspaceView({
           </div>
 
           <form
-            className="mt-4 flex items-center gap-2 rounded-2xl border border-[var(--aae-border)] bg-white/[0.03] px-3 py-2"
+            className="aae-workspace-composer"
             onSubmit={(e) => {
               e.preventDefault();
               void handleSend();
             }}
           >
+            <button type="button" className="aae-workspace-attach" aria-label="Attach dataset" onClick={() => fileInputRef.current?.click()}><Paperclip size={20} /></button>
             <input
               type="text"
+              aria-label="Ask anything about your data"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask anything about your data..."
               className="w-full bg-transparent px-2 text-sm text-[var(--aae-text)] placeholder:text-[var(--aae-muted)] focus:outline-none"
             />
+            {useLlm && <span className="aae-workspace-composer-mode"><Zap size={13} /> {researchMode === "fast" ? "Fast" : "Deep"}</span>}
             <button
               type={sending ? "button" : "submit"}
               onClick={sending ? () => abortRef.current?.abort() : undefined}
               disabled={!sending && !input.trim()}
               aria-label={sending ? "Stop response" : "Send message"}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-violet-400/50 bg-violet-500/20 text-violet-200 transition hover:bg-violet-500/35 disabled:opacity-40"
+              className="aae-workspace-send"
             >
               {sending ? (
                 <Square className="h-4 w-4" />
@@ -683,3 +678,4 @@ export function AnalyticsWorkspaceView({
     </div>
   );
 }
+

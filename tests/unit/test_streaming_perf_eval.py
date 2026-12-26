@@ -158,7 +158,7 @@ def test_ollama_provider_compact_body_keep_alive_and_stream() -> None:
     )
     seen: list[str] = []
     with patch(
-        "aae.llm.ollama.urllib.request.urlopen",
+        "aae.llm.ollama.safe_urlopen",
         return_value=_FakeHTTPResponse(ndjson),
     ):
         resp = provider.generate_stream(req, on_token=seen.append)
