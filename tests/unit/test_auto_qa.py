@@ -1,5 +1,6 @@
 """Test the independent live QA harness without running Ollama or Docker."""
 
+import copy
 import importlib.util
 import sys
 import unittest
@@ -128,6 +129,101 @@ class AutoQATest(unittest.TestCase):
         self.assertIn("context_mismatch", report["error_categories"])
         self.assertIn("malformed_evidence_reference", report["error_categories"])
         self.assertNotIn("private-value", str(report))
+
+    def test_answer_group_binding(self):
+        expected = {"north": 4, "south": 40}
+        self.assertTrue(qa.answer_matches("north: 4. south: 40.", expected))
+        self.assertFalse(qa.answer_matches("north: 40. south: 4.", expected))
+        self.assertFalse(qa.answer_matches("north: 4, south: 40. north: 40.", expected))
+        self.assertFalse(qa.answer_matches("north and south. 4, 40", expected))
+
+    def test_dashboard_and_report_provenance(self):
+        expected = {"north": 4, "south": 40}
+        refs = [
+            {"id": "ev_" + group, "group": group, "metric": "mean(delay_hours)",
+             "value": value, "display": str(value), "label": group,
+             "source_step_id": "step", "execution_id": "exec",
+             "dataset_fingerprint": "fp"}
+            for group, value in expected.items()
+        ]
+        source = {
+            "source_step_id": "step", "evidence_ids": [r["id"] for r in refs],
+            "data_ref": "group_agg",
+        }
+        visual = {
+            "dataset_fingerprint": "fp", "execution_id": "exec", "tiles": [
+                {"kind": "chart", **source, "chart_spec": {"source_step_id": "step"},
+                 "figure": {"data": [{"x": ["north", "south"], "y": [4, 40]}]}},
+                {"kind": "table", **source, "table_data": {
+                    "columns": ["group", "value"],
+                    "rows": [["north", 4], ["south", 40]],
+                }},
+            ],
+        }
+        version = {
+            "version": 1, "verified": True, "execution_id": "exec",
+            "dataset_fingerprint": "fp", "dashboard": visual,
+        }
+        artifact = {
+            "id": "dash", "kind": "dashboard", "dataset_fingerprint": "fp",
+            "current_version": 1, "versions": [version],
+        }
+        turn = qa.Turn(
+            done={"dataset_fingerprint": "fp"}, evidence=refs, artifacts=[artifact]
+        )
+        args = (turn, expected, "delay_hours", "hub_region")
+        self.assertTrue(qa.dashboard_matches(*args))
+        visual["tiles"][0]["figure"]["data"][0]["y"] = [40, 4]
+        self.assertFalse(qa.dashboard_matches(*args))
+        visual["tiles"][0]["figure"]["data"][0]["y"] = [4, 40]
+        visual["tiles"][1]["table_data"]["rows"][0][1] = 40
+        self.assertFalse(qa.dashboard_matches(*args))
+        visual["tiles"][1]["table_data"]["rows"][0][1] = 4
+        refs[0]["execution_id"] = "stale"
+        self.assertFalse(qa.dashboard_matches(*args))
+        refs[0]["execution_id"] = "exec"
+        artifact["kind"] = "report"
+        version["verified"] = False
+        self.assertFalse(qa.report_matches(*args))
+        version["report"] = {
+            "dataset_fingerprint": "fp", "execution_id": "exec",
+            "sections": [{"evidence": copy.deepcopy(refs)}], "visuals": visual,
+        }
+        self.assertTrue(qa.report_matches(*args))
+        previous = copy.deepcopy(artifact)
+        previous["versions"][0]["execution_id"] = "old_exec"
+        version["version"] = artifact["current_version"] = 2
+        self.assertTrue(qa.report_matches(*args, previous=previous))
+        previous["versions"][0]["execution_id"] = "exec"
+        self.assertFalse(qa.report_matches(*args, previous=previous))
+        version["report"]["sections"][0]["evidence"][0]["display"] = "40"
+        self.assertFalse(qa.report_matches(*args))
+
+    def test_hypothesis_checks_direction_and_provenance(self):
+        expected = {"north": 4, "south": 40}
+        refs = [
+            {"id": g, "group": g, "metric": "mean(delay_hours)", "value": v,
+             "source_step_id": "step", "execution_id": "exec",
+             "dataset_fingerprint": "fp"} for g, v in expected.items()
+        ]
+        criterion = {"metric": "mean(delay_hours)", "left_group": "south",
+                     "right_group": "north", "operator": "gt"}
+        outcome = {
+            "criterion": criterion, "status": "criterion_met",
+            "interpretation": "exploratory_descriptive_comparison",
+            "source_step_id": "step", "evidence_ids": ["north", "south"],
+        }
+        turn = qa.Turn(
+            done={"dataset_fingerprint": "fp"}, evidence=refs,
+            timeline=[{"action": "hypothesis_check", "result_preview": outcome}],
+        )
+        args = (turn, expected, "delay_hours")
+        self.assertTrue(qa.hypothesis_matches(*args))
+        criterion["left_group"] = "north"
+        self.assertFalse(qa.hypothesis_matches(*args))
+        criterion["left_group"] = "south"
+        refs[0]["source_step_id"] = "old"
+        self.assertFalse(qa.hypothesis_matches(*args))
 
 
 if __name__ == "__main__":

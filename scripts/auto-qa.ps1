@@ -4,22 +4,36 @@ param(
     [switch]$Watch,
     [switch]$Publish,
     [switch]$Quick,
+    [switch]$Extended,
+    [int]$PrNumber = 0,
     [switch]$NoBuild,
     [int]$PollSeconds = 60
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
-$branch = "feat/ai-native-analytics"
+$branch = (git branch --show-current).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $branch) { throw "No current branch." }
 $repo = "m1taxx/autonomous-analytics-engineer"
-$pr = 44
+$pr = $PrNumber
+if ($Quick -and $Extended) { throw "Choose Quick or Extended, not both." }
 if ($Watch -and $NoBuild) { throw "Watch requires a fresh Docker build." }
 if ($PollSeconds -lt 15) { throw "PollSeconds must be at least 15." }
 if ($Publish -and -not (Get-Command gh -ErrorAction SilentlyContinue)) {
     throw "Install/authenticate GitHub CLI first, or omit -Publish."
 }
-if ((git branch --show-current) -ne $branch) {
-    throw "Switch to $branch first. This script never switches branches."
+if ($Publish) {
+    if ($pr -gt 0) {
+        $prInfo = gh pr view $pr --repo $repo --json number,headRefName,state
+    } else {
+        $prInfo = gh pr view $branch --repo $repo --json number,headRefName,state
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Cannot resolve PR for $branch." }
+    $prInfo = $prInfo | ConvertFrom-Json
+    if ($prInfo.headRefName -ne $branch -or $prInfo.state -ne "OPEN") {
+        throw "Publication requires an open PR for the current branch."
+    }
+    $pr = $prInfo.number
 }
 $python = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) {
@@ -28,6 +42,7 @@ if (-not (Test-Path $python)) {
 $lastRun = ""
 $lastExit = 2
 do {
+    if ((git branch --show-current) -ne $branch) { throw "Branch changed." }
     # Avoid overwriting any local work; no hard reset, stash, or forced push.
     $changes = git status --porcelain --untracked-files=normal
     if ($LASTEXITCODE -ne 0 -or $changes) {
@@ -35,15 +50,15 @@ do {
     }
     git fetch origin $branch
     if ($LASTEXITCODE -ne 0) { throw "git fetch failed." }
-    $remote = (git rev-parse "origin/$branch").Trim()
+    $remote = (git rev-parse FETCH_HEAD).Trim()
     $local = (git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw "Cannot resolve branch head." }
     if ($remote -ne $local) {
-        git merge-base --is-ancestor HEAD "origin/$branch"
+        git merge-base --is-ancestor HEAD $remote
         if ($LASTEXITCODE -ne 0) {
             throw "Local and remote histories differ; refusing automatic merge."
         }
-        git merge --ff-only "origin/$branch"
+        git merge --ff-only $remote
         if ($LASTEXITCODE -ne 0) { throw "Fast-forward failed." }
     }
     $sha = (git rev-parse HEAD).Trim()
@@ -64,6 +79,7 @@ do {
         if (-not $ready) { throw "AAE API did not become healthy." }
         $qaArgs = @("scripts/auto_qa.py", "--commit", $sha, "--out", ".aae-qa")
         if ($Quick) { $qaArgs += "--quick" }
+        if ($Extended) { $qaArgs += "--extended" }
         # Delete the previous report so a crash cannot publish a stale result.
         Remove-Item ".aae-qa/latest.json", ".aae-qa/latest.md" `
             -ErrorAction SilentlyContinue

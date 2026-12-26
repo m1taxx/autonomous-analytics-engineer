@@ -29,6 +29,8 @@ TOOLS = {
     "filter", "anomalies", "distribution", "design_chart", "retention", "ab",
     "correlations", "chart", "charts", "planning", "validating", "generating",
     "finish", "clarify", "time_series", "linear_regression", "call_tool",
+    "design_dashboard", "design_report", "hypothesis_check", "semantic_context",
+    "business_knowledge", "verified_claim", "rejected_claim",
 }
 ERROR_CODES = (
     "timeout", "budget_exhausted", "invalid_tool_params", "malformed_json",
@@ -157,12 +159,17 @@ def diagnostic_categories(value: Any) -> list[str]:
     })
 
 
-def run_turn(base, mode, prompt, filename, dataset, conversation, history, timeout):
+def run_turn(
+    base, mode, prompt, filename, dataset, conversation, history, timeout,
+    *, active_artifacts=None,
+):
     turn = Turn()
     fields = {
         "message": prompt, "research_mode": mode, "use_llm": "true",
         "history_json": json.dumps(history), "conversation_id": conversation,
     }
+    if active_artifacts:
+        fields["active_artifacts_json"] = json.dumps(active_artifacts)
     body, content_type = multipart(fields, filename, dataset)
     request = urllib.request.Request(
         base + "/api/v1/agent/stream", data=body,
@@ -185,7 +192,9 @@ def run_turn(base, mode, prompt, filename, dataset, conversation, history, timeo
                 elif event == "replace":
                     turn.reply = str(item.get("text", ""))
                     turn.diagnostics.extend(category(item.get("fallback_reason")))
-                    turn.diagnostics.extend(diagnostic_categories(item.get("diagnostics")))
+                    turn.diagnostics.extend(
+                        diagnostic_categories(item.get("diagnostics"))
+                    )
                 elif event == "evidence":
                     turn.evidence = item.get("items", [])
                 elif event == "artifact":
@@ -196,8 +205,10 @@ def run_turn(base, mode, prompt, filename, dataset, conversation, history, timeo
                     turn.diagnostics.extend(category(item))
                 elif event == "done":
                     turn.done = item
-                    if not turn.artifacts:
-                        turn.artifacts = item.get("artifacts", [])
+                    if isinstance(item.get("artifacts"), list):
+                        turn.artifacts = item["artifacts"]
+                    if isinstance(item.get("timeline"), list):
+                        turn.timeline = item["timeline"]
                     break
     except (OSError, ValueError) as exc:
         turn.diagnostics.append(
@@ -296,6 +307,32 @@ def chart_matches(turn: Turn, expected):
     return False
 
 
+def answer_matches(reply: str, expected: dict[str, float]) -> bool:
+    """Bind an explicit number to its group; do not credit a bag of numbers."""
+    if not expected:
+        return False
+    groups = sorted(expected, key=len, reverse=True)
+    pattern = re.compile(
+        r"(?<![\w])(" + "|".join(re.escape(g) for g in groups) + r")(?![\w])",
+        re.IGNORECASE,
+    )
+    mentions = list(pattern.finditer(reply))
+    numeric = re.compile(r"(?<![\w.])-?\d+(?:[.,]\d+)?(?!\w|\.\d)")
+    matched: dict[str, list[float]] = {group.lower(): [] for group in groups}
+    for i, mention in enumerate(mentions):
+        end = mentions[i + 1].start() if i + 1 < len(mentions) else len(reply)
+        # Do not associate numbers from a later sentence/row with this group.
+        segment = reply[mention.end():end].split("\n", 1)[0]
+        segment = re.split(r"[.!?](?=\s|$)", segment, maxsplit=1)[0]
+        numbers = numeric.findall(segment)
+        if numbers:
+            matched[mention.group().lower()].append(float(numbers[0].replace(",", ".")))
+    return all(
+        matched[group.lower()] and all(near(v, mean) for v in matched[group.lower()])
+        for group, mean in expected.items()
+    )
+
+
 def summarize(turn, name, mode, expected, target, *, chart=False, sql=False):
     done = turn.done
     matches = oracle_matches(turn, expected, target)
@@ -323,14 +360,7 @@ def summarize(turn, name, mode, expected, target, *, chart=False, sql=False):
         "no_fallback": done.get("used_fallback") is False,
         "ground_truth": all(matches.values()),
         "answer_present": bool(turn.reply.strip()),
-        "answer_mentions_results": all(
-            group.lower() in turn.reply.lower()
-            and any(
-                near(float(number), value)
-                for number in re.findall(r"(?<![\w.])-?\d+(?:\.\d+)?", turn.reply)
-            )
-            for group, value in expected.items()
-        ),
+        "answer_mentions_results": answer_matches(turn.reply, expected),
     }
     if chart:
         checks["verified_chart"] = chart_matches(turn, expected)
@@ -360,10 +390,203 @@ def summarize(turn, name, mode, expected, target, *, chart=False, sql=False):
         "evidence_count": len(turn.evidence),
         "artifact_kinds": [
             a["kind"] for a in turn.artifacts
-            if a.get("kind") in {"table", "chart", "report", "sql"}
+            if a.get("kind") in {"table", "chart", "report", "sql", "dashboard"}
         ],
         "timeline": steps, "error_categories": errors,
     }
+
+
+def current_versions(turn: Turn, kind: str):
+    """Require current-turn artifacts, not client history or a bare Verified flag."""
+    fingerprint = turn.done.get("dataset_fingerprint")
+    if not isinstance(fingerprint, str) or not fingerprint:
+        return
+    for art in turn.artifacts:
+        if art.get("kind") != kind or art.get("dataset_fingerprint") != fingerprint:
+            continue
+        for version in art.get("versions", []):
+            if (
+                version.get("version") == art.get("current_version")
+                and version.get("dataset_fingerprint") == fingerprint
+                and version.get("execution_id")
+                and (not turn.done.get("execution_id")
+                     or version["execution_id"] == turn.done["execution_id"])
+                and not version.get("client_supplied")
+            ):
+                yield art, version
+
+
+def bound_evidence(turn: Turn, execution: str, fingerprint: str):
+    """Build an unambiguous current-execution evidence index."""
+    index = {}
+    repeated = set()
+    for ref in turn.evidence:
+        eid = ref.get("id")
+        if (
+            isinstance(eid, str) and ref.get("execution_id") == execution
+            and ref.get("dataset_fingerprint") == fingerprint
+            and ref.get("source_step_id")
+        ):
+            if eid in index:
+                repeated.add(eid)
+            index[eid] = ref
+    return {eid: ref for eid, ref in index.items() if eid not in repeated}
+
+
+def matching_refs(refs, expected, target):
+    return all(
+        any(ref.get("group") == group and is_mean(ref.get("metric"), target)
+            and near(ref.get("value"), mean) for ref in refs)
+        for group, mean in expected.items()
+    )
+
+
+def exact_chart_pairs(figure, expected):
+    pairs = []
+    for trace in figure.get("data", []):
+        x, y = trace.get("x", []), trace.get("y", [])
+        if trace.get("orientation") == "h":
+            x, y = y, x
+        pairs.extend((str(group), value) for group, value in zip(x, y, strict=False))
+    return (
+        {g for g, _ in pairs} == set(expected)
+        and all(near(value, expected[group]) for group, value in pairs)
+    )
+
+
+def visuals_match(turn, visual, expected, target, group_column, execution):
+    if not isinstance(visual, dict):
+        return False
+    fp = turn.done.get("dataset_fingerprint")
+    if (
+        visual.get("dataset_fingerprint") != fp
+        or visual.get("execution_id") != execution
+    ):
+        return False
+    refs = bound_evidence(turn, execution, fp)
+    chart_ok = table_ok = False
+    for tile in visual.get("tiles", []):
+        ids = tile.get("evidence_ids", [])
+        step = tile.get("source_step_id")
+        if (
+            not ids or not step or any(
+                eid not in refs or refs[eid].get("source_step_id") != step
+                for eid in ids
+            )
+        ):
+            return False
+        tile_refs = [refs[eid] for eid in ids]
+        if tile.get("kind") == "chart":
+            spec = tile.get("chart_spec") or {}
+            if spec.get("source_step_id") != step:
+                return False
+            if matching_refs(tile_refs, expected, target):
+                chart_ok |= exact_chart_pairs(tile.get("figure") or {}, expected)
+        elif tile.get("kind") == "table":
+            table = tile.get("table_data") or {}
+            cols = table.get("columns", [])
+            group_field = next((c for c in (group_column, "group", "segment")
+                                if c in cols), None)
+            if group_field is None or not matching_refs(tile_refs, expected, target):
+                continue
+            possible = [
+                idx for idx, col in enumerate(cols)
+                if is_mean(col, target, generic=True) or (
+                    col == "value" and tile.get("data_ref") == "group_agg"
+                )
+            ]
+            grp = cols.index(group_field)
+            for idx in possible:
+                pairs = [
+                    (str(row[grp]), row[idx]) for row in table.get("rows", [])
+                    if isinstance(row, list) and len(row) == len(cols)
+                ]
+                table_ok |= (
+                    {g for g, _ in pairs} == set(expected)
+                    and all(near(value, expected[group]) for group, value in pairs)
+                )
+    return chart_ok and table_ok
+
+
+def dashboard_matches(turn, expected, target, group_column):
+    return any(
+        version.get("verified") is True and visuals_match(
+            turn, version.get("dashboard"), expected, target, group_column,
+            version["execution_id"],
+        )
+        for _, version in current_versions(turn, "dashboard")
+    )
+
+
+def report_matches(turn, expected, target, group_column, *, previous=None):
+    for art, version in current_versions(turn, "report"):
+        report = version.get("report") or {}
+        fp = turn.done.get("dataset_fingerprint")
+        execution = version["execution_id"]
+        if (
+            version.get("verified") is not False
+            or report.get("dataset_fingerprint") != fp
+            or report.get("execution_id") != execution
+        ):
+            continue
+        if previous and (
+            art.get("id") != previous.get("id")
+            or version["version"] != previous.get("current_version", 0) + 1
+            or execution == previous.get("versions", [{}])[-1].get("execution_id")
+        ):
+            continue
+        refs = bound_evidence(turn, execution, fp)
+        selected = []
+        valid = True
+        for section in report.get("sections", []):
+            for row in section.get("evidence", []):
+                ref = refs.get(row.get("id"))
+                if not ref or any(row.get(k) != ref.get(k) for k in (
+                    "label", "display", "source_step_id", "metric",
+                    "group", "conditions"
+                )):
+                    valid = False
+                    break
+                selected.append(ref)
+        if (
+            valid and matching_refs(selected, expected, target)
+            and visuals_match(turn, report.get("visuals"), expected, target,
+                              group_column, execution)
+        ):
+            return True
+    return False
+
+
+def hypothesis_matches(turn, expected, target, *, left="south", right="north"):
+    """Verify the declared comparison, its outcome, and exact evidence binding."""
+    for step in turn.timeline:
+        if step.get("action") != "hypothesis_check":
+            continue
+        outcome = step.get("result_preview") or {}
+        criterion = outcome.get("criterion") or {}
+        if (
+            outcome.get("status") != "criterion_met"
+            or outcome.get("interpretation") != "exploratory_descriptive_comparison"
+            or criterion.get("left_group") != left
+            or criterion.get("right_group") != right
+            or criterion.get("operator") != "gt"
+            or not is_mean(criterion.get("metric"), target)
+            or expected[left] <= expected[right]
+        ):
+            continue
+        ids = outcome.get("evidence_ids", [])
+        step_id = outcome.get("source_step_id")
+        fp = turn.done.get("dataset_fingerprint")
+        selected = [ref for ref in turn.evidence if ref.get("id") in ids
+                    and ref.get("source_step_id") == step_id
+                    and ref.get("dataset_fingerprint") == fp]
+        executions = {ref.get("execution_id") for ref in selected}
+        if (
+            len(ids) == len(selected) == 2 and len(executions) == 1
+            and None not in executions and matching_refs(selected, expected, target)
+        ):
+            return True
+    return False
 
 
 def write_report(out: Path, report):
@@ -374,7 +597,9 @@ def write_report(out: Path, report):
     lines = [
         "## AAE live synthetic QA", "",
         f"Commit: `{report['commit']}`",
-        f"Status: **{report['status']}**", "",
+        f"Status: **{report['status']}**",
+        f"Suite: {report.get('suite', 'basic')} · "
+        f"model: {report.get('model', 'unknown')}", "",
         "| Case | Mode | Result | Seconds | Failed checks |",
         "| --- | --- | --- | ---: | --- |",
     ]
@@ -393,6 +618,9 @@ def write_report(out: Path, report):
             ("LLM research completed", "llm_research"),
             ("Verified chart", "verified_chart"),
             ("SQL executed", "sql_executed"),
+            ("Verified hypothesis criterion", "hypothesis_criterion"),
+            ("Evidence-bound dashboard", "dashboard"),
+            ("Structured report", "structured_report"),
         ):
             applicable = [c for c in cases if key in c["checks"]]
             if applicable:
@@ -414,10 +642,16 @@ def main():
     parser.add_argument("--base", default="http://127.0.0.1:8000")
     parser.add_argument("--out", type=Path, default=Path(".aae-qa"))
     parser.add_argument("--commit", default="unknown")
-    parser.add_argument("--quick", action="store_true", help="Only the Fast case")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--quick", action="store_true", help="Only the Fast case")
+    mode_group.add_argument("--extended", action="store_true",
+                            help="Include hypothesis, dashboard and report refinement")
     args = parser.parse_args()
     commit = args.commit if re.fullmatch(r"[0-9a-f]{7,40}", args.commit) else "unknown"
-    report = {"commit": commit, "status": "BLOCKED", "cases": []}
+    report = {
+        "commit": commit, "status": "BLOCKED", "cases": [], "suite_version": 2,
+        "suite": "quick" if args.quick else "extended" if args.extended else "basic",
+    }
     base = args.base.rstrip("/")
     exit_code = 2
     try:
@@ -434,6 +668,11 @@ def main():
         if connection.get("ok") is not True:
             report["blocked"] = "Local model connection test failed"
             return exit_code
+        model = settings.get("active_model", "")
+        report["provider"] = pid
+        report["model"] = (model if isinstance(model, str)
+                           and re.fullmatch(r"[a-zA-Z0-9._:/+-]{1,120}", model)
+                           else "unknown")
         report["budgets_s"] = {
             key: settings.get(key)
             for key in ("fast_budget_s", "deep_budget_s", "timeout_s")
@@ -458,21 +697,78 @@ def main():
             ("filtered_followup", "deep", follow_q, "logistics_qa.csv", LOGISTICS,
              "hub_region", "delay_hours", deep, False, True),
         ]
+        if args.extended:
+            plans.extend([
+                ("hypothesis_dashboard", "deep",
+                 "Test the descriptive hypothesis that south mean delay_hours exceeds "
+                 "north mean delay_hours. Use a declared comparison criterion, give "
+                 "actual means and create a dashboard with a bar chart "
+                 "and result table.",
+                 "logistics_qa.csv", LOGISTICS, "hub_region", "delay_hours",
+                 deep, False, False),
+                ("analytical_report", "deep",
+                 "Create an analytical report comparing mean delay_hours "
+                 "by hub_region. "
+                 "Include both actual means as findings, a bar chart and result table.",
+                 "logistics_qa.csv", LOGISTICS, "hub_region", "delay_hours",
+                 deep, False, False),
+                ("report_refinement", "deep",
+                 "Refine the previous analytical report using read-only SQL, excluding "
+                 "flagged = 1. Recalculate both means and update the bar chart "
+                 "and table.",
+                 "logistics_qa.csv", LOGISTICS, "hub_region", "delay_hours",
+                 deep, False, True),
+            ])
         history = []
+        previous_report = None
         for name, mode, question, file, data, group, metric, limit, chart, sql in (
             plans[:1] if args.quick else plans
         ):
-            if name != "filtered_followup":
+            current = json_request(base + "/api/v1/llm/settings")
+            if (current.get("active_provider") != pid
+                or current.get("active_model") != model
+                or current.get("endpoints", {}).get(pid) != endpoint):
+                report["blocked"] = "Provider configuration changed during QA"
+                return exit_code
+            if name not in {"filtered_followup", "report_refinement"}:
                 history = []
                 conversation = uuid.uuid4().hex
             print(f"[{mode}] {name} ...", flush=True)
+            if name == "report_refinement" and previous_report:
+                question += f" Update report ID {previous_report['id']}."
             turn = run_turn(
-                base, mode, question, file, data, conversation, history, limit
+                base, mode, question, file, data, conversation, history, limit,
+                active_artifacts=[previous_report] if name == "report_refinement"
+                and previous_report else None,
             )
+            expected = expected_means(data, group, metric, filtered=sql)
             result = summarize(
-                turn, name, mode, expected_means(data, group, metric, filtered=sql),
-                metric, chart=chart, sql=sql,
+                turn, name, mode, expected, metric, chart=chart, sql=sql,
             )
+            if name == "hypothesis_dashboard":
+                result["checks"]["hypothesis_criterion"] = hypothesis_matches(
+                    turn, expected, metric
+                )
+                result["checks"]["dashboard"] = dashboard_matches(
+                    turn, expected, metric, group
+                )
+            elif name in {"analytical_report", "report_refinement"}:
+                result["checks"]["structured_report"] = report_matches(
+                    turn, expected, metric, group,
+                    previous=previous_report if name == "report_refinement" else None,
+                )
+                if name == "analytical_report":
+                    previous_report = next((art for art, version in
+                                           current_versions(turn, "report")
+                                           if version.get("report")), None)
+                else:
+                    result["checks"]["previous_report_available"] = bool(
+                        previous_report
+                    )
+            result["checks"]["selected_model"] = (
+                turn.done.get("provider") == pid and turn.done.get("model") == model
+            )
+            result["passed"] = all(result["checks"].values())
             report["cases"].append(result)
             history.extend([
                 {"role": "user", "content": question},
