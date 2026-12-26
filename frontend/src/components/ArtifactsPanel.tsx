@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnalyticalReportView } from "./AnalyticalReportView";
 import { DashboardView } from "./DashboardView";
-import { PlotlyChart } from "./PlotlyChart";
+import { ChartExplorer, SnapshotTable } from "./ResultsExplorer";
 import type { ArtifactRecord, ArtifactVersion } from "../types/api";
 
 interface ArtifactsPanelProps {
@@ -113,7 +113,7 @@ export function ArtifactsPanel({
       <aside className={containerCls} aria-label="Interactive Artifacts panel">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--aae-border)] px-4 py-3">
         <div className="min-w-0">
-          <h2 className="truncate text-sm font-semibold text-[var(--aae-text)]">Artifacts</h2>
+          <h2 className="break-words text-sm font-semibold text-[var(--aae-text)]">Artifacts</h2>
           <p className="text-[11px] text-[var(--aae-text-muted)]">
             {artifacts.length === 0
               ? "Verified dashboards, charts, SQL, and reports appear here"
@@ -224,7 +224,7 @@ export function ArtifactsPanel({
             </div>
 
             {activeVersion.report && (
-              <AnalyticalReportView report={activeVersion.report} dark={dark}
+              <AnalyticalReportView key={`${activeArtifact.id}:${activeVersion.version}`} report={activeVersion.report} dark={dark}
                 expanded={fullscreen} historical={activeVersion.client_supplied === true} />
             )}
 
@@ -239,7 +239,7 @@ export function ArtifactsPanel({
             )}
 
             {activeVersion.figure && (
-              <PlotlyChart
+              <ChartExplorer key={`${activeArtifact.id}:${activeVersion.version}`}
                 figure={activeVersion.figure}
                 dark={dark}
                 height={fullscreen ? 520 : 320}
@@ -253,30 +253,8 @@ export function ArtifactsPanel({
             )}
 
             {activeVersion.table_data && (
-              <div className="overflow-x-auto rounded-xl border border-[var(--aae-border)]">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[var(--aae-bg)] text-[var(--aae-text-muted)]">
-                    <tr>
-                      {activeVersion.table_data.columns.map((col) => (
-                        <th key={col} className="whitespace-nowrap px-3 py-2 font-medium">
-                          {col}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--aae-border)]/70">
-                    {activeVersion.table_data.rows.slice(0, 50).map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {row.map((cell, cIdx) => (
-                          <td key={cIdx} className="whitespace-nowrap px-3 py-1.5 text-[var(--aae-text)]">
-                            {cell == null ? "—" : String(cell)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <SnapshotTable key={`${activeArtifact.id}:${activeVersion.version}`}
+                title="Result rows" table={activeVersion.table_data} />
             )}
 
             {activeVersion.markdown && (
