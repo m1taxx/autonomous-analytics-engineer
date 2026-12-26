@@ -366,11 +366,40 @@ export interface ArtifactTableData {
   truncated?: boolean;
 }
 
+export interface DashboardTile {
+  id: string;
+  kind: "metric" | "chart" | "table";
+  span: 1 | 2;
+  title: string;
+  source_step_id: string;
+  data_ref: string;
+  evidence_ids: string[];
+  snapshot_rows?: number;
+  display?: string;
+  metric?: string | null;
+  group?: string | null;
+  unit?: string | null;
+  conditions?: string | null;
+  figure?: PlotlyFigure;
+  chart_spec?: ChartSpec;
+  table_data?: ArtifactTableData;
+}
+
+export interface DashboardData {
+  title: string;
+  dataset?: string | null;
+  dataset_fingerprint?: string | null;
+  execution_id?: string | null;
+  tiles: DashboardTile[];
+}
+
 export interface ArtifactVersion {
   version: number;
   created_at: number;
   change_note: string;
   figure?: PlotlyFigure | null;
+  dashboard?: DashboardData;
+  client_supplied?: boolean;
   spec?: ChartSpec | null;
   table_data?: ArtifactTableData | null;
   sql?: string | null;
@@ -386,7 +415,7 @@ export interface ArtifactVersion {
   validation_issues?: string[];
 }
 
-export type ArtifactKind = "chart" | "table" | "sql" | "report";
+export type ArtifactKind = "chart" | "table" | "sql" | "report" | "dashboard";
 
 export interface ArtifactRecord {
   id: string;

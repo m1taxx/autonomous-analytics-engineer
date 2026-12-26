@@ -15,6 +15,7 @@ from aae.agent.artifacts import (
     compute_dataset_fingerprint,
     validate_and_build_plotly_figure,
 )
+from aae.agent.dashboard import build_dashboard, dashboard_context, requested_dashboard
 from aae.agent.handlers import TOOL_HANDLERS
 from aae.agent.hypotheses import evaluate_hypothesis_criterion
 from aae.agent.memory import MemoryScope
@@ -27,7 +28,7 @@ from aae.agent.schema import (
     build_warehouse_schema_metadata,
 )
 from aae.agent.text_to_sql import run_text_to_sql
-from aae.agent.tools import validate_tool_call
+from aae.agent.tools import validate_column_references, validate_tool_call
 from aae.analytics import AnalyticsTable
 from aae.llm import DisabledProvider, LLMProvider
 
@@ -431,7 +432,9 @@ def run_research_loop(
     consecutive_reuses = 0
     adaptive = research_mode in {"fast", "deep"}
     chart_requested = requested_chart(message)
-    allow_charts = research_mode != "fast" or chart_requested
+    dashboard_requested = requested_dashboard(message)
+    allow_dashboard = research_mode != "fast" or dashboard_requested
+    allow_charts = research_mode != "fast" or chart_requested or dashboard_requested
     terminal_reason: str | None = None
     explicitly_finished = False
     last_plan_s = 0.0
@@ -533,6 +536,10 @@ def run_research_loop(
         iterations += 1
         iter_started = time.perf_counter()
         step_timeout = max(0.5, active_budget.step_timeout(cfg.llm_timeout_s))
+        available_dashboard = (
+            dashboard_context(ctx, external=effective_ext) if allow_dashboard else None
+        )
+        dashboard_ready = bool(available_dashboard and available_dashboard["ready"])
         decision, err = decide_next_research_step(
             provider,
             message=message,
@@ -543,6 +550,7 @@ def run_research_loop(
             prior_errors=prior_errors or None,
             previous_results=previous_results,
             relationship_hints=relationship_hints,
+            dashboard_context=available_dashboard,
             timeout_s=step_timeout,
             cancel_event=active_budget.cancel_event,
             active_artifacts=active_artifacts,
@@ -556,6 +564,10 @@ def run_research_loop(
                     "mode": research_mode,
                     "allow_charts": allow_charts,
                     "chart_requested": chart_requested,
+                    "dashboard_requested": dashboard_requested,
+                    "allow_dashboard": allow_dashboard and dashboard_ready,
+                    "dashboard_ready": dashboard_ready,
+                    "dashboard_already_designed": bool(ctx.get("dashboard_specs")),
                     "chart_already_designed": bool(chart_specs),
                     "remaining_research_s": round(active_budget.remaining(), 1),
                     "remaining_decisions": cfg.max_iterations - iterations + 1,
@@ -698,6 +710,16 @@ def run_research_loop(
             dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
             state.set_completion_assessment(decision)
             assessment = state.completion_assessment or {}
+            if dashboard_requested and not ctx.get("dashboard_specs"):
+                missing = "Requested verified dashboard"
+                state.set_completion_assessment({
+                    **assessment,
+                    "evidence_sufficient": False,
+                    "needs_more_checks": True,
+                    "remaining_parts": [*(assessment.get("remaining_parts") or []),
+                                        missing],
+                })
+                assessment = state.completion_assessment or {}
             if adaptive and not state.evidence_ids:
                 state.set_completion_assessment({
                     **assessment,
@@ -715,7 +737,7 @@ def run_research_loop(
             ):
                 prior_errors.append(
                     "Completion rejected: unresolved requirements remain. "
-                    "Choose a new computation or requested chart, or explain "
+                    "Choose a new computation or requested visualization, or explain "
                     "a concrete blocker if no further check is possible."
                 )
                 _emit_timeline_step(
@@ -763,6 +785,53 @@ def run_research_loop(
                 research_state=state.to_compact_prompt_dict(),
                 completion_assessment=assessment,
             )
+
+        if action == "design_dashboard":
+            raw = decision["dashboard_spec"]
+            if not allow_dashboard:
+                dashboard, error = None, "Dashboard not permitted in this mode."
+            elif not dashboard_ready:
+                dashboard, error = None, (
+                    "No verified numeric chart source yet. Call an analytical tool "
+                    "to produce question-relevant grouped, distribution, or SQL "
+                    "results; profile counts alone are not a chart source."
+                )
+            else:
+                dashboard, error = build_dashboard(
+                    raw, ctx, active_artifacts=active_artifacts
+                )
+            step_id = f"step_{iterations}_{len(timeline_steps) + 1}_dashboard"
+            if dashboard is not None:
+                ctx["dashboard_specs"] = [raw]
+                state.record_artifact({
+                    "id": raw.get("target_artifact_id") or step_id,
+                    "kind": "dashboard", "title": dashboard["title"],
+                })
+                status = "ok"
+                summary = f"Designed dashboard with {len(dashboard['tiles'])} tiles."
+            else:
+                status = "warn"
+                summary = f"Dashboard rejected: {error}"
+                prior_errors.append(summary)
+            obs_dashboard = {
+                "step": len(observations) + 1, "step_id": step_id,
+                "tool": "design_dashboard", "status": status,
+                "summary": summary, "verified": False,
+            }
+            observations.append(obs_dashboard)
+            _emit_timeline_step(
+                timeline_steps, on_timeline_step, step_id=step_id,
+                action="design_dashboard", tool="design_dashboard", status=status,
+                duration_ms=int(round((time.perf_counter() - iter_started) * 1000)),
+                summary=summary, decision=decision,
+                warnings=[str(error)] if error else [],
+            )
+            if on_tool_event is not None:
+                on_tool_event(obs_dashboard)
+            if dashboard is not None and decision.get("finish_after"):
+                explicitly_finished = True
+                break
+            continue
 
         if action == "design_chart" and not allow_charts:
             terminal_reason = "Optional chart skipped in Fast mode; answer first."
@@ -844,6 +913,11 @@ def run_research_loop(
             if on_tool_event is not None:
                 on_tool_event(obs_chart)
             if status == "ok" and decision.get("finish_after") and executed_tools:
+                if dashboard_requested and not ctx.get("dashboard_specs"):
+                    prior_errors.append(
+                        "Design the requested dashboard before finishing."
+                    )
+                    continue
                 if adaptive and not state.evidence_ids:
                     prior_errors.append("Chart has no registered analytical evidence.")
                     continue
@@ -855,6 +929,21 @@ def run_research_loop(
         planned, val_err = validate_tool_call(decision["tool"], decision["params"])
         if val_err is not None or planned is None:
             prior_errors.append(val_err or "Tool validation failed.")
+            if retries < cfg.max_plan_retries:
+                retries += 1
+                continue
+            break
+
+        column_error = validate_column_references(planned, table.columns)
+        if column_error:
+            prior_errors.append(column_error)
+            _emit_timeline_step(
+                timeline_steps, on_timeline_step,
+                step_id=f"step_{iterations}_{len(timeline_steps) + 1}_column_check",
+                action="planning", status="warn", duration_ms=plan_duration_ms,
+                tool=planned.tool, params=planned.params, summary=column_error,
+                decision=decision, warnings=[column_error],
+            )
             if retries < cfg.max_plan_retries:
                 retries += 1
                 continue
@@ -945,7 +1034,9 @@ def run_research_loop(
                 if adaptive:
                     prior_errors.append(
                         "Result already available; inspect reused evidence. "
-                        "Return finish if sufficient, otherwise choose a new check."
+                        + ("Choose a new numeric computation for the dashboard."
+                           if dashboard_requested and not ctx.get("dashboard_specs")
+                           else "Return finish if sufficient, or choose a new check.")
                     )
                 if consecutive_reuses >= 2:
                     if adaptive:
@@ -1233,6 +1324,9 @@ def run_research_loop(
         if on_tool_event is not None:
             on_tool_event(obs)
         if status == "ok" and decision.get("finish_after") and criterion_checked:
+            if dashboard_requested and not ctx.get("dashboard_specs"):
+                prior_errors.append("Design the requested dashboard before finishing.")
+                continue
             if adaptive and not state.evidence_ids:
                 prior_errors.append(
                     "No validated evidence registered; continue research."

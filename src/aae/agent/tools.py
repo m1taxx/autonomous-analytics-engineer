@@ -1,5 +1,6 @@
 """Typed, allowlisted tool registry with strict Pydantic validation."""
 
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -160,3 +161,37 @@ def validate_tool_call(
         return None, f"Invalid parameter '{loc}' for '{normalized}': {first['msg']}"
 
     return PlannedToolCall(tool=normalized, params=validated.model_dump()), None
+
+
+# These tools address the primary attached table, not arbitrary SQL expressions.
+COLUMN_PARAMETERS: dict[str, tuple[str, ...]] = {
+    "filter": ("column",),
+    "group_agg": ("group_by", "metric"),
+    "distribution": ("column",),
+    "correlation_matrix": ("columns",),
+    "segment_compare": ("segment_column", "metric_column"),
+    "linear_regression": ("x_column", "y_column"),
+    "time_series": ("time_column", "metric_column"),
+}
+
+
+def validate_column_references(
+    call: PlannedToolCall, columns: Sequence[str],
+) -> str | None:
+    """Reject nonexistent primary-table columns before tool execution."""
+    available = set(columns)
+    for key in COLUMN_PARAMETERS.get(call.tool, ()):
+        raw = call.params.get(key)
+        values = raw if isinstance(raw, list) else [raw]
+        for value in values:
+            if value is None:
+                continue
+            if value not in available:
+                names = ", ".join(str(col) for col in columns[:60])
+                return (
+                    f"Invalid column reference for {call.tool}.{key}: {value!r}. "
+                    f"Use an exact primary-table column name from: {names}. "
+                    "Aggregation functions belong in their separate parameters, "
+                    "not in column names. Select a corrected computation."
+                )
+    return None

@@ -214,3 +214,7 @@ Local isolated smoke checks and the focused frontend suite passed. Full backend
 pytest and real Ollama/cloud runs for this change are not yet measured; they
 remain distinct from prior real-model results. A criterion outcome is not a
 statistical significance result, or evidence of a causal relationship.
+
+## AI Dashboard Builder (PR)
+
+The planner now composes bounded, provenance-bound analytical dashboards. Offline regression tests cover source isolation, fabricated values, versioning, and mock-provider sync/SSE; frontend tests cover rendering and local table filtering. Focused smoke tests and TypeScript checks were run in a staged environment. Full CI and real-model dashboard quality/latency remain to be measured; no weak-model tuning or new performance claims.
