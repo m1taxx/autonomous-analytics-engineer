@@ -6,10 +6,16 @@ import json
 import queue
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
-from aae.agent.evidence import EvidenceStore, populate_evidence_from_payload
+from aae.agent.artifacts import ChartSpec, build_artifacts_from_turn
+from aae.agent.evidence import (
+    EvidenceStore,
+    merge_research_evidence,
+    populate_evidence_from_payload,
+)
 from aae.agent.graph import (
     _deterministic_plan,
     run_agent_turn,
@@ -28,6 +34,7 @@ from aae.agent.research_runner import (
     ResearchLoopResult,
     _snapshot_tool_ctx,
     extract_structured_observation,
+    requested_chart,
     run_research_loop,
 )
 from aae.agent.synthesis import synthesize_research_answer
@@ -69,6 +76,9 @@ def _build_research_payload(
     ctx = result.ctx
     return {
         "source_name": table.source_name,
+        "dataset_fingerprint": str(ctx.get("dataset_fingerprint") or "") or None,
+        "execution_id": str(ctx.get("execution_id") or "") or None,
+        "research_scope": str(ctx.get("research_scope") or "") or None,
         "rows": ctx.get("rows", len(table.rows)),
         "columns": ctx.get("columns", len(table.columns)),
         "duplicate_rows": ctx.get("duplicate_rows", 0),
@@ -86,13 +96,94 @@ def _build_research_payload(
     }
 
 
+def _append_claim_timeline_steps(
+    result: ResearchLoopResult,
+    synthesis: Any,
+) -> list[dict[str, Any]]:
+    """Append verified/rejected claim steps to timeline and return them."""
+    added: list[dict[str, Any]] = []
+    if getattr(synthesis, "claims_verified", None):
+        v_idx = len(result.timeline_steps) + 1
+        step = {
+            "step_id": f"step_synth_verified_claims_{v_idx}",
+            "index": v_idx,
+            "action": "verify_claims",
+            "tool": None,
+            "params": None,
+            "status": "verified_claim",
+            "duration_ms": 0,
+            "summary": (
+                f"{len(synthesis.claims_verified)} structured claim(s) verified "
+                "against EvidenceStore."
+            ),
+            "verified": True,
+        }
+        result.timeline_steps.append(step)
+        added.append(step)
+    if getattr(synthesis, "claims_rejected", None):
+        r_idx = len(result.timeline_steps) + 1
+        step = {
+            "step_id": f"step_synth_rejected_claims_{r_idx}",
+            "index": r_idx,
+            "action": "verify_claims",
+            "tool": None,
+            "params": None,
+            "status": "rejected_claim",
+            "duration_ms": 0,
+            "summary": (
+                f"{len(synthesis.claims_rejected)} structured claim(s) rejected "
+                "during verification."
+            ),
+            "warnings": [
+                f"{r.get('reason')}: {r.get('detail')}"
+                for r in synthesis.claims_rejected[:4]
+            ],
+            "verified": False,
+        }
+        result.timeline_steps.append(step)
+        added.append(step)
+    return added
+
+
 def _needs_deep_research_hint(result: ResearchLoopResult) -> bool:
-    if not result.executed_tools:
+    if not result.executed_tools or result.plan_mode in {
+        "incomplete_research", "research_incomplete", "budget_exhausted"
+    }:
         return True
     for rec in result.tool_records:
         if rec.status == "error" or rec.summary.startswith("Skipped "):
             return True
     return False
+
+
+def _record_missing_chart(
+    result: ResearchLoopResult, artifacts: list[dict[str, Any]], question: str
+) -> str:
+    """Check the requested artifact after server-side chart validation."""
+    if not requested_chart(question) or result.clarifying_question:
+        return ""
+    if any(
+        art.get("kind") == "chart"
+        and art.get("versions")
+        and art["versions"][-1].get("verified") is True
+        for art in artifacts
+    ):
+        return ""
+    assessment = dict(result.completion_assessment or {})
+    remaining = list(assessment.get("remaining_parts") or [])
+    if "Requested verified visualization" not in remaining:
+        remaining.append("Requested verified visualization")
+    assessment.update(
+        remaining_parts=remaining, evidence_sufficient=False, needs_more_checks=True
+    )
+    result.completion_assessment = assessment
+    if result.research_state is not None:
+        result.research_state["completion_assessment"] = assessment
+    if result.plan_mode == "llm_research":
+        result.plan_mode = "research_incomplete"
+    if _CYRILLIC_RE.search(question):
+        return "\n\nЗапрошенный проверенный график не был построен."
+    return "\n\nThe requested verified chart was not produced."
 
 
 def _deep_research_hint_text(question: str) -> str:
@@ -257,6 +348,26 @@ def run_deterministic_fast_tools(
     )
 
 
+def _collect_chart_specs(
+    result: ResearchLoopResult,
+    synthesis_spec: dict[str, Any] | None,
+) -> list[ChartSpec]:
+    specs: list[ChartSpec] = []
+    seen: set[str] = set()
+    for raw in [*result.chart_specs, *([synthesis_spec] if synthesis_spec else [])]:
+        if not isinstance(raw, dict):
+            continue
+        spec, err = ChartSpec.from_dict(raw)
+        if spec is None or err is not None:
+            continue
+        sig = json.dumps(spec.to_dict(), sort_keys=True, ensure_ascii=False)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        specs.append(spec)
+    return specs
+
+
 def run_live_research_turn(
     table: AnalyticsTable,
     message: str,
@@ -269,12 +380,13 @@ def run_live_research_turn(
     extra_tables: dict[str, AnalyticsTable] | None = None,
     memory: Any = None,
     cancel_event: threading.Event | None = None,
+    active_artifacts: list[dict[str, Any]] | None = None,
     allow_external: bool = False,
     usage_sink: Any = None,
     limit_tracker: Any = None,
     max_output_tokens: int | None = None,
 ) -> dict[str, Any]:
-    """Run Fast (deterministic tools + max 1 LLM call) or Deep LLM-first mode."""
+    """Run Deterministic (0 LLM), Fast (1 LLM call), or Deep LLM-first mode."""
     mode_enabled = bool(research_mode)
     mode_name = normalize_research_mode(
         research_mode if isinstance(research_mode, str) else "fast"
@@ -284,6 +396,23 @@ def run_live_research_turn(
         timeout_s=active_limits.timeout_s,
         cancel_event=cancel_event or threading.Event(),
     )
+    if mode_name == "deterministic":
+        resp = run_agent_turn(
+            table,
+            message,
+            history=history,
+            limits=active_limits,
+            use_llm=False,
+            llm_provider_factory=None,
+            extra_tables=extra_tables,
+            memory=memory,
+        )
+        resp["research_mode"] = "deterministic"
+        resp.setdefault("timeline", [])
+        resp.setdefault("artifacts", [])
+        resp.setdefault("artifact_warnings", [])
+        return resp
+
     provider = (
         _resolve_local_provider(
             use_llm=use_llm,
@@ -294,7 +423,7 @@ def run_live_research_turn(
         else None
     )
     if provider is None:
-        return run_agent_turn(
+        resp = run_agent_turn(
             table,
             message,
             history=history,
@@ -304,40 +433,40 @@ def run_live_research_turn(
             extra_tables=extra_tables,
             memory=memory,
         )
+        resp.setdefault("timeline", [])
+        resp.setdefault("artifacts", [])
+        resp.setdefault("artifact_warnings", [])
+        return resp
 
-    if mode_name == "fast":
-        result = run_deterministic_fast_tools(
-            table,
-            message,
-            warehouse_tables=extra_tables,
-            history=history,
-            budget=budget,
-            memory=memory,
-        )
-        max_repairs = 0
-    else:
-        result = run_research_loop(
-            table,
-            message,
-            provider=provider,
-            warehouse_tables=extra_tables,
-            history=history,
-            limits=active_limits,
-            budget=budget,
-            memory=memory,
-            allow_external=allow_external,
-            usage_sink=usage_sink,
-            limit_tracker=limit_tracker,
-            max_output_tokens=max_output_tokens,
-        )
-        max_repairs = 1
+    result = run_research_loop(
+        table,
+        message,
+        provider=provider,
+        warehouse_tables=extra_tables,
+        history=history,
+        limits=active_limits,
+        budget=budget.research_window(
+            active_limits.llm_timeout_s,
+            reserve_fraction=0.45 if mode_name == "fast" else 0.35,
+        ),
+        memory=memory,
+        active_artifacts=active_artifacts,
+        allow_external=allow_external,
+        usage_sink=usage_sink,
+        limit_tracker=limit_tracker,
+        max_output_tokens=max_output_tokens,
+        research_mode=mode_name,
+    )
+    max_repairs = 0 if mode_name == "fast" else 1
 
     if (
         result.used_fallback
         and not result.clarifying_question
-        and (result.plan_mode not in {"cancelled", "budget_exhausted"})
+        and result.plan_mode not in {
+            "cancelled", "budget_exhausted", "research_incomplete"
+        }
     ):
-        return run_agent_turn(
+        resp = run_agent_turn(
             table,
             message,
             history=history,
@@ -347,10 +476,22 @@ def run_live_research_turn(
             extra_tables=extra_tables,
             memory=memory,
         )
+        resp["fallback_reason"] = result.fallback_reason
+        resp["verified"] = False
+        resp["used_fallback"] = True
+        resp.setdefault("timeline", result.timeline_steps)
+        resp.setdefault("artifacts", [])
+        resp.setdefault("artifact_warnings", [])
+        return resp
 
     payload = _build_research_payload(table, result)
     store = EvidenceStore()
     populate_evidence_from_payload(store, payload, result.executed_tools)
+    store = merge_research_evidence(
+        store, result.ctx.get("step_evidence", {}),
+        execution_id=payload.get("execution_id"),
+        dataset_fingerprint=payload.get("dataset_fingerprint"),
+    )
     checks: list[ValidationCheck] = []
     validation_ok = False
     if result.executed_tools:
@@ -373,7 +514,9 @@ def run_live_research_turn(
         history=history,
         timeout_s=active_limits.llm_timeout_s,
         max_repair_attempts=max_repairs,
+        allow_optional_chart=mode_name != "fast" or requested_chart(message),
         budget=budget,
+        active_artifacts=active_artifacts,
         allow_external=allow_external,
         usage_sink=usage_sink,
         limit_tracker=limit_tracker,
@@ -389,13 +532,43 @@ def run_live_research_turn(
         validation_ok
         and synthesis.verified
         and not result.clarifying_question
-        and result.plan_mode != "cancelled"
+        and result.plan_mode not in {
+            "cancelled",
+            "budget_exhausted",
+            "research_incomplete",
+            "incomplete_research",
+        }
+        and synthesis.mode not in {"cancelled", "budget_exhausted", "timeout"}
     )
     fallback_reason = synthesis.fallback_reason or result.fallback_reason
+
+    _append_claim_timeline_steps(result, synthesis)
+
+    chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
+    artifacts, artifact_warnings = build_artifacts_from_turn(
+        ctx=result.ctx,
+        chart_specs=chart_specs,
+        reply_text=reply_text,
+        active_artifacts=active_artifacts,
+        change_note=message[:120] or "Follow-up update",
+        evidence_store=store,
+    )
+    missing_chart = _record_missing_chart(result, artifacts, message)
+    if missing_chart:
+        is_verified = False
+        reply_text += missing_chart
+        fallback_reason = fallback_reason or "requested_chart_not_verified"
+    charts_out = list(result.ctx.get("charts") or [])
+    for art in artifacts:
+        if art.get("kind") == "chart" and art.get("versions"):
+            latest = art["versions"][-1]
+            if isinstance(latest, dict) and latest.get("figure"):
+                charts_out.append(latest["figure"])
 
     return {
         "reply": reply_text,
         "source_name": table.source_name,
+        "dataset_fingerprint": payload.get("dataset_fingerprint"),
         "rows": payload["rows"],
         "columns": payload["columns"],
         "plan_mode": result.plan_mode,
@@ -405,6 +578,8 @@ def run_live_research_turn(
         "synthesis_repaired": synthesis.used_repair,
         "partial_preserved": synthesis.partial_preserved,
         "diagnostics": synthesis.diagnostics,
+        "claims_verified": synthesis.claims_verified,
+        "claims_rejected": synthesis.claims_rejected,
         "has_hypotheses": synthesis.has_hypotheses,
         "has_recommendations": synthesis.has_recommendations,
         "iterations": result.iterations,
@@ -418,7 +593,12 @@ def run_live_research_turn(
         "cancelled": result.plan_mode == "cancelled",
         "clarifying_question": result.clarifying_question,
         "evidence": store.to_list(),
-        "charts": result.ctx.get("charts") or [],
+        "charts": charts_out,
+        "artifacts": artifacts,
+        "artifact_warnings": artifact_warnings,
+        "timeline": result.timeline_steps,
+        "research_state": result.research_state,
+        "completion_assessment": result.completion_assessment,
         "workspace_results": payload["workspace_results"],
         "used_fallback": result.used_fallback or synthesis.used_fallback,
         "fallback_reason": fallback_reason,
@@ -441,12 +621,13 @@ def stream_live_research(
     memory: Any = None,
     cancel_event: threading.Event | None = None,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+    active_artifacts: list[dict[str, Any]] | None = None,
     allow_external: bool = False,
     usage_sink: Any = None,
     limit_tracker: Any = None,
     max_output_tokens: int | None = None,
 ) -> Iterator[str]:
-    """Stream non-buffered SSE events for Fast (60s) or Deep (120s) mode."""
+    """Stream non-buffered SSE events for Deterministic, Fast, or Deep mode."""
     mode_enabled = bool(research_mode)
     mode_name = normalize_research_mode(
         research_mode if isinstance(research_mode, str) else "fast"
@@ -456,6 +637,19 @@ def stream_live_research(
         timeout_s=active_limits.timeout_s,
         cancel_event=cancel_event or threading.Event(),
     )
+    if mode_name == "deterministic":
+        yield from stream_agent_live(
+            table,
+            message,
+            history=history,
+            limits=active_limits,
+            use_llm=False,
+            llm_provider_factory=None,
+            extra_tables=extra_tables,
+            memory=memory,
+        )
+        return
+
     provider = (
         _resolve_local_provider(
             use_llm=use_llm,
@@ -466,11 +660,12 @@ def stream_live_research(
         else None
     )
     if provider is None:
+        fallback_limits = research_mode_limits("deterministic", base=active_limits)
         yield from stream_agent_live(
             table,
             message,
             history=history,
-            limits=active_limits,
+            limits=fallback_limits,
             use_llm=use_llm,
             llm_provider_factory=llm_provider_factory,
             extra_tables=extra_tables,
@@ -482,7 +677,7 @@ def stream_live_research(
     yield _sse(
         "plan",
         {
-            "mode": "fast_deterministic" if mode_name == "fast" else "llm_research",
+            "mode": "llm_research_fast" if mode_name == "fast" else "llm_research",
             "research_mode": mode_name,
             "timeout_s": active_limits.timeout_s,
             "iterations": 0,
@@ -508,43 +703,59 @@ def stream_live_research(
                 "tool",
                 {
                     "tool": tool_name,
+                    "step_id": obs.get("step_id"),
                     "status": obs.get("status", "ok"),
                     "summary": obs.get("summary", ""),
+                    "duration_ms": obs.get("duration_ms"),
                     "verified": False,
                 },
             )
         )
 
+    def _on_timeline_step(step: dict[str, Any]) -> None:
+        events_q.put(("timeline_step", step))
+
     def _run_worker() -> None:
         try:
-            if mode_name == "fast":
-                res = run_deterministic_fast_tools(
-                    table,
-                    message,
-                    warehouse_tables=extra_tables,
-                    history=history,
-                    budget=budget,
-                    memory=memory,
-                    on_tool_event=_on_tool,
-                )
-            else:
-                res = run_research_loop(
-                    table,
-                    message,
-                    provider=provider,
-                    warehouse_tables=extra_tables,
-                    history=history,
-                    limits=active_limits,
-                    budget=budget,
-                    memory=memory,
-                    on_tool_event=_on_tool,
-                    allow_external=allow_external,
-                    usage_sink=usage_sink,
-                    limit_tracker=limit_tracker,
-                    max_output_tokens=max_output_tokens,
-                )
+            res = run_research_loop(
+                table,
+                message,
+                provider=provider,
+                warehouse_tables=extra_tables,
+                history=history,
+                limits=active_limits,
+                budget=budget.research_window(
+                    active_limits.llm_timeout_s,
+                    reserve_fraction=0.45 if mode_name == "fast" else 0.35,
+                ),
+                memory=memory,
+                on_tool_event=_on_tool,
+                on_timeline_step=_on_timeline_step,
+                active_artifacts=active_artifacts,
+                allow_external=allow_external,
+                usage_sink=usage_sink,
+                limit_tracker=limit_tracker,
+                max_output_tokens=max_output_tokens,
+                research_mode=mode_name,
+            )
             holder["result"] = res
         except Exception as exc:
+            events_q.put(
+                (
+                    "timeline_step",
+                    {
+                        "step_id": "step_error",
+                        "index": 999,
+                        "action": "error",
+                        "tool": None,
+                        "status": "error",
+                        "duration_ms": int(round(budget.elapsed() * 1000)),
+                        "summary": str(exc),
+                        "warnings": [str(exc)],
+                        "verified": False,
+                    },
+                )
+            )
             events_q.put(("error", {"message": str(exc)}))
         finally:
             events_q.put(("__loop_done__", None))
@@ -601,13 +812,20 @@ def stream_live_research(
                 llm_provider_factory=llm_provider_factory,
                 extra_tables=extra_tables,
                 memory=memory,
+                fallback_reason=result.fallback_reason,
             )
             return
 
         yield _sse("phase", {"phase": "validating", "label": "Validating results"})
+        val_started = time.perf_counter()
         payload = _build_research_payload(table, result)
         store = EvidenceStore()
         populate_evidence_from_payload(store, payload, result.executed_tools)
+        store = merge_research_evidence(
+            store, result.ctx.get("step_evidence", {}),
+            execution_id=payload.get("execution_id"),
+            dataset_fingerprint=payload.get("dataset_fingerprint"),
+        )
         if store.all():
             yield _sse("evidence", {"items": store.to_list()})
 
@@ -619,8 +837,24 @@ def stream_live_research(
             )
             for check in checks:
                 yield _sse("validation", check.to_dict())
+        val_step = {
+            "step_id": f"step_validating_{len(result.timeline_steps) + 1}",
+            "index": len(result.timeline_steps) + 1,
+            "action": "validating",
+            "tool": None,
+            "status": "ok" if validation_ok else "warn",
+            "duration_ms": int(round((time.perf_counter() - val_started) * 1000)),
+            "summary": (
+                f"Validated {len(checks)} check(s) across "
+                f"{len(result.executed_tools)} tool(s)."
+            ),
+            "verified": validation_ok,
+        }
+        result.timeline_steps.append(val_step)
+        yield _sse("timeline_step", val_step)
 
         yield _sse("phase", {"phase": "generating", "label": "Generating answer"})
+        gen_started = time.perf_counter()
         synth_q: queue.Queue[tuple[str, Any]] = queue.Queue()
         synth_holder: dict[str, Any] = {}
         max_repairs = 0 if mode_name == "fast" else 1
@@ -643,8 +877,12 @@ def stream_live_research(
                     history=history,
                     timeout_s=active_limits.llm_timeout_s,
                     max_repair_attempts=max_repairs,
+                    allow_optional_chart=(
+                        mode_name != "fast" or requested_chart(message)
+                    ),
                     budget=budget,
                     on_token=_on_token,
+                    active_artifacts=active_artifacts,
                     allow_external=allow_external,
                     usage_sink=usage_sink,
                     limit_tracker=limit_tracker,
@@ -670,19 +908,86 @@ def stream_live_research(
 
         synthesis = synth_holder.get("result")
         if synthesis is None or budget.is_cancelled():
+            was_cancelled = budget.is_cancelled()
+            cancel_step = {
+                "step_id": f"step_cancelled_{len(result.timeline_steps) + 1}",
+                "index": len(result.timeline_steps) + 1,
+                "action": "cancelled" if was_cancelled else "error",
+                "tool": None,
+                "status": "warn" if was_cancelled else "error",
+                "duration_ms": int(round((time.perf_counter() - gen_started) * 1000)),
+                "summary": (
+                    "Generation cancelled by user."
+                    if was_cancelled
+                    else "Synthesis interrupted before completion."
+                ),
+                "verified": False,
+            }
+            result.timeline_steps.append(cancel_step)
+            yield _sse("timeline_step", cancel_step)
+            chart_specs = _collect_chart_specs(result, None)
+            artifacts, artifact_warnings = build_artifacts_from_turn(
+                ctx=result.ctx,
+                chart_specs=chart_specs,
+                reply_text="",
+                active_artifacts=active_artifacts,
+                change_note=message[:120] or "Partial results",
+                evidence_store=store,
+            )
+            for art in artifacts:
+                yield _sse("artifact", art)
             yield _sse(
                 "done",
                 {
                     "source_name": table.source_name,
-                    "plan_mode": "cancelled",
+                    "dataset_fingerprint": payload.get("dataset_fingerprint"),
+                    "plan_mode": "cancelled" if was_cancelled else result.plan_mode,
                     "research_mode": mode_name,
-                    "cancelled": True,
+                    "cancelled": was_cancelled,
                     "verified": False,
                     "validation_ok": False,
                     "elapsed_s": round(budget.elapsed(), 3),
+                    "timeline": result.timeline_steps,
+                    "artifacts": artifacts,
+                    "artifact_warnings": artifact_warnings,
                 },
             )
             return
+
+        is_incomplete = synthesis.mode in {
+            "budget_exhausted",
+            "cancelled",
+            "timeout",
+        }
+        gen_status = (
+            "warn"
+            if (
+                is_incomplete
+                or synthesis.used_fallback
+                or not synthesis.verified
+                or result.plan_mode in {"research_incomplete", "incomplete_research"}
+            )
+            else "ok"
+        )
+        gen_summary = (
+            "Synthesis incomplete (budget_exhausted); verified tool artifacts kept."
+            if synthesis.mode == "budget_exhausted"
+            else f"Synthesis finished ({synthesis.mode})."
+        )
+        gen_step = {
+            "step_id": f"step_generating_{len(result.timeline_steps) + 1}",
+            "index": len(result.timeline_steps) + 1,
+            "action": "generating",
+            "tool": None,
+            "status": gen_status,
+            "duration_ms": int(round((time.perf_counter() - gen_started) * 1000)),
+            "summary": gen_summary,
+            "verified": bool(synthesis.verified and not is_incomplete),
+        }
+        result.timeline_steps.append(gen_step)
+        yield _sse("timeline_step", gen_step)
+        for claim_step in _append_claim_timeline_steps(result, synthesis):
+            yield _sse("timeline_step", claim_step)
 
         for check in synthesis.checks:
             yield _sse("validation", check.to_dict())
@@ -693,9 +998,32 @@ def stream_live_research(
             final_text += _deep_research_hint_text(message)
 
         is_verified = bool(
-            validation_ok and synthesis.verified and not result.clarifying_question
+            validation_ok
+            and synthesis.verified
+            and not result.clarifying_question
+            and result.plan_mode not in {
+                "cancelled",
+                "budget_exhausted",
+                "research_incomplete",
+                "incomplete_research",
+            }
+            and not is_incomplete
         )
         fallback_reason = synthesis.fallback_reason or result.fallback_reason
+        chart_specs = _collect_chart_specs(result, synthesis.chart_spec)
+        artifacts, artifact_warnings = build_artifacts_from_turn(
+            ctx=result.ctx,
+            chart_specs=chart_specs,
+            reply_text=final_text,
+            active_artifacts=active_artifacts,
+            change_note=message[:120] or "Follow-up update",
+            evidence_store=store,
+        )
+        missing_chart = _record_missing_chart(result, artifacts, message)
+        if missing_chart:
+            is_verified = False
+            final_text += missing_chart
+            fallback_reason = fallback_reason or "requested_chart_not_verified"
         if synthesis.streamed_preliminary:
             if (
                 synthesis.used_repair
@@ -723,10 +1051,14 @@ def stream_live_research(
                 {"text": final_text, "verified": is_verified, "preliminary": False},
             )
 
+        for art in artifacts:
+            yield _sse("artifact", art)
+
         yield _sse(
             "done",
             {
                 "source_name": table.source_name,
+                "dataset_fingerprint": payload.get("dataset_fingerprint"),
                 "rows": payload["rows"],
                 "columns": payload["columns"],
                 "plan_mode": result.plan_mode,
@@ -736,6 +1068,8 @@ def stream_live_research(
                 "synthesis_repaired": synthesis.used_repair,
                 "partial_preserved": synthesis.partial_preserved,
                 "diagnostics": synthesis.diagnostics,
+                "claims_verified": synthesis.claims_verified,
+                "claims_rejected": synthesis.claims_rejected,
                 "has_hypotheses": synthesis.has_hypotheses,
                 "has_recommendations": synthesis.has_recommendations,
                 "iterations": result.iterations,
@@ -749,6 +1083,11 @@ def stream_live_research(
                 "elapsed_s": round(budget.elapsed(), 3),
                 "provider": getattr(provider, "provider_name", "ollama"),
                 "model": getattr(provider, "model", "local"),
+                "timeline": result.timeline_steps,
+                "research_state": result.research_state,
+                "completion_assessment": result.completion_assessment,
+                "artifacts": artifacts,
+                "artifact_warnings": artifact_warnings,
             },
         )
     except GeneratorExit:

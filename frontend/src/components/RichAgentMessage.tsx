@@ -186,14 +186,25 @@ export function RichAgentMessage({ message, dark, active, onRetry }: {
   const evidence = message.evidence ?? [];
   const diagnostics = message.meta?.diagnostics ?? [];
   const comparison = retentionComparison(evidence);
-  const failed = message.meta?.validation_ok === false || message.meta?.verified === false || message.validation?.some((c) => c.status === "error");
-  const warned = message.validation?.some((c) => c.status === "warn");
+  const isBudgetExhausted =
+    message.meta?.synthesis_mode === "budget_exhausted" ||
+    message.meta?.plan_mode === "budget_exhausted" ||
+    message.meta?.fallback_reason === "budget_exhausted";
+  const failed =
+    !isBudgetExhausted &&
+    (message.meta?.validation_ok === false ||
+      message.meta?.verified === false ||
+      message.validation?.some((c) => c.status === "error"));
+  const warned =
+    isBudgetExhausted || message.validation?.some((c) => c.status === "warn");
   const done = Boolean(message.meta) && !message.interrupted && !active;
   const isPreliminary = Boolean(message.preliminary && message.content && !done);
   const fallbackReason =
     done && message.meta?.used_fallback && message.meta?.fallback_reason && message.meta.fallback_reason !== "deterministic"
       ? fallbackReasonLabel(message.meta.fallback_reason)
-      : null;
+      : isBudgetExhausted
+        ? fallbackReasonLabel("budget_exhausted")
+        : null;
   const compact = message.meta?.response_mode === "compact";
   const clarification = message.meta?.response_mode === "clarification";
   const rich = done && !failed && !clarification;

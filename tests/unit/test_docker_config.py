@@ -153,3 +153,23 @@ def test_ci_includes_docker_amd64_and_arm64_jobs() -> None:
         and "type=gha" in str(step.get("with", {}).get("cache-from", ""))
         for step in arm64_steps
     )
+
+
+def test_gateway_config_has_writable_persistent_volume() -> None:
+    data = yaml.safe_load(_read_text("docker-compose.yml"))
+    api = data["services"]["api"]
+    assert "aae_config:/var/lib/aae-config" in api["volumes"]
+    assert api["environment"]["AAE_CONFIG_DIR"].endswith("/var/lib/aae-config}")
+    assert "chown aae:aae /var/lib/aae-config" in _read_text("Dockerfile")
+
+
+def test_gateway_env_honors_separate_llm_timeout(monkeypatch) -> None:
+    from aae.llm.config import GatewaySettings
+
+    monkeypatch.setenv("AAE_FAST_BUDGET_S", "120")
+    monkeypatch.setenv("AAE_DEEP_BUDGET_S", "360")
+    monkeypatch.setenv("AAE_LLM_TIMEOUT_S", "100")
+    settings = GatewaySettings.from_env()
+    assert settings.fast_budget_s == 120
+    assert settings.deep_budget_s == 360
+    assert settings.timeout_s == 100

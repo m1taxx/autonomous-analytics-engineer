@@ -66,7 +66,7 @@ class OllamaProvider:
             streaming=True,
             model_listing=True,
             tool_calling=False,
-            json_mode=False,
+            json_mode=True,
             is_local=True,
             requires_api_key=False,
             supports_custom_endpoint=True,
@@ -135,7 +135,11 @@ class OllamaProvider:
             "stream": stream,
             "keep_alive": request.keep_alive or self.keep_alive,
         }
+        if request.response_schema is not None:
+            body["format"] = request.response_schema
         options: dict[str, Any] = {}
+        if request.temperature is not None:
+            options["temperature"] = request.temperature
         if request.num_predict is not None and request.num_predict > 0:
             options["num_predict"] = int(request.num_predict)
         if request.num_ctx is not None and request.num_ctx > 0:
@@ -191,6 +195,12 @@ class OllamaProvider:
         in_tok = _parse_token_count(data.get("prompt_eval_count"))
         out_tok = _parse_token_count(data.get("eval_count"))
         usage_known = "prompt_eval_count" in data or "eval_count" in data
+        raw_done = data.get("done_reason")
+        finish_reason = (
+            str(raw_done).strip()
+            if isinstance(raw_done, str) and raw_done.strip()
+            else None
+        )
         return LLMResponse(
             text=text.strip(),
             input_tokens=in_tok,
@@ -198,6 +208,7 @@ class OllamaProvider:
             estimated_cost_usd=0.0,
             cost_known=True,
             usage_known=usage_known,
+            finish_reason=finish_reason,
         )
 
     def generate_stream(

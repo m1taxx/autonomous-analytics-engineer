@@ -7,12 +7,22 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from aae.agent.evidence import EvidenceStore, resolve_evidence_refs
+from aae.agent.claims import (
+    extract_structured_claims,
+    render_structured_claims_natural,
+    validate_structured_claims,
+)
+from aae.agent.evidence import (
+    EvidenceStore,
+    populate_evidence_from_payload,
+    resolve_evidence_refs,
+)
 from aae.agent.graph import _build_evidence_reply
 from aae.agent.models import ValidationCheck
 from aae.agent.research_runner import ResearchLoopResult
 from aae.agent.validator import (
     _split_sentences,
+    check_statistical_conclusion,
     validate_synthesized_text,
     verify_claims_with_context,
 )
@@ -89,24 +99,6 @@ _RECOMMENDATION_RE = re.compile(
     re.IGNORECASE,
 )
 
-_STAT_SIGNIFICANT_RE = re.compile(
-    r"("
-    r"\bstatistically\s+significant\b|\bsignificant\s+difference\b|\bsignificantly\s+"
-    r"(?:higher|lower|better|worse|different|outperform\w*)\b|"
-    r"статистически\s+значим\w*|статистично\s+значущ\w*|"
-    r"значим\w*\s+различи\w*|значущ\w*\s+різниц\w*|"
-    r"значимо\s+(?:выше|ниже|лучше|хуже|отличается)|"
-    r"значуще\s+(?:вище|нижче|краще|гірше|відрізняється)"
-    r")",
-    re.IGNORECASE,
-)
-
-_STAT_NEGATION_RE = re.compile(
-    r"\b(not|no|never|without|insignificant|не|нет|ні|незначим\w*|незначущ\w*)\s+"
-    r"(?:\w+\s+){0,2}(?:statistically\s+|статистически\s+|статистично\s+)?$",
-    re.IGNORECASE,
-)
-
 _SYNTHESIS_PROMPT = (
     "You are an insightful senior data analyst answering the user's question in a "
     "natural, conversational style. "
@@ -115,6 +107,9 @@ _SYNTHESIS_PROMPT = (
     "Never switch unexpectedly to another language (for example, do not output "
     "Chinese characters unless `response_language` is Chinese). "
     "Keep the entire answer concise: 150-200 words maximum, no filler intros. "
+    "For a straightforward comparison, answer directly in two to four sentences. "
+    "Only include hypotheses or recommendations when they help answer the question; "
+    "do not treat the categories below as mandatory sections. "
     "Maintain dialogue context, explain what the data actually shows, and suggest "
     "useful next analyses instead of listing tool names. "
     "CORRELATION RULE: When a correlation entry has "
@@ -132,8 +127,29 @@ _SYNTHESIS_PROMPT = (
     "missing.\n"
     "3. Recommendations for next analytical steps using the localized recommendation "
     "or next-step label.\n"
+    "Never claim statistical significance unless an actual matching inference test "
+    "supports it; for descriptive comparisons say higher/lower, not significant. "
+    "If completion_assessment has remaining_parts or evidence_sufficient=false, "
+    "state what remains unanswered and do not imply a complete investigation. "
     "Never invent numbers, trends, units, or group winners, and never disguise an "
-    "unverified factual or statistical claim as a hypothesis."
+    "unverified factual or statistical claim as a hypothesis.\n"
+    "VISUALIZATION: Only when allow_optional_chart is true, append ONE fenced block "
+    "if a chart was explicitly requested or genuinely clarifies verified findings "
+    "at the very end using ```chart-spec ... ``` containing strict JSON with "
+    "`chart_type` (one of: line, bar, grouped_bar, stacked_bar, scatter, histogram, "
+    "box, heatmap, funnel), `data_ref`, `source_step_id` copied from observations, "
+    "`title`, `x_field`, `y_fields`, optional "
+    "`group_field`, `sort_by`, `sort_order`, `number_format`, `rationale`, and "
+    "`target_artifact_id` (only when updating an existing artifact). Do NOT write "
+    "HTML, JS, Python, or code.\n"
+    "STRUCTURED CLAIMS (preferred when making factual comparisons): You may return a "
+    "fenced ```claims ... ``` JSON block `{\"claims\": [{...}]}` where each item has "
+    "`claim_type` (`fact`, `comparison`, `hypothesis`, `recommendation`, or "
+    "`limitation`), `text` (using exact `[[ev_id]]` for factual values), and for "
+    "`fact`/`comparison` also `evidence_id`, `metric`, `group`, `conditions`, and "
+    "`unit` matching the provided evidence. Copy conditions exactly, including "
+    "any SQL fingerprint; never infer a filter from another step. Use the "
+    "step-scoped Evidence IDs from the evidence list."
 )
 
 _REPAIR_PROMPT = (
@@ -141,6 +157,10 @@ _REPAIR_PROMPT = (
     "Write strictly in `response_language` using localized `section_labels` "
     "(150-200 words maximum). "
     "Use exact [[ev_id]] references (double brackets) for numbers from evidence. "
+    "Never claim statistical significance without a matching inference test; "
+    "describe observed differences instead. Keep the answer direct. "
+    "If structured_claims_required is true, return a corrected claims JSON block "
+    "with the same evidence bindings and no unsupported claims. "
     "Keep valid hypotheses and recommendations clearly framed as assumptions or "
     "next steps, and remove any unsupported factual or statistical claim."
 )
@@ -165,6 +185,9 @@ class SynthesisResult:
     has_hypotheses: bool = False
     has_recommendations: bool = False
     response_language: str = "en"
+    chart_spec: dict[str, Any] | None = None
+    claims_verified: list[dict[str, Any]] = field(default_factory=list)
+    claims_rejected: list[dict[str, Any]] = field(default_factory=list)
 
 
 def detect_language(text: str) -> str | None:
@@ -398,7 +421,8 @@ def _classify_reason_and_expected(
         statuses = [
             f"{ref.label}: {ref.display}"
             for ref in store.all()
-            if ref.id.startswith("ev_ab_") and ref.id.endswith("_status")
+            if (ref.base_id or ref.id).startswith("ev_ab_")
+            and (ref.base_id or ref.id).endswith("_status")
         ]
         return "invalid_statistical_conclusion", (
             "; ".join(statuses[:3]) if statuses else None
@@ -418,23 +442,7 @@ def _classify_reason_and_expected(
 
 
 def _check_statistical_conclusion(sentence: str, store: EvidenceStore) -> str | None:
-    """Flag claims of statistical significance contradicted by Evidence."""
-    match = _STAT_SIGNIFICANT_RE.search(sentence)
-    if not match:
-        return None
-    prefix = sentence[max(0, match.start() - 28) : match.start()]
-    if _STAT_NEGATION_RE.search(prefix):
-        return None
-    status_refs = [
-        ref
-        for ref in store.all()
-        if ref.id.startswith("ev_ab_") and ref.id.endswith("_status")
-    ]
-    if not status_refs:
-        return None
-    if any(str(ref.display).lower() == "significant" for ref in status_refs):
-        return None
-    return "Sentence claims statistical significance, but evidence does not confirm it."
+    return check_statistical_conclusion(sentence, store)
 
 
 def _fallback_note(
@@ -549,8 +557,31 @@ def _deterministic_summary(
             valid=True,
         )
         if store is not None and raw_reply.strip():
-            resolved, _ = resolve_evidence_refs(raw_reply, store)
+            resolved, missing = resolve_evidence_refs(raw_reply, store)
+            if missing:
+                # Legacy template is about the latest payload only, not older steps.
+                latest = EvidenceStore()
+                populate_evidence_from_payload(latest, payload, result.executed_tools)
+                resolved, _ = resolve_evidence_refs(raw_reply, latest)
             if resolved.strip():
+                # SQL result values are already registered from deterministic
+                # execution. Keep them even when no LLM tokens were produced.
+                sql_lines: list[str] = []
+                scoped_sources = {r.source for r in store.all() if r.source_step_id}
+                for ref in store.all():
+                    if ref.source in scoped_sources and not ref.source_step_id:
+                        continue
+                    if ref.source not in {"sql_query", "text_to_sql"}:
+                        continue
+                    if ref.metric == "row_count" or ref.group is None:
+                        continue
+                    group = str(ref.group).replace("\n", " ").replace("\r", " ")
+                    metric = str(ref.metric).replace("\n", " ").replace("\r", " ")
+                    scope = f" ({ref.conditions})" if ref.conditions else ""
+                    sql_lines.append(f"- {group}: {metric} = {ref.display}{scope}")
+                if sql_lines:
+                    heading = "Результаты SQL:" if ru else "SQL results:"
+                    resolved += "\n\n" + heading + "\n" + "\n".join(sql_lines[:40])
                 return resolved.strip()
         if raw_reply.strip():
             return raw_reply.strip()
@@ -704,8 +735,10 @@ def synthesize_research_answer(
     history: Sequence[dict[str, str]] | None = None,
     timeout_s: float = 30.0,
     max_repair_attempts: int = 1,
+    allow_optional_chart: bool = True,
     budget: Any = None,
     on_token: Callable[[str], None] | None = None,
+    active_artifacts: list[dict[str, Any]] | None = None,
     allow_external: bool = False,
     usage_sink: Any = None,
     limit_tracker: Any = None,
@@ -714,6 +747,10 @@ def synthesize_research_answer(
     """Generate a natural, verified answer from research observations."""
     import time
 
+    from aae.agent.artifacts import (
+        extract_chart_spec_from_text,
+        summarize_active_artifacts,
+    )
     from aae.llm.security import (
         build_and_emit_usage,
         is_provider_call_allowed,
@@ -721,7 +758,8 @@ def synthesize_research_answer(
         sanitize_external_llm_payload,
     )
 
-    ru = _is_ru(question)
+    target_lang = resolve_response_language(question, history)
+    ru = target_lang in {"ru", "uk"}
     fallback_text = _deterministic_summary(
         result,
         question=question,
@@ -763,7 +801,7 @@ def synthesize_research_answer(
         return SynthesisResult(
             text=text,
             mode="budget_exhausted",
-            verified=bool(result.executed_tools),
+            verified=False,
             used_fallback=True,
             fallback_reason="budget_exhausted",
             checks=[
@@ -777,10 +815,12 @@ def synthesize_research_answer(
                 )
             ],
         )
-
-    target_lang = resolve_response_language(question, history)
-    ru = target_lang in {"ru", "uk"}
-    compact_evidence = store.to_list()[:32]
+    # Prefer step-scoped facts over duplicate compatibility aliases.
+    scoped_bases = {r.base_id for r in store.all() if r.base_id}
+    compact_evidence = [
+        r.to_dict() for r in store.all()
+        if r.id not in scoped_bases
+    ][:32]
     analytical_context = build_compact_analytical_context(payload, result, store)
     llm_payload: dict[str, Any] = {
         "response_language": _LANGUAGE_NAMES.get(target_lang, "English"),
@@ -790,7 +830,20 @@ def synthesize_research_answer(
         "analytical_context": analytical_context,
         "observations": result.observations[-6:],
         "evidence": compact_evidence,
+        "allow_optional_chart": allow_optional_chart and not result.chart_specs,
     }
+    if result.research_state:
+        llm_payload["research_state"] = result.research_state
+    if result.completion_assessment:
+        llm_payload["completion_assessment"] = result.completion_assessment
+    if active_artifacts:
+        cur_ds = str((payload or {}).get("source_name") or "") or None
+        cur_fp = str((payload or {}).get("dataset_fingerprint") or "") or None
+        llm_payload["active_artifacts"] = summarize_active_artifacts(
+            active_artifacts,
+            current_dataset=cur_ds,
+            current_fingerprint=cur_fp,
+        )
     step_timeout = (
         max(0.5, budget.step_timeout(timeout_s)) if budget is not None else timeout_s
     )
@@ -936,6 +989,13 @@ def synthesize_research_answer(
         )
 
     raw_streamed = "".join(stream_chunks).strip() or draft
+    extracted_chart_spec: dict[str, Any] | None = None
+    if draft:
+        cleaned_draft, raw_spec = extract_chart_spec_from_text(draft)
+        if raw_spec is not None:
+            if allow_optional_chart and not result.chart_specs:
+                extracted_chart_spec = raw_spec
+            draft = cleaned_draft
     if not draft:
         text, _ = _compose_partial_fallback(
             verified_part="",
@@ -952,6 +1012,7 @@ def synthesize_research_answer(
             fallback_reason="empty_response",
             raw_streamed=raw_streamed,
             response_language=target_lang,
+            chart_spec=extracted_chart_spec,
             checks=[
                 ValidationCheck(
                     name="synthesis_error",
@@ -982,6 +1043,7 @@ def synthesize_research_answer(
             partial_preserved=False,
             raw_streamed=raw_streamed,
             response_language=target_lang,
+            chart_spec=extracted_chart_spec,
             diagnostics=[
                 {
                     "claim": draft[:240],
@@ -999,11 +1061,71 @@ def synthesize_research_answer(
             ],
         )
 
+    original_draft = draft
+    cleaned_prose, structured_claims = extract_structured_claims(draft)
+    claims_verified: list[dict[str, Any]] = []
+    claims_rejected: list[dict[str, Any]] = []
+    if structured_claims:
+        claims_verified, claims_rejected, claim_checks = validate_structured_claims(
+            structured_claims, store
+        )
+        rendered = render_structured_claims_natural(claims_verified, lang=target_lang)
+        has_hyp_c = any(c.get("claim_type") == "hypothesis" for c in claims_verified)
+        has_rec_c = any(
+            c.get("claim_type") == "recommendation" for c in claims_verified
+        )
+        if claims_verified and not claims_rejected:
+            return SynthesisResult(
+                text=rendered or cleaned_prose,
+                mode="llm_synthesis",
+                verified=True,
+                checks=claim_checks,
+                streamed_preliminary=streamed,
+                raw_streamed=raw_streamed,
+                has_hypotheses=has_hyp_c,
+                has_recommendations=has_rec_c,
+                response_language=target_lang,
+                chart_spec=extracted_chart_spec,
+                claims_verified=claims_verified,
+                claims_rejected=[],
+            )
+        draft = rendered or cleaned_prose
+        claim_issues = [
+            f"{r.get('reason')}: {r.get('detail')}" for r in claims_rejected
+        ]
+        claim_diags = [
+            {
+                "claim": str(r.get("text") or "")[:240],
+                "reason": str(r.get("reason") or "unsupported_claim"),
+                "expected": r.get("evidence_id"),
+                "category": (
+                    "hypothesis"
+                    if r.get("claim_type") == "hypothesis"
+                    else (
+                        "recommendation"
+                        if r.get("claim_type") == "recommendation"
+                        else "factual_claim"
+                    )
+                ),
+            }
+            for r in claims_rejected
+        ]
+    else:
+        claim_checks = []
+        claim_issues = []
+        claim_diags = []
+
     resolved, checks, issues, ok = _check_draft(draft, store)
     kept_check, diags, kept_cnt, dropped_cnt, has_hyp, has_rec = (
         _verify_and_partition_sentences(draft, store, partial=False)
     )
-    if ok and not diags:
+    if claim_checks:
+        checks = [*claim_checks, *checks]
+    if claim_issues:
+        issues = [*claim_issues, *issues]
+    if claim_diags:
+        diags = [*claim_diags, *diags]
+    if ok and not diags and not claims_rejected:
         return SynthesisResult(
             text=resolved,
             mode="llm_synthesis",
@@ -1014,14 +1136,26 @@ def synthesize_research_answer(
             has_hypotheses=has_hyp,
             has_recommendations=has_rec,
             response_language=target_lang,
+            chart_spec=extracted_chart_spec,
+            claims_verified=claims_verified,
+            claims_rejected=claims_rejected,
         )
 
+    # Include sentence-level statistical and context diagnostics in repair input.
+    if diags:
+        issues = [
+            *issues,
+            *[
+                f"{d['reason']}: {d['claim']}; expected: "
+                f"{d.get('expected') or 'no supporting evidence'}"
+                for d in diags
+            ],
+        ]
     repaired_text = resolved
     used_repair = False
     for _ in range(max(0, max_repair_attempts)):
         if budget is not None and (budget.is_cancelled() or budget.is_exhausted()):
             break
-        used_repair = True
         repair_timeout = (
             max(0.5, budget.step_timeout(timeout_s))
             if budget is not None
@@ -1033,8 +1167,10 @@ def synthesize_research_answer(
                 target_lang, _LOCALIZED_LABELS["en"]
             ),
             "question": question[:600],
-            "draft_answer": repaired_text,
+            "draft_answer": original_draft,
             "issues_to_fix": issues[:6],
+            "rejected_claims": diags[:6],
+            "structured_claims_required": bool(structured_claims),
             "evidence": compact_evidence,
         }
         outbound_repair = (
@@ -1053,6 +1189,7 @@ def synthesize_research_answer(
             except Exception:
                 break
         repair_started_at = time.perf_counter()
+        used_repair = True
         try:
             repair_resp = provider.generate(
                 LLMRequest(
@@ -1068,15 +1205,6 @@ def synthesize_research_answer(
                 )
             )
             candidate = repair_resp.text.strip()
-            build_and_emit_usage(
-                provider,
-                repair_resp,
-                started_at=repair_started_at,
-                usage_sink=usage_sink,
-                limit_tracker=limit_tracker,
-                synthesis_mode="conversational_synthesis_repair",
-                verified=True,
-            )
         except Exception as exc:
             build_and_emit_usage(
                 provider,
@@ -1089,23 +1217,63 @@ def synthesize_research_answer(
                 fallback_reason=str(exc),
             )
             break
-        if not candidate:
-            break
-        repaired_text, checks, issues, ok = _check_draft(candidate, store)
-        kept_check, diags, kept_cnt, dropped_cnt, has_hyp, has_rec = (
-            _verify_and_partition_sentences(candidate, store, partial=False)
+        candidate_text, candidate_claims = extract_structured_claims(candidate)
+        repair_ok = False
+        repair_checks: list[ValidationCheck] = []
+        repair_verified: list[dict[str, Any]] = []
+        repair_rejected: list[dict[str, Any]] = []
+        if candidate and not has_language_mismatch(candidate, target_lang):
+            if candidate_claims:
+                repair_verified, repair_rejected, repair_checks = (
+                    validate_structured_claims(candidate_claims, store)
+                )
+                repair_ok = bool(repair_verified and not repair_rejected)
+                repaired_text = render_structured_claims_natural(
+                    repair_verified, lang=target_lang
+                )
+            elif not structured_claims:
+                repaired_text, repair_checks, _, repair_ok = _check_draft(
+                    candidate_text, store
+                )
+                _, repair_diags, repair_kept, _, repair_hyp, repair_rec = (
+                    _verify_and_partition_sentences(
+                        candidate_text, store, partial=False
+                    )
+                )
+                repair_ok = repair_ok and not repair_diags and repair_kept > 0
+        build_and_emit_usage(
+            provider, repair_resp,
+            started_at=repair_started_at,
+            usage_sink=usage_sink,
+            limit_tracker=limit_tracker,
+            synthesis_mode="conversational_synthesis_repair",
+            verified=repair_ok,
+            fallback_reason=None if repair_ok else "repair_validation_failed",
         )
-        if ok and not diags:
+        if repair_ok:
+            if candidate_claims:
+                has_hyp = any(
+                    c.get("claim_type") == "hypothesis" for c in repair_verified
+                )
+                has_rec = any(
+                    c.get("claim_type") == "recommendation" for c in repair_verified
+                )
+            else:
+                has_hyp, has_rec = repair_hyp, repair_rec
             return SynthesisResult(
                 text=repaired_text,
                 mode="llm_synthesis_repaired",
                 verified=True,
-                checks=checks,
+                checks=repair_checks,
+                claims_verified=repair_verified,
+                claims_rejected=repair_rejected,
                 used_repair=True,
                 streamed_preliminary=streamed,
                 raw_streamed=raw_streamed,
                 has_hypotheses=has_hyp,
                 has_recommendations=has_rec,
+                response_language=target_lang,
+                chart_spec=extracted_chart_spec,
             )
 
     primary_reason = diags[0]["reason"] if diags else "unsupported_claim"
@@ -1130,4 +1298,8 @@ def synthesize_research_answer(
         raw_streamed=raw_streamed,
         has_hypotheses=has_hyp,
         has_recommendations=has_rec,
+        response_language=target_lang,
+        chart_spec=extracted_chart_spec,
+        claims_verified=claims_verified,
+        claims_rejected=claims_rejected,
     )

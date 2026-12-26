@@ -30,14 +30,16 @@ services:
       AAE_CUSTOM_OPENAI_API_KEY: "${AAE_CUSTOM_OPENAI_API_KEY:-}"
       AAE_ALLOW_EXTERNAL_LLM: "${AAE_ALLOW_EXTERNAL_LLM:-false}"
       AAE_ALLOWED_LLM_ENDPOINTS: "${AAE_ALLOWED_LLM_ENDPOINTS:-}"
-      AAE_FAST_BUDGET_S: "${AAE_FAST_BUDGET_S:-90}"
-      AAE_DEEP_BUDGET_S: "${AAE_DEEP_BUDGET_S:-120}"
+      AAE_FAST_BUDGET_S: "${AAE_FAST_BUDGET_S:-120}"
+      AAE_DEEP_BUDGET_S: "${AAE_DEEP_BUDGET_S:-360}"
       AAE_LLM_TIMEOUT_S: "${AAE_LLM_TIMEOUT_S:-120}"
       AAE_AGENT_TIMEOUT_S: "${AAE_AGENT_TIMEOUT_S:-300}"
       AAE_MAX_OUTPUT_TOKENS: "${AAE_MAX_OUTPUT_TOKENS:-}"
       AAE_MAX_TOKENS_PER_REQUEST: "${AAE_MAX_TOKENS_PER_REQUEST:-}"
       AAE_MAX_COST_USD_PER_REQUEST: "${AAE_MAX_COST_USD_PER_REQUEST:-}"
-      AAE_CONFIG_DIR: "${AAE_CONFIG_DIR:-/tmp/aae_config}"
+      AAE_CONFIG_DIR: "${AAE_CONFIG_DIR:-/var/lib/aae-config}"
+    volumes:
+      - aae_config:/var/lib/aae-config
     read_only: true
     tmpfs:
       - /tmp
@@ -48,3 +50,6 @@ services:
     cpus: "1.0"
     mem_limit: 1g
     restart: unless-stopped
+
+volumes:
+  aae_config:

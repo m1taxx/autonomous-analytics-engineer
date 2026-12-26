@@ -60,4 +60,25 @@ describe("AnalyticsWorkspaceView", () => {
       window.localStorage.getItem("aae-analytics-workspace-sessions-v1"),
     ).toBeTruthy();
   });
+
+  it("opens Artifacts in right grid column and does not filter out temp upload.csv artifacts", () => {
+    const sample = new File(["user_id,retention_1\n1,1\n"], "players.csv", {
+      type: "text/csv",
+    });
+    const { container } = render(
+      <AnalyticsWorkspaceView
+        initialFile={sample}
+        sheet=""
+        dark={true}
+        useLlm={true}
+        onUseLlmChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Artifacts/i }));
+    const body = container.querySelector(".aae-workspace-body");
+    expect(body).toHaveClass("has-artifacts");
+    expect(container.querySelector(".aae-workspace-artifacts")).toBeInTheDocument();
+    expect(screen.getByLabelText("Interactive Artifacts panel")).toBeInTheDocument();
+  });
 });

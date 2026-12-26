@@ -74,13 +74,50 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
     const traces = figure.data.map((trace, index) => {
       const marker = trace.marker as Record<string, unknown> | undefined;
       const color = palette[index % palette.length];
-      if (trace.type === "bar") {
-        return { ...trace, marker: { ...marker, color, line: { width: 0 } } };
+      if (trace.type === "bar" || trace.type === "histogram") {
+        return {
+          ...trace,
+          marker: { ...marker, color: (marker?.color as string | undefined) ?? color, line: { width: 0 } },
+        };
+      }
+      if (trace.type === "box") {
+        return {
+          ...trace,
+          marker: { ...marker, color },
+          line: { ...(trace.line as Record<string, unknown> | undefined), color },
+        };
+      }
+      if (trace.type === "funnel") {
+        return {
+          ...trace,
+          marker: { ...marker, color: palette.slice(0, Math.max(1, figure.data.length)) },
+        };
+      }
+      if (trace.type === "heatmap") {
+        return {
+          ...trace,
+          colorscale:
+            trace.colorscale ??
+            (dark
+              ? [
+                  [0, "#27282d"],
+                  [0.5, "#6b4fa2"],
+                  [1, "#bba5ed"],
+                ]
+              : [
+                  [0, "#f2eef7"],
+                  [0.5, "#9b7fe8"],
+                  [1, "#533880"],
+                ]),
+        };
       }
       if (trace.type === "scatter") {
         const line = trace.line as Record<string, unknown> | undefined;
-        return { ...trace, line: { ...line, width: index === 0 ? 3.5 : 2.5, color },
-          marker: { ...marker, color, size: index === 0 ? 7 : 5 } };
+        return {
+          ...trace,
+          line: { ...line, width: index === 0 ? 3.5 : 2.5, color },
+          marker: { ...marker, color, size: index === 0 ? 7 : 5 },
+        };
       }
       return trace;
     });

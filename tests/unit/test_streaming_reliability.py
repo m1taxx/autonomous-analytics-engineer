@@ -25,15 +25,19 @@ class _StreamProvider:
         chunks: list[str],
         *,
         error: Exception | None = None,
+        plan_responses: list[str] | None = None,
     ) -> None:
         self._chunks = chunks
         self._error = error
+        self._plan_responses = list(plan_responses or [])
         self.calls = 0
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         self.calls += 1
         if self._error is not None:
             raise self._error
+        if self._plan_responses:
+            return LLMResponse(text=self._plan_responses.pop(0))
         return LLMResponse(text="".join(self._chunks))
 
     def generate_stream(
@@ -205,7 +209,11 @@ def test_stream_live_research_emits_preliminary_replace_and_reason() -> None:
         [
             "Dataset has [[ev_rows]] rows. ",
             "Sales jumped 777.7% yesterday.",
-        ]
+        ],
+        plan_responses=[
+            '{"action":"call_tool","tool":"profile","params":{},"goal":"Inspect"}',
+            '{"action":"finish"}',
+        ],
     )
 
     events = _parse_sse(
@@ -222,8 +230,9 @@ def test_stream_live_research_emits_preliminary_replace_and_reason() -> None:
 
     fast_limits = research_mode_limits("fast")
     assert fast_limits.timeout_s == 90.0
-    assert fast_limits.max_iterations == 1
-    assert provider.calls == 1
+    assert fast_limits.max_iterations == 2
+    assert fast_limits.max_tool_calls == 2
+    assert provider.calls >= 2
 
     tokens = [data for name, data in events if name == "token"]
     replaces = [data for name, data in events if name == "replace"]
@@ -253,18 +262,19 @@ def test_fast_mode_budget_choices_and_full_remaining_llm_timeout(
     for choice in (60, 90, 120):
         limits = research_mode_limits("fast", fast_timeout_s=choice)
         assert limits.timeout_s == float(choice)
-        assert limits.llm_timeout_s == float(choice)
-        assert limits.max_iterations == 1
-        assert limits.max_plan_retries == 0
+        assert limits.llm_timeout_s == min(float(choice), 60.0)
+        assert limits.max_iterations == 2
+        assert limits.max_tool_calls == 2
+        assert limits.max_plan_retries == 1
         # Preserved when passed back as base to stream_live_research
         nested = research_mode_limits("fast", base=limits)
         assert nested.timeout_s == float(choice)
-        assert nested.llm_timeout_s == float(choice)
+        assert nested.llm_timeout_s == min(float(choice), 60.0)
 
     monkeypatch.setenv("AAE_FAST_BUDGET_S", "90")
     env_limits = research_mode_limits("fast")
     assert env_limits.timeout_s == 90.0
-    assert env_limits.llm_timeout_s == 90.0
+    assert env_limits.llm_timeout_s == 60.0
 
     with pytest.raises(ValueError, match="Fast Mode budget"):
         research_mode_limits("fast", fast_timeout_s=45)

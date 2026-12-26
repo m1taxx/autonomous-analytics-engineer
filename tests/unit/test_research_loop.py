@@ -217,3 +217,143 @@ def test_evidence_ref_preserves_context_fields() -> None:
     assert data["group"] == "electronics"
     assert data["unit"] == "USD"
     assert data["conditions"] == "refunded=0"
+
+
+@pytest.mark.parametrize("tool", ["segment_compare", "group_agg"])
+def test_registered_tool_name_as_action_is_normalized(tool: str) -> None:
+    params = (
+        {"segment_column": "category", "metric_column": "revenue"}
+        if tool == "segment_compare"
+        else {"group_by": "category", "metric": "revenue"}
+    )
+    decision, err = parse_research_step(
+        json.dumps({"action": tool, "params": params})
+    )
+    assert err is None and decision is not None
+    assert decision["action"] == "call_tool"
+    assert decision["tool"] == tool
+    assert decision["params"] == params
+    assert decision["normalized_action"] == tool
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"action":"segment_compare","params":{}}',
+        '{"action":"segment_compare","tool":"profile","params":{}}',
+        '{"action":"call_tool","tool":"unknown_tool","params":{}}',
+        '{"action":"call_tool","tool":"profile","params":{"include_quality":"yes"}}',
+        '{"action":"group_agg","params":{"group_by":"category"}}',
+    ],
+)
+def test_invalid_shorthand_or_tool_params_never_execute(raw: str) -> None:
+    decision, err = parse_research_step(raw)
+    assert decision is None and err is not None
+
+
+def test_research_retries_invalid_params_preserving_prior_observations() -> None:
+    provider = _SequenceLLMProvider(
+        [
+            '{"action":"call_tool","tool":"profile"}',
+            '{"action":"segment_compare","params":{}}',
+            '{"action":"segment_compare","params":'
+            '{"segment_column":"category","metric_column":"revenue"}}',
+            '{"action":"finish"}',
+        ]
+    )
+    result = run_research_loop(
+        _domain_datasets()["ecommerce"],
+        "Compare revenue across categories",
+        provider=provider,
+        limits=AgentLimits(max_iterations=5, max_plan_retries=1),
+    )
+    assert result.executed_tools == ["profile", "segment_compare"]
+    assert result.plan_mode == "llm_research"
+    assert result.retries == 1
+    assert "Expected params schema" in provider.seen_payloads[2]["errors_to_fix"][0]
+    assert provider.seen_payloads[2]["observations"][0]["tool"] == "profile"
+    assert any(s["status"] == "warn" for s in result.timeline_steps)
+    assert any("Normalized" in s["summary"] for s in result.timeline_steps)
+
+
+def test_failed_repair_with_existing_results_marks_research_incomplete() -> None:
+    provider = _SequenceLLMProvider(
+        ['{"action":"call_tool","tool":"profile"}', '{"action":"unknown"}']
+    )
+    result = run_research_loop(
+        _domain_datasets()["ecommerce"],
+        "Compare revenue across categories",
+        provider=provider,
+        limits=AgentLimits(max_iterations=3, max_plan_retries=0),
+    )
+    assert result.plan_mode == "research_incomplete"
+    assert result.executed_tools == ["profile"]
+    assert result.fallback_reason is not None
+    assert not result.used_fallback
+
+
+def test_finish_after_success_avoids_extra_planner_call() -> None:
+    provider = _SequenceLLMProvider([
+        '{"action":"call_tool","tool":"profile","params":{},"finish_after":true}'
+    ])
+    result = run_research_loop(
+        _domain_datasets()["ecommerce"], "Profile orders", provider=provider,
+    )
+    assert result.plan_mode == "llm_research"
+    assert result.executed_tools == ["profile"]
+    assert len(provider.seen_payloads) == 1
+
+
+def test_finish_after_requires_boolean() -> None:
+    decision, error = parse_research_step(
+        '{"action":"call_tool","tool":"profile","finish_after":"yes"}'
+    )
+    assert decision is None
+    assert error is not None and "boolean" in error
+
+
+def test_research_window_preserves_global_deadline_and_cancellation() -> None:
+    from aae.agent.models import ExecutionBudget
+
+    parent = ExecutionBudget(360)
+    child = parent.research_window(120)
+    assert child.started_at == parent.started_at
+    assert parent.deadline - child.deadline == pytest.approx(120)
+    child.cancel()
+    assert parent.is_cancelled()
+
+
+def test_structured_planner_schema_matches_registered_tool_contracts() -> None:
+    from aae.agent.research import _compact_tool_catalog, _research_response_schema
+    from aae.agent.tools import TOOL_SCHEMAS
+
+    branches = _research_response_schema()["anyOf"]
+    tool_branches = {
+        branch["properties"]["tool"]["enum"][0]: branch
+        for branch in branches
+        if "tool" in branch["properties"]
+    }
+    assert set(tool_branches) == set(TOOL_SCHEMAS)
+    chart_branch = next(
+        branch for branch in branches if "chart_spec" in branch["properties"]
+    )
+    chart_spec = chart_branch["properties"]["chart_spec"]
+    assert "source_step_id" in chart_spec["required"]
+    assert chart_spec["additionalProperties"] is False
+    for name, branch in tool_branches.items():
+        assert branch["required"] == ["action", "tool", "params"]
+        params = branch["properties"]["params"]
+        original = TOOL_SCHEMAS[name]["parameters"]
+        assert params.get("required", []) == original.get("required", [])
+        assert params["additionalProperties"] is False
+        assert set(params["properties"]) == set(original["properties"])
+    segment = tool_branches["segment_compare"]["properties"]["params"]
+    assert segment["required"] == ["segment_column", "metric_column"]
+    agg = tool_branches["group_agg"]["properties"]["params"]["properties"]["agg"]
+    assert agg["enum"] == ["count", "sum", "mean", "median", "min", "max"]
+    catalog = _compact_tool_catalog()
+    assert "segment_column:string" in catalog["segment_compare"]
+    assert "agg?:count|sum|mean|median|min|max" in catalog["group_agg"]
+    assert parse_research_step(
+        '{"action":"call_tool","tool":"segment_compare","params":{"group_by":"a"}}'
+    )[0] is None

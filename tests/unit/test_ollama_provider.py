@@ -117,3 +117,28 @@ def test_ollama_malformed_or_empty_response_triggers_fallback(
     assert result.used_fallback is True
     assert result.fallback_reason is not None
     assert "orders.csv" in result.summary
+
+
+def test_ollama_sends_structured_schema_only_on_requested_generation() -> None:
+    schema = {"type": "object", "properties": {"action": {"type": "string"}}}
+    provider = OllamaProvider(model="qwen2.5")
+    request = LLMRequest(
+        task_type="agent_research_step",
+        prompt="Choose action.",
+        payload={},
+        timeout_s=10.0,
+        response_schema=schema,
+        temperature=0.0,
+    )
+    response = _FakeHTTPResponse(b'{"response":"{}"}')
+    with patch("aae.llm.ollama.safe_urlopen", return_value=response) as mocked:
+        provider.generate(request)
+        body = json.loads(mocked.call_args.args[0].data)
+    assert body["format"] == schema
+    assert body["options"]["temperature"] == 0.0
+
+    plain = LLMRequest("profile_summary", "Summarize", {}, 10.0)
+    with patch("aae.llm.ollama.safe_urlopen", return_value=response) as mocked:
+        provider.generate(plain)
+        body = json.loads(mocked.call_args.args[0].data)
+    assert "format" not in body

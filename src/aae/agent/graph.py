@@ -437,6 +437,22 @@ def _build_evidence_reply(
                     f"(n = [[ev_group_{i}_count]])."
                 )
 
+    if "segment_compare" in executed_tools:
+        segments = (payload.get("workspace_results") or {}).get("segment_compare")
+        if isinstance(segments, dict) and segments.get("segments"):
+            title = "Сравнение групп" if ru else "Segment comparison"
+            parts.append(
+                f"**{title}**: {segments['metric_column']} "
+                f"by {segments['segment_column']}."
+            )
+            label = "среднее" if ru else "mean"
+            for i, _ in enumerate(segments["segments"][:20]):
+                parts.append(
+                    f"**[[ev_segment_{i}_name]]**: "
+                    f"{label} [[ev_segment_{i}_mean]] "
+                    f"(n = [[ev_segment_{i}_count]])."
+                )
+
     if "sql_query" in executed_tools:
         sql_res = (payload.get("workspace_results") or {}).get("sql_query") or {}
         if sql_res:
@@ -618,8 +634,12 @@ def _planner_node(state: AgentState) -> dict[str, Any]:
         "planned_raw": _deterministic_plan(
             state["message"], history_msgs, warehouse_tables
         ),
-        "plan_mode": "deterministic",
-        "plan_error": None,
+        "plan_mode": (
+            "deterministic_fallback"
+            if state.get("plan_error")
+            else "deterministic"
+        ),
+        "plan_error": state.get("plan_error"),
     }
 
 
@@ -1129,6 +1149,7 @@ def _stream_agent_live(
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
     extra_tables: dict[str, AnalyticsTable] | None = None,
     memory: MemoryScope | None = None,
+    fallback_reason: str | None = None,
 ) -> Iterator[str]:
     """Stream SSE events directly as each LangGraph node finishes."""
     initial = _build_initial_state(
@@ -1141,6 +1162,8 @@ def _stream_agent_live(
         extra_tables=extra_tables,
         memory=memory,
     )
+    if fallback_reason:
+        initial["plan_error"] = fallback_reason
     rows = len(table.rows)
     cols = len(table.columns)
     validation_ok = True
@@ -1244,6 +1267,7 @@ def _stream_agent_live(
             "rows": rows,
             "columns": cols,
             "validation_ok": validation_ok,
+            **({"verified": False} if initial.get("plan_error") else {}),
             "used_fallback": used_fallback,
             "fallback_reason": fallback_reason,
             "provider": provider,
@@ -1263,13 +1287,14 @@ def stream_agent_live(
     llm_provider_factory: Callable[[], LLMProvider] | None = None,
     extra_tables: dict[str, AnalyticsTable] | None = None,
     memory: MemoryScope | None = None,
+    fallback_reason: str | None = None,
 ) -> Iterator[str]:
     """Report unexpected stream failures without leaking exception details."""
     try:
         yield from _stream_agent_live(
             table, message, history=history, limits=limits, use_llm=use_llm,
             llm_provider_factory=llm_provider_factory, extra_tables=extra_tables,
-            memory=memory,
+            memory=memory, fallback_reason=fallback_reason,
         )
     except Exception:
         logger.exception("Agent stream failed")

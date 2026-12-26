@@ -177,6 +177,7 @@ class LLMRequest:
     cancel_event: Any = None
     max_tokens: int | None = None
     temperature: float | None = None
+    response_schema: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,7 @@ class LLMResponse:
     usage_known: bool = False
     ttft_ms: float | None = None
     raw_usage: dict[str, Any] | None = None
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True)

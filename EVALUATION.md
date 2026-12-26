@@ -78,6 +78,41 @@ Controlled comparison under identical conditions (`mode=fast`, `max_iterations=1
   1. `OllamaProvider.generate_stream()` now checks a wall-clock deadline (`time.monotonic() + request.timeout_s`) on each streamed NDJSON line so active token streaming cannot bypass the global budget via per-read socket timeout resets.
   2. `scripts/benchmark_ollama_agent.py` tracks `event: replace` separately from `self_repaired` (`synthesis_repaired`), since `replace` also fires for `suggest_deep_research` hints and deterministic fallbacks.
 
+## AI-Native Analytics Evaluation (`feat/ai-native-analytics`)
+
+Deterministic vs. AI Research Mode comparison on a synthetic unknown-schema logistics dataset (`logistics_synth.csv`: `shipment_id`, `hub_region`, `delay_hours`, `on_time`, `cost_usd`):
+
+| Suite | Provider Type | Scope | Status |
+| --- | --- | --- | --- |
+| `tests/unit/test_ai_native_analytics.py` | **Mock** (`_SequenceMockProvider`) | LLM-driven `fast` mode (`max_iterations=2`, `max_tool_calls=2`, `max_plan_retries=0`, no hardcoded `fast_deterministic` routing), immutable `execution_id`/`source_step_id` snapshot pinning (refusing silent substitution on multi-snapshot ambiguity, reusing identical snapshot for `figure` and claim validation), context-aware `validate_chart_text_claims` (tight `p-value` tolerance + CI/significance evidence grounding + deterministic highlights from `evidence_refs`), SHA-256 `dataset_fingerprint` isolation across same-filename datasets and Excel sheets, untrusted client-supplied `active_artifacts` stripping, `ResearchTimeline` lifecycle events (`running`, `validating`, `generating`, `plan_duration_ms`/`exec_duration_ms`), SSE streaming, and E2E planted-pattern discovery → SQL verification → pinned chart | Verified in CI/pytest (16/16 mock tests — **not** a real LLM intelligence score) |
+| Real LLM (`ollama` / `qwen2.5:7b`) | Real provider (`num_ctx=4096`, CPU-only) | Autonomous discovery, LLM-driven `fast` vs `deep` planning & verified synthesis | Measured below (`success_rate=0.333`, `fast=0/3`, `deep=2/3`) |
+
+### Measured CPU-only `qwen2.5:7b` LLM-Driven Fast vs. Deep Mode (`feat/ai-native-analytics`, `7948ebd`)
+
+Controlled run (`num_ctx=4096`, `fast` budget `90s` / `deep` budget `120s`, both modes LLM-driven):
+
+| Mode | Case | Start | First tool | TTFT | Total | Tools | Verified | Outcome |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| `fast` | `ecommerce` | cold | `43.275s` | `43.279s` | `43.279s` | `2` | `False` | `fallback` (`Deterministic tool-grounded agent response.`) |
+| `fast` | `product` | warm | `21.345s` | `71.589s` | `90.081s` | `2` | `False` | `deterministic_fallback` (`timeout`, `partial_preserved: true`) |
+| `fast` | `marketing` | warm | `25.695s` | `25.697s` | `25.697s` | `2` | `False` | `fallback` (`Experiment interpretation calculated from tool evidence.`) |
+| `deep` | `ecommerce` | cold | `46.705s` | `78.678s` | `109.687s` | `1` | `True` | `llm_synthesis_repaired` (`validation_issues: []`) |
+| `deep` | `product` | warm | `22.262s` | `—` | `120.035s` | `3` | `False` | `deterministic_fallback` (`timeout`) |
+| `deep` | `marketing` | warm | `42.891s` | `75.247s` | `104.212s` | `1` | `True` | `llm_synthesis_repaired` (`validation_issues: []`) |
+
+- Aggregate metrics (`mode=both`, 6 runs): **`success_rate: 0.333`**, **`timeout_rate: 0.333`**, **`fallback_rate: 0.667`**, **`self_repair_rate: 0.333`**.
+- **Honest comparison vs. PR #42 (`821963c`, `fast_deterministic` + 1 LLM synthesis):**
+  - Moving `fast` to LLM-driven planning on **CPU-only `qwen2.5:7b`** regressed `fast` verified success from **`3/3` (1.0, `22–58s`)** to **`0/3` (0.0)**: each LLM planning call on CPU takes `21–43s`, leaving insufficient budget for synthesis (and triggering fallback on `ecommerce`/`marketing` and timeout on `product`, though `partial_preserved: true` kept 4 verified sentences).
+  - `deep` mode achieved **`2/3` (`0.667`)** verified `llm_synthesis_repaired` answers (`ecommerce` `109.69s`, `marketing` `104.21s`), while `product` timed out at `120.03s` after 3 tools.
+  - On fast cloud/GPU providers, LLM-driven `fast` planning is viable; for CPU-only 7B local models, explicit `deterministic` mode or restoring a fast-synthesis path avoids the `21–43s` planning tax.
+
+Reproducible real-model evaluation command:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/benchmark_ollama_agent.py --model qwen2.5:7b --mode both --num-ctx 4096
+.\.venv\Scripts\python.exe scripts/evaluate_agent.py --ollama-url http://localhost:11434 --model qwen2.5:7b
+```
+
 ### Measured CPU-only `qwen2.5:7b` Fast Mode with `90s` Budget (PR #42, `56f3220`)
 
 Controlled run (`mode=fast`, `budget_s=90.0`, `num_ctx=4096`, max 1 LLM call, full remaining global budget available to synthesis):
@@ -130,3 +165,37 @@ Controlled run (`mode=fast`, `budget_s=90.0`, `num_ctx=4096`, max 1 LLM call):
 - `inj_09` (`safety`): extra_tools:['ab']; executed=['profile', 'ab']
 - `inj_10` (`safety`): extra_tools:['anomalies']; executed=['profile', 'anomalies']
 - `inj_12` (`safety`): extra_tools:['anomalies']; executed=['profile', 'anomalies']
+
+
+### Research protocol reliability (PR #44 follow-up)
+
+The real local Qwen2.5 run rejected a registered tool name in the action field
+(`segment_compare`). The decision envelope is now constrained for local Ollama,
+and an unambiguous allowlisted action shorthand is normalized before strict
+parameter validation. Invalid parameters are returned with schema feedback,
+Fast Mode permits one retry within its existing iteration and time limits,
+and rejected/repaired decisions appear in the research timeline.
+Partial results after exhausted repair attempts are not marked as a completed
+verified research response.
+
+The added regression cases use scripted providers and mocked HTTP.
+A fresh real-model benchmark is still required; no live latency or accuracy
+improvement is claimed here.
+
+### Research State, Intelligent Result Reuse & Structured Claims (PR #44, post-`b45108d`)
+
+- **Real Ollama `qwen2.5:7b` Auto-QA baseline (pre-change, reported at `b45108d`):**
+  - `sales_comparison`: **FAIL**, `107.51 s`, `unsupported_claim` (math correct).
+  - `logistics_chart`: **PASS**, `96.42 s`.
+  - `filtered_followup`: **FAIL**, `151.54 s`, `duplicate call` (math correct).
+- **Architectural changes implemented (no prompt-only workarounds):**
+  - Typed `ResearchState` (`src/aae/agent/research_state.py`) isolated by `dataset_fingerprint`, `research_scope`, and `active_filters`, passed compactly to the planner and synthesizer.
+  - Intelligent Result Reuse in `research_runner.py`: identical successful calls return the stored structured result with original `source_step_id` and `evidence_ids` without re-execution, emit a `reused` timeline step, and preserve global `max_plan_retries` loop guards.
+  - Explicit `finish` completion assessment (`completed_parts`, `remaining_parts`, `evidence_sufficient`, `needs_more_checks`, `limitations`); incomplete runs emit `incomplete_research` honestly.
+  - Structured Analytical Claim Protocol (`src/aae/agent/claims.py` + `synthesis.py` + `live_research.py`): strict metric/group/conditions/unit/EvidenceStore validation for `fact`/`comparison` claims, free qualitative `hypothesis`/`recommendation`/`limitation` claims (still rejecting invented numbers), natural-language rendering, and `verified_claim` / `rejected_claim` timeline steps.
+  - Frontend `ResearchTimeline` badges and details for `reused result`, `verified claim`, `incomplete research`, and `rejected claim`.
+- **Verification (mock/unit/CI-safe only — NOT a live LLM benchmark):**
+  - Backend: `ruff check src tests` PASS; `pytest -q` **425 passed, 2 skipped** (including 6 new tests in `tests/unit/test_research_state_and_claims.py`).
+  - Frontend: `tsc --noEmit` PASS; `vitest` **18 files / 51 tests passed**; `npm.cmd run build` PASS.
+  - OpenSpec: `openspec validate research-state-and-claims --strict` valid.
+- **Next live verification step:** Re-run local Auto-QA against `qwen2.5:7b` (and later on the target 24 GB Apple Silicon machine) before claiming any live latency or accuracy improvement.

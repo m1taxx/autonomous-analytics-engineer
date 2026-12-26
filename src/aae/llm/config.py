@@ -162,7 +162,7 @@ class GatewaySettings:
             allow_external=_parse_bool_env("AAE_ALLOW_EXTERNAL_LLM", False),
             fast_budget_s=fast_budget,
             deep_budget_s=deep_budget,
-            timeout_s=fast_budget,
+            timeout_s=_parse_float_env("AAE_LLM_TIMEOUT_S", fast_budget) or fast_budget,
             max_output_tokens=_parse_int_env("AAE_MAX_OUTPUT_TOKENS", None),
             max_tokens_per_request=_parse_int_env("AAE_MAX_TOKENS_PER_REQUEST", None),
             max_cost_usd_per_request=_parse_float_env(

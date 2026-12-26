@@ -6,12 +6,15 @@ import type {
   AgentPlanEvent,
   AgentPhaseEvent,
   AgentValidationCheck,
+  ArtifactRecord,
   AutonomousResponse,
   ChatChartItem,
   ChatStreamMeta,
   ChatToolCall,
   HealthResponse,
   ProfileResponse,
+  ResearchMode,
+  ResearchTimelineStep,
   RetentionResponse,
   SqlDatabasesResponse,
   SqlQueryResponse,
@@ -174,7 +177,8 @@ export interface ChatRequestParams {
   history: Array<{ role: "user" | "assistant"; content: string }>;
   sheet?: string;
   useLlm?: boolean;
-  researchMode?: "fast" | "deep";
+  researchMode?: ResearchMode;
+  activeArtifacts?: ArtifactRecord[];
 }
 
 export interface ChatStreamHandlers {
@@ -262,6 +266,8 @@ export interface AgentStreamHandlers {
   onPhase?: (phase: AgentPhaseEvent) => void;
   onPlan?: (plan: AgentPlanEvent) => void;
   onTool?: (tool: ChatToolCall) => void;
+  onTimelineStep?: (step: ResearchTimelineStep) => void;
+  onArtifact?: (artifact: ArtifactRecord) => void;
   onValidation?: (check: AgentValidationCheck) => void;
   onChart?: (chart: ChatChartItem) => void;
   onEvidence?: (items: AgentEvidenceRef[]) => void;
@@ -286,6 +292,12 @@ export async function streamAgent(
   form.append("file", params.file);
   form.append("message", params.message);
   form.append("history_json", JSON.stringify(params.history.slice(-20)));
+  if (params.activeArtifacts && params.activeArtifacts.length > 0) {
+    form.append(
+      "active_artifacts_json",
+      JSON.stringify(params.activeArtifacts.slice(-12)),
+    );
+  }
   if (params.conversationId) form.append("conversation_id", params.conversationId);
   form.append("use_llm", params.useLlm ? "true" : "false");
   if (params.researchMode) form.append("research_mode", params.researchMode);
@@ -335,10 +347,15 @@ export async function streamAgent(
     if (eventName === "phase") handlers.onPhase?.(payload as AgentPhaseEvent);
     else if (eventName === "error") {
       throw new Error((payload as { message?: string }).message || "Agent analysis failed.");
-    }
-    else if (eventName === "plan") handlers.onPlan?.(payload as AgentPlanEvent);
-    else if (eventName === "tool") handlers.onTool?.(payload as ChatToolCall);
-    else if (eventName === "validation") {
+    } else if (eventName === "plan") {
+      handlers.onPlan?.(payload as AgentPlanEvent);
+    } else if (eventName === "tool") {
+      handlers.onTool?.(payload as ChatToolCall);
+    } else if (eventName === "timeline_step") {
+      handlers.onTimelineStep?.(payload as ResearchTimelineStep);
+    } else if (eventName === "artifact") {
+      handlers.onArtifact?.(payload as ArtifactRecord);
+    } else if (eventName === "validation") {
       handlers.onValidation?.(payload as AgentValidationCheck);
     } else if (eventName === "chart") {
       handlers.onChart?.(payload as ChatChartItem);

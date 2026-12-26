@@ -9,6 +9,8 @@ from typing import Any
 
 FAST_BUDGET_CHOICES: tuple[int, ...] = (60, 90, 120)
 DEFAULT_FAST_BUDGET_S = 90.0
+DEFAULT_DEEP_BUDGET_S = 120.0
+MAX_DEEP_BUDGET_S = 600.0
 
 
 def resolve_fast_budget_s(explicit: float | int | None = None) -> float:
@@ -59,9 +61,14 @@ class AgentLimits:
 
 
 def normalize_research_mode(mode: str | None) -> str:
-    """Normalize research mode to 'fast' (default) or 'deep'."""
-    if mode and str(mode).strip().lower() == "deep":
+    """Normalize research mode to 'fast' (default), 'deep', or 'deterministic'."""
+    if not mode:
+        return "fast"
+    normalized = str(mode).strip().lower()
+    if normalized == "deep":
         return "deep"
+    if normalized in {"deterministic", "det", "baseline"}:
+        return "deterministic"
     return "fast"
 
 
@@ -71,11 +78,29 @@ def research_mode_limits(
     *,
     fast_timeout_s: float | int | None = None,
 ) -> AgentLimits:
-    """Return AgentLimits tuned for Fast Mode (60/90/120s) or Deep Research (120s)."""
+    """Return AgentLimits tuned for Fast, Deep Research, or Deterministic mode."""
     normalized = normalize_research_mode(mode)
+    if normalized == "deterministic":
+        timeout_s = min(base.timeout_s, 60.0) if base else 60.0
+        return AgentLimits(
+            max_iterations=1,
+            max_tool_calls=6,
+            max_plan_retries=0,
+            timeout_s=timeout_s,
+            max_history=6,
+            llm_timeout_s=1.0,
+        )
     if normalized == "deep":
-        timeout_s = min(base.timeout_s, 120.0) if base else 120.0
-        llm_timeout_s = min(base.llm_timeout_s, 35.0) if base else 35.0
+        # Match the configurable 600-second ceiling exposed in AI Settings.
+        timeout_s = (
+            min(base.timeout_s, MAX_DEEP_BUDGET_S)
+            if base else DEFAULT_DEEP_BUDGET_S
+        )
+        # Respect user-configured llm_timeout_s from AI Settings, capped only
+        # by the global turn deadline.
+        llm_timeout_s = (
+            min(base.llm_timeout_s, timeout_s) if base else min(timeout_s, 60.0)
+        )
         return AgentLimits(
             max_iterations=5,
             max_tool_calls=10,
@@ -93,13 +118,15 @@ def research_mode_limits(
     else:
         configured_fast = resolve_fast_budget_s(None)
         timeout_s = min(base.timeout_s, configured_fast) if base else configured_fast
-    # Fast Mode makes at most 1 LLM call, so allow synthesis to use the full
-    # remaining global budget instead of aborting early on a smaller cap.
-    llm_timeout_s = timeout_s
+    # Fast Mode uses LLM-driven planning with tight iteration limits while
+    # respecting the user-configured llm_timeout_s up to the global budget.
+    llm_timeout_s = (
+        min(base.llm_timeout_s, timeout_s) if base else min(timeout_s, 60.0)
+    )
     return AgentLimits(
-        max_iterations=1,
-        max_tool_calls=4,
-        max_plan_retries=0,
+        max_iterations=2,
+        max_tool_calls=2,
+        max_plan_retries=1,
         timeout_s=timeout_s,
         max_history=6,
         llm_timeout_s=llm_timeout_s,
@@ -133,6 +160,19 @@ class ExecutionBudget:
     def cancel(self) -> None:
         self.cancel_event.set()
 
+    def research_window(
+        self, llm_timeout_s: float, *, reserve_fraction: float = 0.35
+    ) -> "ExecutionBudget":
+        """Reserve synthesis time up front, sharing the original cancellation."""
+        if not 0.0 <= reserve_fraction < 1.0:
+            raise ValueError("reserve_fraction must be in [0, 1).")
+        reserve = min(float(llm_timeout_s), self.timeout_s * reserve_fraction)
+        return ExecutionBudget(
+            timeout_s=self.timeout_s - reserve,
+            cancel_event=self.cancel_event,
+            started_at=self.started_at,
+        )
+
     def step_timeout(self, cap_s: float) -> float:
         """Return bounded timeout for the next nested step."""
         rem = self.remaining()
@@ -154,6 +194,10 @@ class EvidenceRef:
     group: str | None = None
     unit: str | None = None
     conditions: str | None = None
+    source_step_id: str | None = None
+    execution_id: str | None = None
+    dataset_fingerprint: str | None = None
+    base_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -171,6 +215,10 @@ class EvidenceRef:
             payload["unit"] = self.unit
         if self.conditions is not None:
             payload["conditions"] = self.conditions
+        for key in ("source_step_id", "execution_id", "dataset_fingerprint", "base_id"):
+            value = getattr(self, key)
+            if value is not None:
+                payload[key] = value
         return payload
 
 
