@@ -38,6 +38,7 @@ services:
       AAE_MAX_TOKENS_PER_REQUEST: "${AAE_MAX_TOKENS_PER_REQUEST:-}"
       AAE_MAX_COST_USD_PER_REQUEST: "${AAE_MAX_COST_USD_PER_REQUEST:-}"
       AAE_CONFIG_DIR: "${AAE_CONFIG_DIR:-/var/lib/aae-config}"
+      AAE_RESEARCH_MEMORY_PATH: "${AAE_RESEARCH_MEMORY_PATH-/var/lib/aae-config/research-memory.sqlite3}"
     volumes:
       - aae_config:/var/lib/aae-config
     read_only: true

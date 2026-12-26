@@ -22,7 +22,9 @@ _RESEARCH_PROMPT = (
     "You are an autonomous AI Data Analyst controlling a multi-step investigation. "
     "LLM is the brain; Python tools and SQL are your verified execution layer. "
     "Inspect ONLY the provided table schema metadata, prior tool observations, "
-    "active artifacts, previous_results, and conversation history. "
+    "active artifacts, previous_results, previous_hypotheses, and history. "
+    "Saved hypotheses are historical planning hints, not current evidence; "
+    "recheck their criteria before claiming a result in this turn. "
     "Never invent numeric values. Previous_results are planning hints, not "
     "current evidence. To reuse a relevant earlier result, call its exact tool "
     "and params once in this turn; the server can restore and revalidate it. "
@@ -464,6 +466,7 @@ def decide_next_research_step(
     research_state: dict[str, Any] | None = None,
     prior_errors: list[str] | None = None,
     previous_results: list[dict[str, Any]] | None = None,
+    previous_hypotheses: list[dict[str, Any]] | None = None,
     relationship_hints: list[dict[str, Any]] | None = None,
     dashboard_context: dict[str, Any] | None = None,
     timeout_s: float = 30.0,
@@ -535,6 +538,8 @@ def decide_next_research_step(
             payload["available_tools"].pop("charts", None)
     if previous_results and not is_provider_external_effective(provider):
         payload["previous_results"] = previous_results
+    if previous_hypotheses and not is_provider_external_effective(provider):
+        payload["previous_hypotheses"] = previous_hypotheses
     if research_state:
         payload["research_state"] = research_state
     if active_artifacts:

@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -672,7 +673,16 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    analysis_cache = AnalysisCache()
+    memory_path = os.environ.get("AAE_RESEARCH_MEMORY_PATH", "").strip()
+    analysis_cache = AnalysisCache(Path(memory_path) if memory_path else None)
+
+    @application.delete("/api/v1/agent/memory/{conversation_id}")
+    def clear_research_memory(conversation_id: str) -> dict[str, bool]:
+        if not re.fullmatch(r"[0-9a-f]{32}", conversation_id):
+            raise HTTPException(status_code=400, detail="Invalid conversation_id.")
+        if not analysis_cache.clear_conversation(conversation_id):
+            raise HTTPException(status_code=503, detail="Research memory unavailable.")
+        return {"ok": True}
 
     def _runtime_agent_context(
         research_mode: str,

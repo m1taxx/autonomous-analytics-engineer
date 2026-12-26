@@ -2,6 +2,13 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AnalyticsWorkspaceView } from "./AnalyticsWorkspaceView";
 
+// JSDOM does not implement File.arrayBuffer/SubtleCrypto. The real content
+// hashing contract is exercised independently in conversation.test.ts.
+vi.mock("../utils/conversation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../utils/conversation")>(),
+  datasetScopeKey: vi.fn().mockResolvedValue("test-dataset-scope"),
+}));
+
 const { stream, update } = vi.hoisted(() => ({
   stream: vi.fn().mockResolvedValue(undefined),
   update: vi.fn().mockResolvedValue({ active_provider: "openai", active_model: "test-model" }),

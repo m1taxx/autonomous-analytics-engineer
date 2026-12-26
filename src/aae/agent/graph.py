@@ -861,7 +861,7 @@ def _result_validator_node(state: AgentState) -> dict[str, Any]:
     memory = state.get("memory")
     if is_valid and memory:
         for key, value in state.get("cache_pending", []):
-            memory.cache.put(key, value)
+            memory.cache.put(key, value, owner=memory.conversation_id)
     return {
         "validation_checks": checks,
         "validation_ok": is_valid,

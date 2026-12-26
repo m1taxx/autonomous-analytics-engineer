@@ -3,6 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AiAnalystView } from "./AiAnalystView";
 import { AnalyticsWorkspaceView } from "./AnalyticsWorkspaceView";
 
+// JSDOM does not implement File.arrayBuffer/SubtleCrypto. The real content
+// hashing contract is exercised independently in conversation.test.ts.
+vi.mock("../utils/conversation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../utils/conversation")>(),
+  datasetScopeKey: vi.fn().mockResolvedValue("test-dataset-scope"),
+}));
+
 const mockStreamAgent = vi.fn();
 
 vi.mock("../api/client", () => ({

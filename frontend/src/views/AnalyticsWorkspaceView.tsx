@@ -18,7 +18,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { streamAgent } from "../api/client";
-import { newConversationId } from "../utils/conversation";
+import { datasetScopeKey, newConversationId } from "../utils/conversation";
 import workspacePrism from "../assets/workspacePrism";
 import { ArtifactsPanel } from "../components/ArtifactsPanel";
 import { ProviderSwitcher } from "../components/ProviderSwitcher";
@@ -55,6 +55,8 @@ interface WorkspaceChatSession {
   id: string;
   title: string;
   datasetId: string | null;
+  datasetKey?: string;
+  conversationId?: string;
   messages: AgentChatMessage[];
   updatedAt: string;
 }
@@ -92,18 +94,30 @@ function loadSessions(): WorkspaceChatSession[] {
         typeof (s as WorkspaceChatSession).id === "string" &&
         typeof (s as WorkspaceChatSession).title === "string" &&
         Array.isArray((s as WorkspaceChatSession).messages),
-    );
+    ).map((s) => ({
+      ...s,
+      messages: s.messages.map((m) => ({
+        ...m,
+        interrupted: m.interrupted || (m.role === "assistant" && !m.meta),
+        artifacts: (m.artifacts ?? m.meta?.artifacts ?? []).map((art) => ({
+          ...art,
+          versions: art.versions.map((v) => ({ ...v, verified: false, client_supplied: true })),
+        })),
+      })),
+    }));
   } catch {
     return [];
   }
 }
 
-function saveSessions(sessions: WorkspaceChatSession[]): void {
+function saveSessions(sessions: WorkspaceChatSession[]): boolean {
   try {
-    const slim = sessions.slice(0, 20).map((s) => ({
+    const slim = [...sessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 20).map((s) => ({
       id: s.id,
       title: s.title,
       datasetId: s.datasetId,
+      datasetKey: s.datasetKey,
+      conversationId: s.conversationId,
       updatedAt: s.updatedAt,
       messages: s.messages.slice(-MAX_STORED_MESSAGES).map((m) => ({
         id: m.id,
@@ -117,12 +131,22 @@ function saveSessions(sessions: WorkspaceChatSession[]): void {
         tools: m.tools,
         validation: m.validation,
         evidence: m.evidence,
-        meta: m.meta,
+        timeline: m.timeline ?? m.meta?.timeline,
+        artifacts: m.artifacts ?? m.meta?.artifacts,
+        meta: m.meta ? { ...m.meta, timeline: undefined, artifacts: undefined } : undefined,
       })),
     }));
-    window.localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(slim));
+    // Bound storage to roughly 3 MiB of UTF-16 text; retain newest chats first.
+    while (slim.length > 1 && JSON.stringify(slim).length > 1_500_000) slim.pop();
+    while (slim[0]?.messages.length > 2 && JSON.stringify(slim).length > 1_500_000) {
+      slim[0].messages.shift();
+    }
+    const encoded = JSON.stringify(slim);
+    if (encoded.length > 1_500_000) return false;
+    window.localStorage.setItem(SESSIONS_STORAGE_KEY, encoded);
+    return true;
   } catch {
-    // ignore storage errors
+    return false;
   }
 }
 
@@ -176,6 +200,7 @@ export function AnalyticsWorkspaceView({
   const [sending, setSending] = useState(false);
   const [activeResponseId, setActiveResponseId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [storageError, setStorageError] = useState(false);
   const [researchMode, setResearchMode] = useState<ResearchMode>("fast");
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [warehouseStatus, setWarehouseStatus] = useState<WarehouseStatus | null>(
@@ -185,12 +210,12 @@ export function AnalyticsWorkspaceView({
   const messageListRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-  const scopes = useRef(new Map<string, { file: File; sheet: string; id: string }>());
+
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
-    saveSessions(sessions);
+    setStorageError(!saveSessions(sessions));
   }, [sessions]);
 
   useEffect(() => {
@@ -297,7 +322,21 @@ export function AnalyticsWorkspaceView({
     setActiveSessionId(newSession.id);
   }
 
-  function handleDeleteChat(id: string) {
+  async function handleDeleteChat(id: string) {
+    if (sending) return;
+    const session = sessions.find((s) => s.id === id);
+    if (session?.conversationId) {
+      setSending(true);
+      try {
+        const response = await fetch(`/api/v1/agent/memory/${session.conversationId}`, { method: "DELETE" });
+        if (!response.ok) throw new Error("Memory deletion failed.");
+      } catch {
+        setError("Could not delete server research memory. Try again.");
+        return;
+      } finally {
+        setSending(false);
+      }
+    }
     setSessions((prev) => {
       const remaining = prev.filter((s) => s.id !== id);
       if (remaining.length === 0) {
@@ -327,8 +366,27 @@ export function AnalyticsWorkspaceView({
     }
 
     setError(null);
-    setInput("");
     setSending(true);
+    const extraFiles = datasets
+      .filter((d) => d.id !== activeDataset.id && Boolean(d.file))
+      .map((d) => d.file as File)
+      .slice(0, 10);
+    let datasetKey: string;
+    try {
+      datasetKey = await datasetScopeKey(activeDataset.file, extraFiles, sheet);
+    } catch {
+      setSending(false);
+      setError("Could not verify dataset identity. Reattach the files.");
+      return;
+    }
+    if (activeSession.messages.length && activeSession.datasetKey !== datasetKey) {
+      setSending(false);
+      setError("This chat belongs to a different or legacy dataset scope. Reattach the original files and sheet, or start a new chat.");
+      return;
+    }
+    const conversationId = activeSession.datasetKey === datasetKey && activeSession.conversationId
+      ? activeSession.conversationId : newConversationId();
+    setInput("");
 
     const userMsg: AgentChatMessage = {
       id: makeId("user"),
@@ -349,11 +407,7 @@ export function AnalyticsWorkspaceView({
       evidence: [],
     };
 
-    const previousScope = scopes.current.get(activeSession.id);
-    const freshScope = previousScope?.file !== activeDataset.file || previousScope?.sheet !== sheet;
-    const scope = freshScope ? { file: activeDataset.file, sheet, id: newConversationId() } : previousScope;
-    scopes.current.set(activeSession.id, scope);
-    const nextHistory = (freshScope ? [] : activeSession.messages)
+    const nextHistory = activeSession.messages
       .filter((m) => !m.interrupted && m.content.trim())
       .slice(-20)
       .map((m) => ({ role: m.role, content: m.content }));
@@ -365,8 +419,10 @@ export function AnalyticsWorkspaceView({
               ...s,
               title: s.messages.length === 0 ? trimmed.slice(0, 36) : s.title,
               datasetId: activeDataset.id,
+              datasetKey,
+              conversationId,
               updatedAt: new Date().toISOString(),
-              messages: [...(freshScope ? [] : s.messages), userMsg, assistantMsg],
+              messages: [...s.messages, userMsg, assistantMsg],
             }
           : s,
       ),
@@ -393,16 +449,13 @@ export function AnalyticsWorkspaceView({
     };
 
     try {
-      const extraFiles = datasets
-        .filter((d) => d.id !== activeDataset.id && Boolean(d.file))
-        .map((d) => d.file as File);
       await streamAgent(
         {
           file: activeDataset.file,
           extraFiles,
           message: trimmed,
           history: nextHistory,
-          conversationId: scope.id,
+          conversationId,
           sheet,
           useLlm: researchMode === "deterministic" ? false : useLlm,
           researchMode,
@@ -554,6 +607,7 @@ export function AnalyticsWorkspaceView({
       </header>
 
       {error ? <ErrorBanner message={error} /> : null}
+      {storageError && <ErrorBanner message="Chat history exceeds local storage capacity or storage is unavailable. Export important artifacts before closing." />}
 
       <div className={`aae-workspace-body${artifactsOpen ? " has-artifacts" : ""}`}>
         <aside className="aae-workspace-library">
@@ -676,7 +730,7 @@ export function AnalyticsWorkspaceView({
                     <button
                       type="button"
                       aria-label={`Delete chat ${s.title}`}
-                      onClick={() => handleDeleteChat(s.id)}
+                      onClick={() => void handleDeleteChat(s.id)}
                       className="rounded-lg p-1 text-[var(--aae-muted)] opacity-0 transition hover:text-rose-300 group-hover:opacity-100"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
