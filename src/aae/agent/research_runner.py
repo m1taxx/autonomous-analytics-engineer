@@ -16,11 +16,13 @@ from aae.agent.artifacts import (
     validate_and_build_plotly_figure,
 )
 from aae.agent.handlers import TOOL_HANDLERS
+from aae.agent.hypotheses import evaluate_hypothesis_criterion
 from aae.agent.memory import MemoryScope
 from aae.agent.models import AgentLimits, ToolExecutionRecord
 from aae.agent.research import call_signature, decide_next_research_step
 from aae.agent.research_state import ResearchState
 from aae.agent.schema import (
+    build_candidate_join_hints,
     build_table_schema_metadata,
     build_warehouse_schema_metadata,
 )
@@ -398,6 +400,7 @@ def run_research_loop(
     tables_map = dict(warehouse_tables) if warehouse_tables else {}
     tables_map.setdefault("dataset", table)
     tables_schema = build_warehouse_schema_metadata(tables_map)
+    relationship_hints = build_candidate_join_hints(tables_map, tables_schema)
     ctx: dict[str, Any] = {
         "source_name": table.source_name,
         "dataset_fingerprint": dataset_fp,
@@ -432,6 +435,44 @@ def run_research_loop(
     terminal_reason: str | None = None
     explicitly_finished = False
     last_plan_s = 0.0
+
+    def evaluate_step_hypothesis(
+        decision: dict[str, Any], step_id: str, source_step_id: str,
+    ) -> bool:
+        criterion = decision.get("hypothesis_test")
+        if not isinstance(criterion, dict):
+            return True
+        refs = ctx.get("step_evidence", {}).get(source_step_id, ())
+        outcome = evaluate_hypothesis_criterion(
+            criterion, refs, execution_id=execution_id,
+            dataset_fingerprint=dataset_fp, step_id=source_step_id,
+        )
+        hypothesis = state.record_hypothesis_outcome(step_id, outcome)
+        if hypothesis is None:
+            return False
+        assessment = str(outcome["status"])
+        checked = assessment != "inconclusive"
+        summary = {
+            "criterion_met": "Observed comparison meets the stated criterion.",
+            "criterion_not_met": "Observed comparison does not meet the criterion.",
+            "inconclusive": "The stated criterion could not be evaluated.",
+        }[assessment]
+        _emit_timeline_step(
+            timeline_steps, on_timeline_step,
+            step_id=f"{step_id}_hypothesis", action="hypothesis_check",
+            status="ok" if checked else "warn", duration_ms=0,
+            summary=summary,
+            decision=decision,
+            result_preview=hypothesis,
+            source_step_id=source_step_id,
+            warnings=[str(outcome["reason"])] if outcome.get("reason") else [],
+        )
+        if not checked:
+            prior_errors.append(
+                f"Hypothesis criterion unevaluated: {outcome.get('reason')}. "
+                "Choose an appropriate new computation or state the limitation."
+            )
+        return checked
 
     def mark_incomplete(reason: str) -> None:
         state.set_completion_assessment({
@@ -501,6 +542,7 @@ def run_research_loop(
             history=history_list,
             prior_errors=prior_errors or None,
             previous_results=previous_results,
+            relationship_hints=relationship_hints,
             timeout_s=step_timeout,
             cancel_event=active_budget.cancel_event,
             active_artifacts=active_artifacts,
@@ -891,6 +933,7 @@ def run_research_loop(
                     reused=True,
                     source_step_id=orig_step_id,
                 )
+                evaluate_step_hypothesis(decision, reuse_step_id, orig_step_id)
                 if on_tool_event is not None:
                     on_tool_event(reuse_obs)
                 reuse_key = state.result_key(planned.tool, planned.params)
@@ -1186,9 +1229,10 @@ def run_research_loop(
             result_preview=obs.get("data"),
             source_step_id=step_id if snap_created is not None else None,
         )
+        criterion_checked = evaluate_step_hypothesis(decision, step_id, step_id)
         if on_tool_event is not None:
             on_tool_event(obs)
-        if status == "ok" and decision.get("finish_after"):
+        if status == "ok" and decision.get("finish_after") and criterion_checked:
             if adaptive and not state.evidence_ids:
                 prior_errors.append(
                     "No validated evidence registered; continue research."
@@ -1217,7 +1261,10 @@ def run_research_loop(
         plan_mode=(
             (
                 "research_incomplete"
-                if prior_errors or (adaptive and not explicitly_finished)
+                if (
+                    prior_errors or state.is_incomplete
+                    or (adaptive and not explicitly_finished)
+                )
                 else "llm_research"
             )
             if executed_tools

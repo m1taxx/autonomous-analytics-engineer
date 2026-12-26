@@ -199,3 +199,18 @@ improvement is claimed here.
   - Frontend: `tsc --noEmit` PASS; `vitest` **18 files / 51 tests passed**; `npm.cmd run build` PASS.
   - OpenSpec: `openspec validate research-state-and-claims --strict` valid.
 - **Next live verification step:** Re-run local Auto-QA against `qwen2.5:7b` (and later on the target 24 GB Apple Silicon machine) before claiming any live latency or accuracy improvement.
+
+
+## Hypothesis Engine and Data Understanding (stacked PR)
+
+Independent offline checks cover explicit exploratory comparison criteria,
+wrong groups/metrics/units/conditions, stale execution/dataset/step provenance,
+ambiguous evidence, invalid thresholds and sample-based candidate joins.
+A scripted-provider integration test checks criterion outcomes in planner state
+and the Research Timeline. The frontend timeline test covers a criterion that
+is not met, including explicit evidence references and the descriptive caveat.
+
+Local isolated smoke checks and the focused frontend suite passed. Full backend
+pytest and real Ollama/cloud runs for this change are not yet measured; they
+remain distinct from prior real-model results. A criterion outcome is not a
+statistical significance result, or evidence of a causal relationship.

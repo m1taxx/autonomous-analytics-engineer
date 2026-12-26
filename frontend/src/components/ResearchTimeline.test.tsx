@@ -134,3 +134,31 @@ describe("ResearchTimeline", () => {
     expect(screen.getByText("Missing date column")).toBeInTheDocument();
   });
 });
+
+
+it("shows the declared comparison and evidence without claiming causality", () => {
+  const step: ResearchTimelineStep = {
+    step_id: "step_hypothesis",
+    index: 1,
+    action: "hypothesis_check",
+    status: "ok",
+    duration_ms: 0,
+    summary: "Observed comparison does not meet the criterion.",
+    result_preview: {
+      status: "criterion_not_met",
+      criterion: {
+        metric: "mean(delay)", left_group: "North", right_group: "South",
+        operator: "gt",
+      },
+      left_value: 4, right_value: 40, unit: "number",
+      evidence_ids: ["ev_north", "ev_south"],
+    },
+  };
+  render(<ResearchTimeline steps={[step]} defaultOpen />);
+  fireEvent.click(screen.getByRole("button", { name: /Hypothesis check/i }));
+  expect(screen.getByText("Criterion not met")).toBeInTheDocument();
+  expect(screen.getByText("North")).toBeInTheDocument();
+  expect(screen.getByText("South")).toBeInTheDocument();
+  expect(screen.getByText(/not a significance or causality test/i)).toBeInTheDocument();
+  expect(screen.getByText("Evidence references (2)")).toBeInTheDocument();
+});

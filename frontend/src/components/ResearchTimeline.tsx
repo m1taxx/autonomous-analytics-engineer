@@ -44,6 +44,69 @@ function statusTone(status: string): string {
   return "text-[var(--aae-accent-strong)] bg-[var(--aae-accent-soft)] border-[var(--aae-border)]";
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function HypothesisCheckDetails({ result }: { result: unknown }) {
+  const outcome = asRecord(result);
+  const criterion = asRecord(outcome?.criterion);
+  if (!outcome || !criterion) return null;
+
+  const symbols: Record<string, string> = {
+    gt: ">", gte: "≥", lt: "<", lte: "≤", eq: "=", ne: "≠",
+  };
+  const left = typeof criterion.left_group === "string" ? criterion.left_group : "Overall";
+  const right = typeof criterion.right_group === "string" ? criterion.right_group : "Threshold";
+  const leftValue = typeof outcome.left_value === "number" ? String(outcome.left_value) : "—";
+  const rightValue = typeof outcome.right_value === "number"
+    ? String(outcome.right_value)
+    : typeof criterion.threshold === "number" ? String(criterion.threshold) : "—";
+  const comparison = symbols[String(criterion.operator)] || "?";
+  const outcomeLabel = outcome.status === "criterion_met"
+    ? "Criterion met"
+    : outcome.status === "criterion_not_met" ? "Criterion not met" : "Inconclusive";
+  const evidence = Array.isArray(outcome.evidence_ids)
+    ? outcome.evidence_ids.filter((id): id is string => typeof id === "string")
+    : [];
+
+  return (
+    <div className="space-y-2 rounded-lg border border-[var(--aae-border)] p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold">{String(criterion.metric || "Metric")}</span>
+        <span className="font-medium">{outcomeLabel}</span>
+      </div>
+      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+        <div className="min-w-0">
+          <p className="break-words text-[var(--aae-text-muted)]">{left}</p>
+          <p className="break-all text-base font-semibold tabular-nums">{leftValue}</p>
+        </div>
+        <span className="text-base text-[var(--aae-text-muted)]">{comparison}</span>
+        <div className="min-w-0 text-right">
+          <p className="break-words text-[var(--aae-text-muted)]">{right}</p>
+          <p className="break-all text-base font-semibold tabular-nums">{rightValue}</p>
+        </div>
+      </div>
+      {typeof outcome.unit === "string" && (
+        <p className="text-[var(--aae-text-muted)]">Raw evidence unit: {outcome.unit}</p>
+      )}
+      {evidence.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">Evidence references ({evidence.length})</summary>
+          <ul className="mt-1 break-all font-mono text-[11px]">
+            {evidence.map((id) => <li key={id}>{id}</li>)}
+          </ul>
+        </details>
+      )}
+      <p className="text-[var(--aae-text-muted)]">
+        Descriptive criterion only; not a significance or causality test.
+      </p>
+    </div>
+  );
+}
+
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms} ms`;
   return `${(ms / 1000).toFixed(2)} s`;
@@ -82,7 +145,8 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
         <ol className="divide-y divide-[var(--aae-border)]/70 border-t border-[var(--aae-border)]/70 px-3.5 py-1.5">
           {steps.map((step) => {
             const isExpanded = expandedStepId === step.step_id;
-            const label = step.tool || step.action;
+            const label = step.action === "hypothesis_check"
+              ? "Hypothesis check" : step.tool || step.action;
             const displayStatus = effectiveStatus(step);
             return (
               <li key={step.step_id} className="py-2">
@@ -149,6 +213,9 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
                         <span className="font-semibold text-[var(--aae-text-muted)]">Hypothesis: </span>
                         {step.hypothesis}
                       </p>
+                    )}
+                    {step.action === "hypothesis_check" && (
+                      <HypothesisCheckDetails result={step.result_preview} />
                     )}
                     {step.rationale && (
                       <p>
