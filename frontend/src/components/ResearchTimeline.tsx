@@ -50,6 +50,37 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function JoinDetails({ result }: { result: unknown }) {
+  if (!Array.isArray(result) || !result.length) return null;
+  return (
+    <div className="space-y-2">
+      <p>Candidate joins use nonempty text keys. SQL casts or filters can change the counts.</p>
+      {result.slice(0, 12).map((raw, index) => {
+        const hint = asRecord(raw);
+        if (!hint) return null;
+        const full = hint.scan === "full_nonempty_text_keys";
+        const count = (value: unknown) =>
+          typeof value === "number" && Number.isFinite(value) ? value.toLocaleString() : "—";
+        return (
+          <div key={index} className="break-words rounded border border-[var(--aae-border)] p-2">
+            <p className="font-mono">
+              {String(hint.left_table)}.{String(hint.left_column)}
+              {" ↔ "}{String(hint.right_table)}.{String(hint.right_column)}
+            </p>
+            {full ? (
+              <div className="mt-1 tabular-nums">
+                <p>{String(hint.cardinality).replaceAll("_", " ")} · Inner join rows {count(hint.inner_join_rows)}</p>
+                <p>Unmatched rows · Left {count(hint.left_unmatched_rows)} · Right {count(hint.right_unmatched_rows)}</p>
+                <p>Missing keys · Left {count(hint.left_missing_keys)} · Right {count(hint.right_missing_keys)}</p>
+              </div>
+            ) : <p>Sample only · Cardinality unknown</p>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function HypothesisCheckDetails({ result }: { result: unknown }) {
   const outcome = asRecord(result);
   const criterion = asRecord(outcome?.criterion);
@@ -146,7 +177,8 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
           {steps.map((step) => {
             const isExpanded = expandedStepId === step.step_id;
             const label = step.action === "hypothesis_check"
-              ? "Hypothesis check" : step.tool || step.action;
+              ? "Hypothesis check" : step.action === "join_context"
+                ? "Join diagnostics" : step.tool || step.action;
             const displayStatus = effectiveStatus(step);
             return (
               <li key={step.step_id} className="py-2">
@@ -213,6 +245,9 @@ export function ResearchTimeline({ steps, defaultOpen = false }: ResearchTimelin
                         <span className="font-semibold text-[var(--aae-text-muted)]">Hypothesis: </span>
                         {step.hypothesis}
                       </p>
+                    )}
+                    {step.action === "join_context" && (
+                      <JoinDetails result={step.result_preview} />
                     )}
                     {step.action === "hypothesis_check" && (
                       <HypothesisCheckDetails result={step.result_preview} />
