@@ -226,3 +226,7 @@ Added opt-in SQLite cache for checked aggregates and hypothesis hints, with seve
 ## Semantic Intelligence Layer
 
 The LLM may propose schema-bound business field meanings, metric definitions and candidate joins in ordinary research decisions. Proposals remain unverified planning context, with warnings for non-additive rates, identifier arithmetic, denominator/grain ambiguity and join fan-out. They do not create evidence, execute SQL, or assert business truth. The current turn exposes proposals in the timeline and subsequent planner/synthesizer context; cross-turn reuse of the glossary as authoritative metadata is intentionally not supported. Regression tests cover schema binding, bounded context and scripted-provider propagation; real-model quality remains unmeasured.
+
+## Autonomous Analytical Reports
+
+Report specs are LLM-selected on finish and resolve current execution evidence, optional dashboard visualizations and checked descriptive criteria. The report as a whole is not marked verified: headings and commentary remain AI-authored interpretation. Report versions use same-dataset identity only. HTML exports embed static chart images when possible, otherwise source data, and PDF is provided by local browser printing. Regression tests cover evidence binding, stale IDs and revision isolation, planner completion and HTML escaping. Real-provider report quality and browser PDF fidelity remain unmeasured.

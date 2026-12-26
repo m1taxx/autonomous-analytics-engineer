@@ -20,6 +20,7 @@ from aae.agent.handlers import TOOL_HANDLERS
 from aae.agent.hypotheses import evaluate_hypothesis_criterion
 from aae.agent.memory import MemoryScope
 from aae.agent.models import AgentLimits, ToolExecutionRecord
+from aae.agent.reports import build_report, requested_report
 from aae.agent.research import call_signature, decide_next_research_step
 from aae.agent.research_state import ResearchState
 from aae.agent.schema import (
@@ -438,7 +439,8 @@ def run_research_loop(
     adaptive = research_mode in {"fast", "deep"}
     chart_requested = requested_chart(message)
     dashboard_requested = requested_dashboard(message)
-    allow_dashboard = research_mode != "fast" or dashboard_requested
+    report_requested = requested_report(message)
+    allow_dashboard = research_mode != "fast" or dashboard_requested or report_requested
     allow_charts = research_mode != "fast" or chart_requested or dashboard_requested
     terminal_reason: str | None = None
     explicitly_finished = False
@@ -573,6 +575,7 @@ def run_research_loop(
                     "allow_charts": allow_charts,
                     "chart_requested": chart_requested,
                     "dashboard_requested": dashboard_requested,
+                    "report_requested": report_requested,
                     "allow_dashboard": allow_dashboard and dashboard_ready,
                     "dashboard_ready": dashboard_ready,
                     "dashboard_already_designed": bool(ctx.get("dashboard_specs")),
@@ -734,6 +737,28 @@ def run_research_loop(
             dur_ms = int(round((time.perf_counter() - iter_started) * 1000))
             state.set_completion_assessment(decision)
             assessment = state.completion_assessment or {}
+            if report_requested:
+                ctx["report_hypotheses"] = list(state.hypotheses)
+                report, error = build_report(
+                    decision.get("report_spec"), ctx, active_artifacts
+                )
+                if report is not None:
+                    ctx["report_spec"] = decision["report_spec"]
+                    _emit_timeline_step(
+                        timeline_steps, on_timeline_step,
+                        step_id=f"step_{iterations}_{len(timeline_steps)+1}_report",
+                        action="design_report", status="ok", duration_ms=0,
+                        summary="Report layout bound; validation pending.",
+                    )
+                else:
+                    state.set_completion_assessment({
+                        **assessment, "evidence_sufficient": False,
+                        "needs_more_checks": True,
+                        "remaining_parts": [*(assessment.get("remaining_parts") or []),
+                                            "Requested evidence-bound report"],
+                    })
+                    assessment = state.completion_assessment or {}
+                    prior_errors.append(f"Report rejected: {error}")
             if dashboard_requested and not ctx.get("dashboard_specs"):
                 missing = "Requested verified dashboard"
                 state.set_completion_assessment({
@@ -852,7 +877,10 @@ def run_research_loop(
             )
             if on_tool_event is not None:
                 on_tool_event(obs_dashboard)
-            if dashboard is not None and decision.get("finish_after"):
+            if (
+                dashboard is not None and decision.get("finish_after")
+                and not report_requested
+            ):
                 explicitly_finished = True
                 break
             continue
@@ -937,6 +965,9 @@ def run_research_loop(
             if on_tool_event is not None:
                 on_tool_event(obs_chart)
             if status == "ok" and decision.get("finish_after") and executed_tools:
+                if report_requested:
+                    prior_errors.append("Return finish with report_spec.")
+                    continue
                 if dashboard_requested and not ctx.get("dashboard_specs"):
                     prior_errors.append(
                         "Design the requested dashboard before finishing."
@@ -1348,6 +1379,9 @@ def run_research_loop(
         if on_tool_event is not None:
             on_tool_event(obs)
         if status == "ok" and decision.get("finish_after") and criterion_checked:
+            if report_requested:
+                prior_errors.append("Return finish with report_spec.")
+                continue
             if dashboard_requested and not ctx.get("dashboard_specs"):
                 prior_errors.append("Design the requested dashboard before finishing.")
                 continue

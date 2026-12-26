@@ -8,6 +8,11 @@ from typing import Any
 
 from aae.agent.dashboard import dashboard_response_schema, parse_dashboard_spec
 from aae.agent.hypotheses import HYPOTHESIS_TEST_SCHEMA, parse_hypothesis_test
+from aae.agent.reports import (
+    parse_report_spec,
+    report_response_schema,
+    requested_report,
+)
 from aae.agent.semantics import SEMANTIC_UPDATE_SCHEMA
 from aae.agent.tools import COLUMN_PARAMETERS, TOOL_SCHEMAS, validate_tool_call
 from aae.llm import LLMProvider
@@ -57,6 +62,13 @@ _RESEARCH_PROMPT = (
     "references. Interpret existing semantic_catalog as tentative, never evidence. "
     "Check grain, denominators, and key uniqueness; clarify ambiguous business "
     "definitions rather than silently assuming them. Keep proposals relevant. "
+    "When asked for a report, investigate first, then attach report_spec to finish. "
+    "Choose title and ordered sections (executive, findings, hypotheses, "
+    "recommendations, limitations), each with heading, exact current evidence_ids "
+    "from dashboard_context.metrics and optional commentary. Commentary is "
+    "unverified interpretation, not factual evidence. Keep titles non-assertive. "
+    "Optional visuals use the same dashboard tile recipe, with current sources. "
+    "For refinement, use target_artifact_id and recheck data; no client values. "
     "Respond ONLY with a single JSON object using one of these actions:\n"
     '  {"action": "call_tool", "tool": "<allowlisted_tool>", "params": {...}, '
     '"finish_after": false, "goal": "<current goal>", '
@@ -271,6 +283,12 @@ def parse_research_step(
         if isinstance(parsed.get(bool_key), bool):
             completion_fields[bool_key] = parsed[bool_key]
 
+    if "report_spec" in parsed:
+        report, error = parse_report_spec(parsed["report_spec"])
+        if report is None:
+            return None, error
+        completion_fields["report_spec"] = report
+
     return {
         "action": "finish",
         "reason": meta.get("rationale", "")[:240],
@@ -308,6 +326,7 @@ def _research_response_schema(
     *, allow_charts: bool = True, allow_dashboard: bool = False,
     primary_columns: list[str] | None = None,
     omit_profile: bool = False,
+    allow_report: bool = False,
 ) -> dict[str, Any]:
     """Match each action and tool to its actual argument schema."""
     from aae.agent.artifacts import ALLOWED_CHART_TYPES
@@ -416,6 +435,8 @@ def _research_response_schema(
                     "evidence_sufficient": {"type": "boolean"},
                     "needs_more_checks": {"type": "boolean"},
                     "limitations": {"type": "array", "items": {"type": "string"}},
+                    **({"report_spec": report_response_schema(chart_properties)}
+                       if allow_report else {}),
                 },
                 [],
             ),
@@ -626,6 +647,7 @@ def decide_next_research_step(
                     _research_response_schema(
                         allow_charts=allow_charts, allow_dashboard=allow_dashboard,
                         primary_columns=primary_columns, omit_profile=omit_profile,
+                        allow_report=requested_report(message),
                     )
                     if not is_provider_external_effective(provider)
                     else None

@@ -1,0 +1,3 @@
+# Design
+
+The planner submits a bounded report spec with ordered sections, evidence IDs, optional commentary and a dashboard tile recipe. Current-turn server references replace model numbers. Independent analytical validation gates artifact assembly. Checked criteria are included only when their evidence is selected. Narrative and headings remain model interpretations, so the whole report never receives a blanket verified badge. Revisions reuse only the artifact identity/version from same-dataset client history, never its values. HTML escapes all text, embeds chart PNGs if available and falls back to trace data. Save PDF uses browser printing of the static report; no cloud export.
