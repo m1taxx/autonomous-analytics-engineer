@@ -111,3 +111,15 @@ describe("deferred Plotly charts", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Chart unavailable");
   });
 });
+
+it("preserves supplied numeric formats and scatter encodings", async () => {
+  const library = createLibrary();
+  vi.mocked(loadPlotly).mockResolvedValue(library);
+  const trace = { type: "scatter", x: [1, 2], y: [20, 40], marker: { size: [5, 10], color: [20, 40] } };
+  const yaxis = { title: "Rate per day", tickformat: ".2f" };
+  render(<PlotlyChart dark figure={{ data: [trace], layout: { yaxis } }} />);
+  await waitFor(() => expect(library.react).toHaveBeenCalledOnce());
+  const [, data, layout] = library.react.mock.calls[0];
+  expect(layout).toMatchObject({ yaxis });
+  expect(data[0]).toMatchObject(trace);
+});

@@ -34,20 +34,19 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
     const surfaceBg = "rgba(0,0,0,0)";
 
     const baseLayout = figure.layout ?? {};
-    const palette = dark ? ["#bba5ed", "#91919f", "#91c5b5", "#d8ae83", "#98b4e8"] : ["#7653aa", "#70656a", "#407d63", "#a06631", "#3762a6"];
+    const palette = dark ? ["#bba5ed", "#58cbb5", "#efb86d", "#80b6fa", "#ec92ae"] : ["#7653aa", "#087d72", "#af6315", "#316ab5", "#b23965"];
     const yaxis = baseLayout.yaxis as Record<string, unknown> | undefined;
-    const yTitle = yaxis?.title;
-    const yTitleText = typeof yTitle === "string" ? yTitle : (yTitle as { text?: string } | undefined)?.text;
-    const isRateAxis = /rate|ratio|share/i.test(yTitleText ?? "");
+    const compact = frame.clientWidth > 0 && frame.clientWidth < 480;
     const themedLayout: Record<string, unknown> = {
       ...baseLayout,
       autosize: true,
+      width: undefined,
       height,
       paper_bgcolor: surfaceBg,
       plot_bgcolor: surfaceBg,
       colorway: palette,
       barcornerradius: 7,
-      bargap: 0.32,
+      bargap: baseLayout.bargap ?? 0.28,
       legend: { ...(baseLayout.legend as Record<string, unknown> | undefined), orientation: "h", y: 1.04, x: 0, font: { size: 11 } },
       hoverlabel: { bgcolor: dark ? "#27282d" : "#fffdfc", bordercolor: gridColor, font: { color: textColor, size: 12 } },
       font: {
@@ -63,12 +62,12 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
       },
       yaxis: {
         ...yaxis,
-        ...(isRateAxis ? { tickformat: ".0%" } : {}),
+        nticks: yaxis?.nticks ?? (compact ? 5 : 7),
         automargin: true,
         gridcolor: gridColor,
         zerolinecolor: gridColor,
       },
-      margin: { t: 78, r: 24, b: 56, l: 62 },
+      margin: { t: baseLayout.title ? 76 : figure.data.length > 1 ? 48 : 26, r: compact ? 12 : 22, b: 42, l: compact ? 38 : 52 },
     };
 
     const traces = figure.data.map((trace, index) => {
@@ -115,8 +114,8 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
         const line = trace.line as Record<string, unknown> | undefined;
         return {
           ...trace,
-          line: { ...line, width: index === 0 ? 3.5 : 2.5, color },
-          marker: { ...marker, color, size: index === 0 ? 7 : 5 },
+          line: { ...line, width: line?.width ?? 2.5, color: line?.color ?? color },
+          marker: { ...marker, color: marker?.color ?? line?.color ?? color, size: marker?.size ?? 6 },
         };
       }
       return trace;
@@ -130,6 +129,7 @@ export function PlotlyChart({ figure, dark, height = 340 }: PlotlyChartProps) {
         await library.react(el, traces, themedLayout, {
           responsive: true,
           displaylogo: false,
+          scrollZoom: false,
         });
         if (!active) return;
         animations = animateChartMarks(el);
